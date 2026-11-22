@@ -79,7 +79,7 @@ import { environmentCatalog } from "~/connection/catalog";
 import { isLoopbackHostname } from "~/environments/primary/target";
 import { readEnvironmentScope } from "~/state/session";
 import { type EnvironmentPresentation, useRelayEnvironmentDiscovery } from "~/state/environments";
-import { APP_VERSION } from "~/branding";
+import { APP_VERSION, MOBILE_APP_PUBLISHED } from "~/branding";
 import { useManagedPolicy } from "~/state/managedPolicy";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useUpdateEnvironmentSettings } from "~/hooks/useSettings";
@@ -893,7 +893,9 @@ function ConfiguredCloudLinkRow({
         type: "success",
         title: enabled ? gt`Agent activity enabled` : gt`Agent activity disabled`,
         description: enabled
-          ? gt`This environment publishes agent activity to your mobile clients.`
+          ? MOBILE_APP_PUBLISHED
+            ? gt`This environment publishes agent activity to your mobile clients.`
+            : undefined
           : gt`This environment will stop publishing agent activity.`,
       });
     }
@@ -986,9 +988,11 @@ function ConfiguredCloudLinkRow({
         <SettingsRow
           title={setting("publish-agent-activity").title}
           description={
-            signedOut
-              ? gt`Sign in to send activity to mobile notifications and Live Activities.`
-              : gt`Send activity to mobile notifications and Live Activities without T3 Connect.`
+            !MOBILE_APP_PUBLISHED
+              ? gt`Sends project and thread titles, model names and agent status to T3 Connect, which stores them for phone notifications. These notifications reach only our iPhone app, which only invited testers have for now.`
+              : signedOut
+                ? gt`Sign in to send activity to mobile notifications and Live Activities.`
+                : gt`Send activity to mobile notifications and Live Activities without T3 Connect.`
           }
           managed={connectDenial}
           control={
@@ -996,7 +1000,11 @@ function ConfiguredCloudLinkRow({
               signInButton
             ) : (
               <CloudLinkSwitch
-                ariaLabel={gt`Publish agent activity to mobile clients`}
+                ariaLabel={
+                  MOBILE_APP_PUBLISHED
+                    ? gt`Publish agent activity to mobile clients`
+                    : setting("publish-agent-activity").title
+                }
                 checked={publishAgentActivity}
                 disabled={switchDisabled || publishNeedsConfigure}
                 disabledReason={disabledReason ?? (publishNeedsConfigure ? configureReason : null)}
