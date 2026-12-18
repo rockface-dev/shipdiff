@@ -38,3 +38,5 @@ export const MOBILE_APP_URL = "https://t3.codes/mobile";
 // setup and the account's "Mobile clients" stay hidden, and "Publish agent activity" says that no
 // notifications come yet.
 export const MOBILE_APP_PUBLISHED = false;
+// The star prompt stars upstream's repository, in this build under the fork's own name. Off until it names the fork's.
+export const GITHUB_STAR_PROMPT = false;
