@@ -1,3 +1,4 @@
+import { updatingTroubleshootingUrl } from "@t3tools/contracts/server";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Migrator from "effect/sql/Migrator";
@@ -644,6 +645,11 @@ export function checkMigrationHistory(
   const unknown = recorded.findLast(
     ({ id }) => id >= FIRST_V2_MIGRATION_ID && !manifestNames.has(id),
   );
+  if (unknown && unknown.id > BUILD_MIGRATION_HEAD) {
+    return {
+      reason: `A newer version of T3 Code has changed your data, and this older version cannot use it. Nothing was lost: the data was left as it is. Start the newer version again, or update this one. To stay on this version, put back a copy of the data from before the update. How to do that: ${updatingTroubleshootingUrl("go-back-to-the-version-before")} (For a report: the data is at step ${unknown.id}_${unknown.name}, this version knows the steps up to ${BUILD_MIGRATION_HEAD}.)`,
+    };
+  }
   if (unknown) {
     return {
       reason: `This T3 Code build does not support database migration ${unknown.id}_${unknown.name}. Its latest migration is ${BUILD_MIGRATION_HEAD}. Start the build that wrote the database or update to a release that includes this migration.`,
