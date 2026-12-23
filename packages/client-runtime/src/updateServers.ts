@@ -1,7 +1,11 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ExecutionEnvironmentCapabilities } from "@t3tools/contracts/environment";
 import type { ServerConfig } from "@t3tools/contracts/server";
-import { cliReleaseChannelOf, shortReleaseVersion } from "@t3tools/shared/cliRelease";
+import {
+  cliReleaseChannelOf,
+  sharesReleaseRepository,
+  shortReleaseVersion,
+} from "@t3tools/shared/cliRelease";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import { mSource, msg, part, plural, type M } from "gt-i18n";
 
@@ -99,6 +103,7 @@ export function serverUpdateSkipReason(
   const config = machine.serverConfig;
   const unavailable = machineUnavailableReason(machine, resolve);
   if (config === null || unavailable !== null) return unavailable ?? resolve(msg("not connected"));
+  if (!sharesReleaseRepository(config.environment)) return resolve(UPDATE_ON_THAT_MACHINE);
   const { serverSelfUpdate, desktopAppUpdate } = config.environment.capabilities;
   const denial = managedMachineUpdateDenial(
     config,
