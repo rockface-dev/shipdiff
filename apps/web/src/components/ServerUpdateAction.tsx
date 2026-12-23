@@ -40,8 +40,9 @@ import { useServerConfigs } from "~/state/entities";
 import { useManagedPolicy } from "~/state/managedPolicy";
 import { environmentPresentations } from "~/state/presentation";
 import { ManagedControl } from "./ManagedPolicy";
-import { manualServerUpdateCommand } from "~/versionSkew";
+import { installsOurReleases, manualServerUpdateCommand } from "~/versionSkew";
 import { crossesReleaseTrack } from "@t3tools/shared/cliRelease";
+import { UPDATE_ON_THAT_MACHINE } from "./sidebar/updateEverything.logic";
 import { Button } from "./ui/button";
 import { toastManager } from "./ui/toast";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
@@ -235,6 +236,7 @@ export function ServerUpdatesAction({
       (target.selfUpdate !== "desktop-managed" || target.desktopAppUpdate) &&
       managedUpdatesDenial(serverConfigs.get(target.environmentId)?.managedPolicy, messages) ===
         undefined &&
+      installsOurReleases(serverConfigs.get(target.environmentId)) &&
       refusedUpdateReason(serverConfigs.get(target.environmentId), target.targetVersion) === null &&
       !refusedCrossing(target, serverConfigs.get(target.environmentId)?.environment.serverVersion),
   );
@@ -260,6 +262,9 @@ export function ServerUpdatesAction({
     pending.current = false;
     setIsPending(false);
   };
+  if (!targets.some((target) => installsOurReleases(serverConfigs.get(target.environmentId)))) {
+    return null;
+  }
   return (
     <Button
       size={size}
@@ -409,6 +414,14 @@ export function ServerUpdateAction({
       </ManagedControl>
     ) : (
       <span className="text-muted-foreground text-xs">{updatesDenial}</span>
+    );
+  }
+
+  if (!installsOurReleases(serverConfig)) {
+    return (
+      <span className="inline-block text-muted-foreground text-xs first-letter:uppercase">
+        {messages(UPDATE_ON_THAT_MACHINE)}
+      </span>
     );
   }
 

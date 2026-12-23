@@ -16,6 +16,7 @@ import { getLocale, type M, mSource, msg, plural, part } from "gt-react";
 
 import type { MessageResolver } from "~/i18n/messages";
 import {
+  installsOurReleases,
   resolveServerSelfUpdateCapability,
   resolveVersionMismatch,
   supportsDesktopAppUpdate,
@@ -82,7 +83,7 @@ export interface SkippedMachine {
 
 // Desktop servers without the desktop control fd (older apps, WSL backends: wsl.exe cannot pass
 // fds) cannot be updated from here, and their desktop app is not necessarily the stale part.
-const UPDATE_ON_THAT_MACHINE = msg("update T3 Code on that machine");
+export const UPDATE_ON_THAT_MACHINE = msg("update T3 Code on that machine");
 
 /** The registry can know a release this app's own check has not found yet. Only a newer release on
  * the app's track raises the version servers move to. */
@@ -127,6 +128,10 @@ export function collectServerUpdateTargets(
     const unavailable = unavailableReason(machine, resolve);
     if (config === null || unavailable !== null) {
       skip(unavailable ?? resolve(msg("not connected")));
+      continue;
+    }
+    if (!installsOurReleases(config)) {
+      skip(resolve(UPDATE_ON_THAT_MACHINE));
       continue;
     }
     const selfUpdate = resolveServerSelfUpdateCapability(config);
@@ -458,6 +463,9 @@ function trackSwitchMove(
   sameTrack: boolean,
   resolve: MessageResolver,
 ): { readonly selfUpdate: ServerSelfUpdateCapability } | { readonly skip: string } {
+  if (!installsOurReleases(config)) {
+    return { skip: resolve(UPDATE_ON_THAT_MACHINE) };
+  }
   if (cliReleaseChannelOf(config.environment.serverVersion) === "preview") {
     return { skip: resolve(msg("runs a preview build")) };
   }
