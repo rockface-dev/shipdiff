@@ -3043,6 +3043,13 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       ...(platform === "linux" ? LINUX_CAPTURE_EXTRA_RESOURCES : []),
       ...(platform === "linux" ? LINUX_BROWSER_SECRET_EXTRA_RESOURCES : []),
       ...(platform === "mac" ? MAC_APPLE_SPEECH_EXTRA_RESOURCES : []),
+      // A Mac app has no top folder: they stand among its resources.
+      ...(platform === "mac"
+        ? ["LICENSE", "THIRD-PARTY-NOTICES.txt"].map((file) => ({
+            from: `apps/server/dist/client/${file}`,
+            to: file,
+          }))
+        : []),
       ...(platform === "win" ? WINDOWS_SERVER_EXTRA_RESOURCES : []),
       ...(platform === "win" && wslRuntimeBundled ? WSL_RUNTIME_EXTRA_RESOURCES : []),
     ],
@@ -3160,6 +3167,11 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   if (platform === "linux") {
     // Pin the static AppImage runtime so hosts with only FUSE 3 do not need libfuse2.
     buildConfig.toolsets = { appimage: "1.0.3" };
+    // Beside Electron's own licence files, at the top of the unpacked app.
+    buildConfig.extraFiles = ["LICENSE", "THIRD-PARTY-NOTICES.txt"].map((file) => ({
+      from: `apps/server/dist/client/${file}`,
+      to: file,
+    }));
     const path = yield* Path.Path;
     const repoRoot = yield* RepoRoot;
     buildConfig.afterPack = path.join(repoRoot, "scripts/linux-after-pack.ts");
@@ -3980,6 +3992,37 @@ export const validateMacPackagedPayload = Effect.fn("desktopArtifact.validateMac
   },
 );
 
+export class MacNoticeMissingError extends Schema.TaggedError<MacNoticeMissingError>()(
+  "MacNoticeMissingError",
+  { file: Schema.String },
+) {
+  override get message(): string {
+    return `The macOS app was packed without ${this.file}, or with an empty one.`;
+  }
+}
+
+/** electron-builder only warns when a file of extraResources is not there. */
+export const validateMacNotices = Effect.fn("desktopArtifact.validateMacNotices")(function* (
+  stageDistDir: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  for (const entry of yield* fs.readDirectory(stageDistDir)) {
+    if (!entry.startsWith("mac")) continue;
+    const outputDir = path.join(stageDistDir, entry);
+    const apps = yield* fs.readDirectory(outputDir).pipe(Effect.orElseSucceed(() => []));
+    for (const app of apps.filter((name) => name.endsWith(".app"))) {
+      for (const notice of ["LICENSE", "THIRD-PARTY-NOTICES.txt"]) {
+        const file = path.join(outputDir, app, "Contents/Resources", notice);
+        const stat = yield* fs.stat(file).pipe(Effect.orElseSucceed(() => null));
+        if (stat?.type !== "File" || Number(stat.size) === 0) {
+          return yield* new MacNoticeMissingError({ file });
+        }
+      }
+    }
+  }
+});
+
 export class LinuxPackagedAppMissingError extends Schema.TaggedError<LinuxPackagedAppMissingError>()(
   "LinuxPackagedAppMissingError",
   { stageDistDir: Schema.String },
@@ -4099,6 +4142,10 @@ export const validateLinuxPackagedPayload = Effect.fn(
     }
     for (const helper of LINUX_REQUIRED_RESOURCE_EXECUTABLES) {
       yield* checkFile(helper, true);
+    }
+    // electron-builder only warns when a file of extraFiles is not there.
+    for (const file of ["LICENSE", "THIRD-PARTY-NOTICES.txt"]) {
+      yield* checkFile(`../${file}`, false);
     }
     if (missingFiles.length > 0 || wrongArchitectureFiles.length > 0) {
       return yield* invalid({ missingFiles, wrongArchitectureFiles });
@@ -4641,6 +4688,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   if (options.platform === "linux") {
     yield* validateLinuxPackagedPayload({ stageDistDir, verbose: options.verbose });
   }
+  if (options.platform === "mac") yield* validateMacNotices(stageDistDir);
   // x64 builds on arm64 runners; the arm64 check covers the shared JS bundle.
   if (options.platform === "mac" && options.arch === "arm64" && hostPlatform === "darwin") {
     yield* validateMacPackagedPayload({ stageDistDir, verbose: options.verbose });
