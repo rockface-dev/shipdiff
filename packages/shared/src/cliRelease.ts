@@ -3,7 +3,7 @@ import * as Schema from "effect/Schema";
 
 import { compareSemverVersions } from "./semver.ts";
 
-const CLI_RELEASE_REPOSITORY = "pingdotgg/t3code";
+export const CLI_RELEASE_REPOSITORY = "pingdotgg/t3code";
 export const CLI_RELEASES_PAGE_URL = `https://github.com/${CLI_RELEASE_REPOSITORY}/releases`;
 export const CLI_RELEASE_CHECKSUMS_FILE = "SHA256SUMS";
 export const CLI_RELEASE_BASE_URL_ENV = "T3CODE_RELEASE_BASE_URL";
@@ -76,6 +76,14 @@ export function parseChecksums(text: string): ReadonlyMap<string, string> {
     }
   }
   return checksums;
+}
+
+/** Whether a server's updater looks for releases where this build does. If not, it cannot find the
+ * versions this build offers. Upstream's servers report no repository. */
+export function sharesReleaseRepository(server: {
+  readonly releaseRepository?: string | undefined;
+}): boolean {
+  return server.releaseRepository === CLI_RELEASE_REPOSITORY;
 }
 
 export type CliReleaseChannel = "stable" | "nightly" | "preview";

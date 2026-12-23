@@ -8,6 +8,7 @@ import {
   SETTINGS_SECRET_REFERENCES_CAPABILITY,
   type ExecutionEnvironmentDescriptor,
 } from "@t3tools/contracts/environment";
+import { sharesReleaseRepository } from "@t3tools/shared/cliRelease";
 import { withSearchParams } from "@t3tools/shared/url";
 
 import { ConnectionBlockedError } from "./model.ts";
@@ -39,6 +40,7 @@ export function orchestrationProtocolCompatibilityError(
 function canSelfUpdate(descriptor: ExecutionEnvironmentDescriptor): boolean {
   const { serverSelfUpdate, desktopAppUpdate } = descriptor.capabilities;
   return (
+    sharesReleaseRepository(descriptor) &&
     serverSelfUpdate !== undefined &&
     (serverSelfUpdate !== "desktop-managed" || desktopAppUpdate === true)
   );
