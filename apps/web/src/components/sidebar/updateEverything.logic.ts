@@ -19,6 +19,7 @@ import { getLocale, type M, mSource, msg, plural, part } from "gt-react";
 
 import type { MessageResolver } from "~/i18n/messages";
 import {
+  installsOurReleases,
   resolveServerSelfUpdateCapability,
   resolveVersionMismatch,
   supportsDesktopAppUpdate,
@@ -388,6 +389,9 @@ function trackSwitchMove(
   sameTrack: boolean,
   resolve: MessageResolver,
 ): { readonly selfUpdate: ServerSelfUpdateCapability } | { readonly skip: string } {
+  if (!installsOurReleases(config)) {
+    return { skip: resolve(UPDATE_ON_THAT_MACHINE) };
+  }
   if (cliReleaseChannelOf(config.environment.serverVersion) === "preview") {
     return { skip: resolve(msg("runs a preview build")) };
   }
