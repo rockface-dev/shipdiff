@@ -1,4 +1,5 @@
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { CLI_RELEASE_REPOSITORY } from "@t3tools/shared/cliRelease";
 import { describe, expect, it } from "vite-plus/test";
 
 import { updateServers, updateServersResultText, type UpdatableMachine } from "./updateServers.ts";
@@ -15,6 +16,7 @@ function machine(
     serverConfig: {
       environment: {
         serverVersion,
+        releaseRepository: CLI_RELEASE_REPOSITORY,
         capabilities: {
           repositoryIdentity: true,
           ...(selfUpdate === null ? {} : { serverSelfUpdate: selfUpdate }),
