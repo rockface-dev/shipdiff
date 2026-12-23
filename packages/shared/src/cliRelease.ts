@@ -155,6 +155,7 @@ export function newestCliReleaseVersion(
     if (release.draft && options?.includeDrafts !== true) continue;
     const version = /^v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/.exec(release.tag_name)?.[1];
     if (version === undefined) continue;
+    if (channel === "stable" && version.includes("-")) continue; // a release candidate
     if (cliReleaseChannelOf(version) === channel) return version;
   }
   return undefined;
