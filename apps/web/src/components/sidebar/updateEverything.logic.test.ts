@@ -1,6 +1,7 @@
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ServerSelfUpdateCapability } from "@t3tools/contracts/environment";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import { CLI_RELEASE_REPOSITORY } from "@t3tools/shared/cliRelease";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -33,6 +34,7 @@ function machine(
         label: id,
         platform: { os: "linux", arch: "x64" },
         serverVersion,
+        releaseRepository: CLI_RELEASE_REPOSITORY,
         capabilities: {
           repositoryIdentity: true,
           ...(selfUpdate ? { serverSelfUpdate: selfUpdate } : {}),
