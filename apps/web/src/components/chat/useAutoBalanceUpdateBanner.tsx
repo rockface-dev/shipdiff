@@ -10,6 +10,7 @@ import {
   buildVersionMismatchDismissalKey,
   dismissServerUpdateFailure,
   dismissVersionMismatch,
+  installsOurReleases,
   isServerUpdateFailureDismissed,
   isVersionMismatchDismissed,
   resolveServerConfigVersionMismatch,
@@ -70,7 +71,10 @@ export function useAutoBalanceUpdateBanner(
         targetVersion,
         refusal: refusedUpdateReason(environment.serverConfig, targetVersion),
         connected: environment.connection.phase === "connected",
-        remoteUpdate: selfUpdate !== null && (selfUpdate !== "desktop-managed" || desktopAppUpdate),
+        remoteUpdate:
+          installsOurReleases(environment.serverConfig) &&
+          selfUpdate !== null &&
+          (selfUpdate !== "desktop-managed" || desktopAppUpdate),
         state,
         dismissKey,
       },
