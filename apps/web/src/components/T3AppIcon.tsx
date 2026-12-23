@@ -1,6 +1,6 @@
-// The production icon, as GitHub shows the T3 Code app, whatever this build's channel.
-import appIconUrl from "../../../../assets/prod/t3-black-web-apple-touch-180.png";
+import { GitHubIcon } from "./Icons";
 
+// "T3 Code for GitHub" is upstream's own app, so this build's mark beside it would say it is ours.
 export function T3AppIcon(props: { readonly className?: string }) {
-  return <img src={appIconUrl} alt="" className={props.className} />;
+  return <GitHubIcon aria-hidden className={props.className} />;
 }
