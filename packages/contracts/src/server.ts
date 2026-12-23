@@ -1235,6 +1235,8 @@ export const ServerConfig = Schema.Struct({
   managedPolicy: Schema.optionalKey(ManagedPolicySummary),
   /** Releases this server refuses to install until it restarts, oldest first. */
   refusedUpdates: Schema.optionalKey(Schema.Array(ServerUpdateRefusal)),
+  /** The GitHub repository this server's updater installs releases from. Older servers omit it. */
+  releaseRepository: Schema.optionalKey(Schema.String),
   shellResumeCompletionMarker: Schema.optionalKey(Schema.Boolean),
   /**
    * The shell can leave idle subagent children out of snapshots (`omitIdleSubagents`), and
