@@ -60,6 +60,7 @@ import { makeIsInstallableRelease } from "./installableRelease.ts";
 import { followLauncherSymlinks, hostShellWord } from "./invocation.ts";
 import { createUpdateProgress } from "./updateProgress.ts";
 import * as CliService from "./service.ts";
+import { waitForServer } from "./waitForServer.ts";
 
 export class CliUpdateError extends Schema.TaggedError<CliUpdateError>()("CliUpdateError", {
   reason: Schema.String,
@@ -732,6 +733,14 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
           }),
       ),
     );
+  }
+
+  if (restartService && servicePlan !== undefined && servicePlan.handedOff !== true) {
+    yield* waitForServer({
+      baseDir: input.baseDir,
+      version: targetVersion,
+      logPath: servicePlan.logPath,
+    });
   }
 
   // A handed-off service install rewrites the unit later, while the old launcher may be stopped.
