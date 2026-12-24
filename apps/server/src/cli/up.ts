@@ -40,6 +40,7 @@ import {
 import { resolveHostCliCommand } from "./invocation.ts";
 import * as CliService from "./service.ts";
 import { createUpdateProgress } from "./updateProgress.ts";
+import { waitForServer } from "./waitForServer.ts";
 
 export const UpConnectHooks = Context.Reference<{
   readonly hasCloudPublicConfig: boolean;
@@ -443,6 +444,11 @@ const setUp = Effect.fn("cli.up")(function* (flags: {
     } else if ("failed" in result) {
       yield* printServeCommand(`Service setup failed: ${result.failed}`);
     } else if (result.changed) {
+      // No rollBack when no server answers: that would stop one that still upgrades its database.
+      if (result.plan.handedOff !== true) {
+        const { logPath } = result.plan;
+        yield* waitForServer({ baseDir, version: packageJson.version, logPath });
+      }
       yield* Console.log(CliService.formatServiceChange(result));
       started = true;
     } else if (restart || (unlinkFailed && before.service.installed)) {
@@ -473,7 +479,15 @@ const setUp = Effect.fn("cli.up")(function* (flags: {
           );
         }
         started = outcome === "restarted";
+        if (started) {
+          const version = installedVersion ?? packageJson.version;
+          yield* waitForServer({ baseDir, version, logPath: before.service.logPath });
+        }
       }
+    } else if (before.service.installed) {
+      // Nothing changed, but the service may still be trying to start since an earlier run.
+      const version = installedVersion ?? packageJson.version;
+      yield* waitForServer({ baseDir, version, logPath: before.service.logPath });
     }
   }
   if (started && routes.connect && !current.connect) yield* waitForReachability();
