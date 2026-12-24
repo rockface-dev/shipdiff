@@ -19,6 +19,7 @@ import packageJson from "../../package.json" with { type: "json" };
 import * as BootService from "../cloud/bootService.ts";
 import { upsertServiceEnv } from "./service.ts";
 import { connectEnabled, planRoutes, statusCommand, upCommand } from "./up.ts";
+import { besideRunningServer } from "./waitForServer.testkit.ts";
 
 const none = Option.none<boolean>();
 
@@ -303,6 +304,7 @@ it.layer(
         ? Command.runWith(statusCommand, { version: packageJson.version })
         : Command.runWith(upCommand, { version: packageJson.version });
       const { exit, lines } = yield* run(["--base-dir", baseDir, ...input.args]).pipe(
+        input.reportStatus ? (effect) => effect : besideRunningServer(baseDir),
         Effect.provideService(BootService.BootService, bootService),
         Effect.provideService(HostProcess.Environment, {}),
         input.answer === undefined

@@ -21,6 +21,7 @@ import * as ServerConfig from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
 import { resolveEntryPath, resolveHostCliHint } from "./invocation.ts";
+import { waitForServer } from "./waitForServer.ts";
 import { createUpdateProgress } from "./updateProgress.ts";
 
 export const layer = (config: ServerConfig.ServerConfig["Service"]) =>
@@ -272,6 +273,12 @@ const serviceInstallCommand = Command.make("install", serviceReconcileFlags).pip
           allowDowngrade: flags.allowDowngrade,
           onProgress: progress.report,
         }).pipe(Effect.ensuring(Effect.sync(progress.finish)));
+        // A handed-off restart ends this session, so nothing here could see its result.
+        if (!result.changed || result.plan.handedOff !== true) {
+          const { logPath } = result.changed ? result.plan : result.status;
+          const { baseDir } = yield* ServerConfig.ServerConfig;
+          yield* waitForServer({ baseDir, version: packageJson.version, logPath });
+        }
         if (!result.changed) {
           yield* Console.log(
             `T3 Code service is already installed with t3@${packageJson.version} (${yield* resolveEntryPath}).`,
@@ -322,6 +329,12 @@ const serviceRestartCommand = Command.make("restart", projectLocationFlags).pipe
         const service = yield* BootService.BootService;
         const status = yield* service.status;
         const outcome = yield* service.restart;
+        // The service manager only says that it started the program, not that the server came up.
+        if (outcome === "restarted") {
+          const { baseDir } = yield* ServerConfig.ServerConfig;
+          const version = status.installedVersion ?? packageJson.version;
+          yield* waitForServer({ baseDir, version, logPath: status.logPath });
+        }
         const onVersion =
           status.installedVersion === undefined ? "" : ` on t3@${status.installedVersion}`;
         yield* Console.log(
