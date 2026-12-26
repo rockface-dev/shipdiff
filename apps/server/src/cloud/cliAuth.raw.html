@@ -94,6 +94,25 @@
           radial-gradient(circle at 78% 20%, rgba(210, 255, 255, 0.36), transparent 34%),
           linear-gradient(to bottom, transparent 24%, rgba(8, 28, 89, 0.38));
       }
+      /* This build's own colors: yellow for a finished release, ink for a test build. */
+      .stage-latest {
+        background: #ffc21a;
+      }
+      .stage-latest .brand {
+        color: #17140d;
+      }
+      .stage-nightly {
+        background: #17140d;
+        border-bottom: 3px solid #ffc21a;
+      }
+      .stage-nightly .brand {
+        color: #ffc21a;
+      }
+      .stage-latest::after,
+      .stage-nightly::before,
+      .stage-nightly::after {
+        display: none;
+      }
       .stage-content {
         position: relative;
         z-index: 1;
