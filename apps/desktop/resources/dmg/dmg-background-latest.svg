@@ -1,26 +1,9 @@
-<?xml version="1.0"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="1280" height="864" viewBox="0 0 640 432">
-  <defs>
-    <linearGradient id="veil" x1="0" y1="0" x2="0" y2="1">
-      <stop stop-color="#B7B7B7" stop-opacity="0"/>
-      <stop offset=".55" stop-color="#A5A5A5" stop-opacity=".24"/>
-      <stop offset="1" stop-color="#D1D1D1" stop-opacity=".4"/>
-    </linearGradient>
-    <linearGradient id="silk" x1="0" y1="0" x2="1" y2="0">
-      <stop stop-color="#C8C8C8"/>
-      <stop offset=".5" stop-color="#DBDBDB"/>
-      <stop offset="1" stop-color="#B5B5B5"/>
-    </linearGradient>
-  </defs>
-  <rect width="640" height="432" fill="#E9E9EB"/>
-  <path d="M-60 293C95 220 214 304 362 256S559 191 707 257" stroke="url(#veil)" stroke-width="146" fill="none" opacity="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M-60 306C113 252 223 298 367 272S553 242 707 280" stroke="url(#silk)" stroke-width="86" fill="none" opacity="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M-60 266C113 212 223 258 367 232S553 202 707 240" stroke="#F5F5F5" stroke-width="0.8" fill="none" opacity="0.42" stroke-linecap="round" stroke-linejoin="round"/>
-  <!-- Official mark from apps/web/src/components/T3Wordmark.tsx. -->
-  <svg x="32" y="23" width="30" height="18" viewBox="15.5309 37 94.3941 56.96" fill="#303034">
-    <path d="M33.4509 93V47.56H15.5309V37H64.3309V47.56H46.4109V93H33.4509ZM86.7253 93.96C82.832 93.96 78.9653 93.4533 75.1253 92.44C71.2853 91.3733 68.032 89.88 65.3653 87.96L70.4053 78.04C72.5386 79.5867 75.0186 80.8133 77.8453 81.72C80.672 82.6267 83.5253 83.08 86.4053 83.08C89.6586 83.08 92.2186 82.44 94.0853 81.16C95.952 79.88 96.8853 78.12 96.8853 75.88C96.8853 73.7467 96.0586 72.0667 94.4053 70.84C92.752 69.6133 90.0853 69 86.4053 69H80.4853V60.44L96.0853 42.76L97.5253 47.4H68.1653V37H107.365V45.4L91.8453 63.08L85.2853 59.32H89.0453C95.9253 59.32 101.125 60.8667 104.645 63.96C108.165 67.0533 109.925 71.0267 109.925 75.88C109.925 79.0267 109.099 81.9867 107.445 84.76C105.792 87.48 103.259 89.6933 99.8453 91.4C96.432 93.1067 92.0586 93.96 86.7253 93.96Z"/>
-  </svg>
-  <text x="320" y="104" fill="#303034" font-family="Helvetica" font-size="23" font-weight="700" text-anchor="middle">Drag T3 Code into Applications.</text>
-  <path d="M270 204Q320 179 370 204M358 190L370 204L351 209" stroke="#505057" stroke-width="2.2" fill="none" opacity="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <text x="320" y="367" fill="#626269" font-family="Helvetica" font-size="12" font-weight="400" text-anchor="middle">Once copied, open it from Applications.</text>
+  <rect width="640" height="432" fill="#F7F5EF"/>
+  <path fill="#FFC21A" d="M0 322H640V432H0Z"/>
+  <path fill="#17140D" transform="translate(32.286 19.286) scale(0.214)" d="M76 12H96L81 42H98V58H73L66 72H120L102 100H52L44 116H24L32 100H16L8 72H46L53 58H18V42H61Z"/>
+  <g transform="translate(66 39.500) scale(.17)" fill="none" stroke="#17140D" stroke-width="12"><path d="M42.5 -55C40 -62.5 33 -66 24.5 -66C13.5 -66 6.5 -60.5 6.5 -51.5C6.5 -42 14.5 -39 24.5 -36.8C35.5 -34.4 44 -31 44 -20.8C44 -11.8 36.5 -6 25 -6C14 -6 6.8 -10.2 4.3 -18.5M65 -72V0M65 -26C65 -39 71.5 -46 82 -46C93 -46 99 -39.5 99 -27.5V0M120 -52V0M141 -52V20M141 -26C141 -38.5 149.5 -46 162 -46C174.5 -46 183 -38 183 -26C183 -14 174.5 -6 162 -6C149.5 -6 141 -13.5 141 -26M217 -66H235C255.5 -66 267 -54.5 267 -36C267 -17.5 255.5 -6 235 -6H217ZM288 -52V0M336 -66H332C323.5 -66 319 -61.5 319 -53V0M362 -66H358C349.5 -66 345 -61.5 345 -53V0M306 -46H360M373.5 -25.5H414C414.5 -38 406.5 -46 394 -46C381.5 -46 373 -38 373 -26C373 -14 381.5 -6 394.5 -6C403 -6 409 -9 412.5 -15M435 -52V0M435 -26C435 -39 442 -46 454 -46H460M470.5 -25.5H511C511.5 -38 503.5 -46 491 -46C478.5 -46 470 -38 470 -26C470 -14 478.5 -6 491.5 -6C500 -6 506 -9 509.5 -15M532 -52V0M532 -26C532 -39 538.5 -46 549 -46C560 -46 566 -39.5 566 -27.5V0M592 -66V-20C592 -10.5 596.5 -6 605 -6H610M580 -46H610"/><path d="M120 -72V-60M288 -72V-60"/></g>
+  <text x="320" y="104" fill="#17140D" font-family="Helvetica" font-size="23" font-weight="700" text-anchor="middle">Drag Ship Different into Applications.</text>
+  <path d="M272 204H368M352 190L368 204L352 218" stroke="#17140D" stroke-width="4" fill="none"/>
+  <text x="320" y="367" fill="#17140D" font-family="Helvetica" font-size="12" text-anchor="middle">Once copied, open it from Applications.</text>
 </svg>
