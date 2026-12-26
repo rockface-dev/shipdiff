@@ -1,0 +1,52 @@
+# The fork's checks and tests on GitHub's machines ("Checks and tests on GitHub" in fork/README.md).
+# The name is never "CI": thread-transfer-report.yml starts whenever a workflow of that name finishes.
+name: Fork checks
+# An early run is known by this title, and by nothing else. Empty: GitHub's own title.
+run-name: "${{ inputs.upstream && format('Early: upstream {0}', inputs.upstream) || '' }}"
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      upstream:
+        description: "An early run: the full id of the upstream commit to put fork/ on. Empty: this commit as it is"
+        type: string
+
+# Read this public repository, and nothing else: upstream's code runs in every job.
+permissions:
+  contents: read
+
+# No job may restore or save a cache, so that code can leave nothing for a later run.
+cache-mode: none
+
+# A newer push ends the older one's run: only the newest master counts. Early runs and other runs by
+# hand have groups of their own, so that none ends another kind's.
+concurrency:
+  group: fork-ci-${{ inputs.upstream && 'early' || github.event_name }}
+  cancel-in-progress: true
+
+jobs:
+  part:
+    name: ${{ matrix.part }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [check, test, web 1/2, web 2/2, server 1/4, server 2/4, server 3/4, server 4/4]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          # Down to the upstream commit below ours, which "check" compares with: one commit per patch.
+          fetch-depth: 100
+
+      - name: Tools and packages
+        env:
+          UPSTREAM: ${{ inputs.upstream }}
+        run: bash fork/pipeline/ci.sh setup ${{ matrix.part }}
+
+      - name: Run
+        run: bash fork/pipeline/ci.sh ${{ matrix.part }}
