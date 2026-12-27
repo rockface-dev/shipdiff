@@ -11,6 +11,7 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as TestClock from "effect/testing/TestClock";
 import { ManagedRelay } from "@t3tools/client-runtime/relay";
 
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -42,6 +43,7 @@ import {
   registerLiveActivityPushToken,
   releaseAgentAwarenessRelayTokenProvider,
   setAgentAwarenessRelayTokenProvider,
+  unregisterAgentAwarenessDeviceForCurrentUser,
   type AgentAwarenessRegistrationError,
   type AgentAwarenessRegistrationServices,
 } from "./remoteRegistration";
@@ -658,6 +660,75 @@ describe("makeRelayDeviceRegistrationRequest", () => {
       expect(saveAgentAwarenessRegistrationRecord).not.toHaveBeenCalled();
     }).pipe(Effect.provide(layerRelayTest));
   });
+
+  it.effect(
+    "registers again at the next start when the relay deletes after the next sign-in",
+    () => {
+      const asked = Promise.withResolvers<() => void>();
+      let answersDeletion = false;
+      let entryAtRelay = false;
+      let registrations = 0;
+      const accepts = stubRelayFetch();
+      vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = new Request(input, init);
+        if (request.method === "DELETE" && !answersDeletion) {
+          asked.resolve(() => {
+            entryAtRelay = false;
+          });
+          return new Promise<Response>(() => {});
+        }
+        if (request.url.endsWith("/v1/mobile/devices")) {
+          entryAtRelay = true;
+          registrations++;
+        }
+        return accepts(request);
+      });
+      Constants.expoConfig!.extra = { relay: { url: "https://relay.example.test/" } };
+      const readToken = () => Promise.resolve("clerk-token-user-a");
+      const signIn = (account: string) =>
+        Effect.suspend(() => {
+          setAgentAwarenessRelayTokenProvider(readToken, account);
+          return runBackgroundOperations();
+        });
+      const signOut = (account: string) =>
+        Effect.suspend(() => {
+          setAgentAwarenessRelayTokenProvider(null);
+          return unregisterAgentAwarenessDeviceForCurrentUser(readToken, account).pipe(
+            Effect.timeoutOption("10 seconds"),
+          );
+        });
+      const startApp = Effect.suspend(() => {
+        __resetAgentAwarenessRemoteRegistrationForTest();
+        return signIn("user-a");
+      });
+
+      return Effect.gen(function* () {
+        yield* signIn("user-a");
+        const unanswered = yield* Effect.forkChild(signOut("user-a"));
+        const deleteAtRelay = yield* Effect.promise(() => asked.promise);
+        yield* TestClock.adjust("10 seconds");
+        yield* Fiber.join(unanswered);
+
+        // Another account in between: sent once, and its own deletion settles nothing for the first.
+        yield* signIn("user-b");
+        for (const listener of appStateMock.listeners) listener("active");
+        yield* runBackgroundOperations();
+        expect(registrations).toBe(2);
+        answersDeletion = true;
+        yield* signOut("user-b");
+
+        yield* signIn("user-a");
+        deleteAtRelay();
+        expect([registrations, entryAtRelay]).toEqual([3, false]);
+
+        yield* startApp;
+        expect([registrations, entryAtRelay]).toEqual([4, true]);
+        // Sent once more, not at every start.
+        yield* startApp;
+        expect(registrations).toBe(4);
+      }).pipe(Effect.provide(layerRelayTest));
+    },
+  );
 
   it.effect("continues queued device registration after a failed auth lookup", () => {
     Constants.expoConfig!.extra = {
