@@ -11,7 +11,11 @@ import { and, eq, gte, isNotNull, isNull, lt, notExists, or, sql } from "drizzle
 import { QueryBuilder } from "drizzle-orm/pg-core";
 
 import * as RelayDb from "../db.ts";
-import { relayLiveActivities, relayMobileDevices } from "../persistence/schema.ts";
+import {
+  relayEnvironmentLinks,
+  relayLiveActivities,
+  relayMobileDevices,
+} from "../persistence/schema.ts";
 
 export class DeviceRegistrationPersistenceError extends Schema.TaggedError<DeviceRegistrationPersistenceError>()(
   "DeviceRegistrationPersistenceError",
@@ -32,7 +36,7 @@ export class DeviceUnregistrationPersistenceError extends Schema.TaggedError<Dev
   {
     userId: Schema.String,
     deviceId: Schema.String,
-    stage: Schema.Literals(["delete-live-activity", "delete-device"]),
+    stage: Schema.Literals(["delete-live-activity", "delete-device", "clear-link-device"]),
     cause: Schema.Defect(),
   },
 ) {
@@ -224,6 +228,27 @@ const make = Effect.gen(function* () {
                 userId: input.userId,
                 deviceId: input.deviceId,
                 stage: "delete-device",
+                cause,
+              }),
+          ),
+        );
+      // Last, so that a failure here leaves no entry of the phone behind. The links stay as they are.
+      yield* db
+        .update(relayEnvironmentLinks)
+        .set({ createdByDeviceId: null })
+        .where(
+          and(
+            eq(relayEnvironmentLinks.userId, input.userId),
+            eq(relayEnvironmentLinks.createdByDeviceId, input.deviceId),
+          ),
+        )
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new DeviceUnregistrationPersistenceError({
+                userId: input.userId,
+                deviceId: input.deviceId,
+                stage: "clear-link-device",
                 cause,
               }),
           ),
