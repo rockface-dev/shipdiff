@@ -7,6 +7,7 @@ import {
 import { useEffect, useState } from "react";
 import { View } from "react-native";
 
+import { useTokenForSignOut } from "./deviceSignOut";
 import { T3ConnectProfilePage } from "./T3ConnectProfilePage";
 
 const USER_PROFILE_CUSTOM_PAGES = [
@@ -26,6 +27,7 @@ export function AccountView(props: { readonly onClose: () => void }) {
   const [shownSignedIn, setShownSignedIn] = useState<boolean | null>(null);
   if (isLoaded && shownSignedIn === null) setShownSignedIn(isSignedIn === true);
   const { onClose } = props;
+  useTokenForSignOut();
 
   // Clerk reports sign-in and sign-out only through its auth store (the native views and the
   // T3 Connect page can each change it), so this follows that store.
