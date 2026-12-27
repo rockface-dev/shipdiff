@@ -105,10 +105,8 @@ export async function loadDeviceModel(source: DeviceAssetSource, signal: AbortSi
   if (!response.ok) throw new Error(`Device model request failed: ${response.status}`);
   const data = await response.arrayBuffer();
   signal.throwIfAborted();
-  const gltf = await new GLTFLoader().parseAsync(
-    data,
-    new URL(".", new URL(source.url, globalThis.location.href)).href,
-  );
+  // The file has all its parts inside. A blob: address could not be the base of others anyway.
+  const gltf = await new GLTFLoader().parseAsync(data, "");
   if (signal.aborted) {
     disposeDeviceModel(gltf.scene);
     signal.throwIfAborted();
