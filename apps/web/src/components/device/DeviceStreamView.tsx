@@ -11,7 +11,7 @@ import { cn } from "~/lib/utils";
 import { Button } from "~/components/ui/button";
 import { renewDeviceHubAccess, useDeviceHubAccess } from "~/state/device";
 import { resolveDeviceShape } from "@t3tools/client-runtime/device/shape-profile";
-import { deviceKeyboard, deviceModel } from "./deviceModels";
+import { useDeviceModels, useFetchOn3D } from "./fetchedModels";
 import { fitDeviceFrame } from "./deviceFrameLayout";
 import { DeviceDuoViewport } from "./DeviceDuoViewport";
 import { DeviceDuoControls } from "./DeviceDuoControls";
@@ -101,11 +101,13 @@ export function DeviceStreamView(props: {
   /** The host serves only serve-sim's stream and input socket (Simlock). */
   readonly serveSimOnly?: boolean;
 }) {
+  const { deviceModel, deviceKeyboard } = useDeviceModels();
   const model = deviceModel(props.platform, props.deviceName ?? "");
   const isDuo = model?.id === "iphone-duo";
   const gt = useGT();
   // The Duo's fold and stand controls exist only in 3D view, so it still opens there.
-  const [presentation, setPresentation] = useState<"phone" | "flat">(isDuo ? "phone" : "flat");
+  const [presentation, show] = useState<"phone" | "flat">(isDuo ? "phone" : "flat");
+  const setPresentation = useFetchOn3D(props.platform, props.deviceName ?? "", show);
   const [keyboardAttached, setKeyboardAttached] = useState(false);
   const cancelPhoneInputRef = useRef<(() => void) | null>(null);
   const cancelPhoneInput = () => cancelPhoneInputRef.current?.();
