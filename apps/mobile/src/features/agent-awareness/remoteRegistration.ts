@@ -161,6 +161,8 @@ export function subscribeAgentAwarenessRegistrationStatus(listener: () => void):
   };
 }
 let activeLiveActivityRegistrationRetry: ReturnType<typeof setTimeout> | null = null;
+// Accounts whose deletion got no answer: the relay can still carry it out after they register again.
+const unansweredDeletions = new Set<string>();
 let relayTokenProvider: (() => Promise<string | null>) | null = null;
 let relayTokenProviderIdentity: string | null = null;
 let deviceRegistrationGeneration = 0;
@@ -522,7 +524,9 @@ const registerDeviceWithRelay = Effect.fn("remoteRegistration.registerDeviceWith
   }
   if (body.platform === "android") androidDeviceReplayedAt = yield* Clock.currentTimeMillis;
   setRegistrationStatus("registered", Boolean(payload.pushToken));
-  yield* storage.saveAgentAwarenessRegistrationRecord({ identity, signature }).pipe(
+  // An empty signature matches nothing, so the next start of the app sends again.
+  const saved = unansweredDeletions.has(identity) ? "" : signature;
+  yield* storage.saveAgentAwarenessRegistrationRecord({ identity, signature: saved }).pipe(
     Effect.catch((error) =>
       Effect.sync(() => {
         logRegistrationError("persist registration record failed", error);
@@ -534,6 +538,7 @@ const registerDeviceWithRelay = Effect.fn("remoteRegistration.registerDeviceWith
 const unregisterDeviceWithRelay = Effect.fn("remoteRegistration.unregisterDeviceWithRelay")(
   function* (input: {
     readonly deviceId: string;
+    readonly identity: string;
     readonly tokenProvider: () => Promise<string | null>;
   }): Effect.fn.Return<void, AgentAwarenessRegistrationError, ManagedRelay.ManagedRelayClient> {
     if (!readRelayConfig()) return;
@@ -550,10 +555,12 @@ const unregisterDeviceWithRelay = Effect.fn("remoteRegistration.unregisterDevice
     }
 
     const client = yield* ManagedRelay.ManagedRelayClient;
+    unansweredDeletions.add(input.identity);
     yield* client.unregisterDevice({
       clerkToken: token,
       deviceId: input.deviceId,
     });
+    unansweredDeletions.delete(input.identity);
   },
 );
 
@@ -990,6 +997,7 @@ export function __resetAgentAwarenessRemoteRegistrationForTest(): void {
   pendingDeviceRegistration = null;
   registrationStatus = "unknown";
   registeredWithPushToken = false;
+  unansweredDeletions.clear();
   androidDeviceReplayedAt = null;
   lastNativePushToken = null;
   nativePushTokenRotations = 0;
@@ -1002,10 +1010,11 @@ export function __resetAgentAwarenessRemoteRegistrationForTest(): void {
 
 export const unregisterAgentAwarenessDeviceForCurrentUser: (
   tokenProvider: () => Promise<string | null>,
+  identity: string,
 ) => Effect.Effect<void, never, AgentAwarenessRegistrationServices> = Effect.fn(
   "remoteRegistration.unregisterAgentAwarenessDeviceForCurrentUser",
 )(
-  function* (tokenProvider: () => Promise<string | null>) {
+  function* (tokenProvider: () => Promise<string | null>, identity: string) {
     const storage = yield* MobileStorage.MobileStorage;
     const deviceId = yield* storage.loadAgentAwarenessDeviceId.pipe(
       Effect.mapError(
@@ -1019,7 +1028,7 @@ export const unregisterAgentAwarenessDeviceForCurrentUser: (
     if (!deviceId) {
       return;
     }
-    yield* unregisterDeviceWithRelay({ deviceId, tokenProvider });
+    yield* unregisterDeviceWithRelay({ deviceId, identity, tokenProvider });
   },
   Effect.catch((error) =>
     Effect.sync(() => {
