@@ -22,10 +22,10 @@ import {
 import {
   releaseAgentAwarenessRelayTokenProvider,
   setAgentAwarenessRelayTokenProvider,
-  unregisterAgentAwarenessDeviceForCurrentUser,
 } from "../agent-awareness/remoteRegistration";
 import { removeCloudEnvironments } from "./cloud-drafts";
 import { clearConnectOnboardingRequest, requestConnectOnboarding } from "./connectOnboarding";
+import { rememberToken, removeDeviceAtSignOut } from "./deviceSignOut";
 import { resolveRelayClerkTokenOptions } from "./publicConfig";
 
 type ClerkInstance = ReturnType<typeof getClerkInstance>;
@@ -70,26 +70,15 @@ const cleanUpCloudAccount = async (
     reportFailure: false,
     reportDefect: false,
   });
-  if (removal._tag !== "Success") throw squashAtomCommandFailure(removal);
-  const results = await Promise.all([
-    settleAsyncResult(() =>
-      runtime.runPromiseExit(
-        ManagedRelay.ManagedRelayClient.pipe(Effect.flatMap((client) => client.resetTokenCache)),
-      ),
+  if (wasActive) await removeDeviceAtSignOut();
+  const result = await settleAsyncResult(() =>
+    runtime.runPromiseExit(
+      ManagedRelay.ManagedRelayClient.pipe(Effect.flatMap((client) => client.resetTokenCache)),
     ),
-    ...(wasActive
-      ? [
-          settleAsyncResult(() =>
-            runtime.runPromiseExit(
-              unregisterAgentAwarenessDeviceForCurrentUser(clerkTokenReader(clerk)),
-            ),
-          ),
-        ]
-      : []),
-  ]);
-  for (const result of results) {
-    reportAtomCommandResult(result, { label: "cloud account cleanup" });
-  }
+  );
+  reportAtomCommandResult(result, { label: "cloud account cleanup" });
+  // Last: drafts that could not be kept must hold back neither the deletion nor the reset.
+  if (removal._tag !== "Success") throw squashAtomCommandFailure(removal);
 };
 
 export const cloudAccountService = createCloudAccountService<ClerkInstance>({
@@ -112,7 +101,11 @@ export const cloudAccountService = createCloudAccountService<ClerkInstance>({
     await restoreCloudComposerDrafts(accountId);
   },
   activate: ({ source, accountId, isAccountTransition }) => {
-    activateCloudRelayAccount(accountId, clerkTokenReader(source), signInReader(source));
+    activateCloudRelayAccount(
+      accountId,
+      rememberToken(accountId, clerkTokenReader(source)),
+      signInReader(source),
+    );
     // Issued after cleanup so the sheet never lists the previous account's environments.
     if (isAccountTransition) requestConnectOnboarding(accountId);
   },
