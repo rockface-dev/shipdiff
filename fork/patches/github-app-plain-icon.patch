@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 10:06:54 -0600
+Subject: [PATCH] web: upstream's GitHub App stands beside the plain GitHub
+ icon
+
+Intent: the sign-in for higher GitHub limits goes through "T3 Code for GitHub", an app upstream runs. The app draws the release icon beside it, which in this build is this fork's mark (fork/brand/icons.ts) and would say that the app is ours. The GitHub icon the app already has stands there instead. Drop this patch when this fork has a GitHub App of its own, or when upstream no longer shows an icon there.
+
+Kind: fork-only
+
+Check: Settings, Source Control, GitHub shows GitHub's icon beside the sign-in.
+Fork-Patch: github-app-plain-icon.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/components/T3AppIcon.tsx b/apps/web/src/components/T3AppIcon.tsx
+index 7e3ebef5692b1ae244838e6b89bcfa7c22c6b5b2..85e8a2c1ef15acda20cea7d362a63dba5570e3f3 100644
+--- a/apps/web/src/components/T3AppIcon.tsx
++++ b/apps/web/src/components/T3AppIcon.tsx
+@@ -1,6 +1,6 @@
+-// The production icon, as GitHub shows the T3 Code app, whatever this build's channel.
+-import appIconUrl from "../../../../assets/prod/t3-black-web-apple-touch-180.png";
++import { GitHubIcon } from "./Icons";
+ 
++// "T3 Code for GitHub" is upstream's own app, so this build's mark beside it would say it is ours.
+ export function T3AppIcon(props: { readonly className?: string }) {
+-  return <img src={appIconUrl} alt="" className={props.className} />;
++  return <GitHubIcon aria-hidden className={props.className} />;
+ }
