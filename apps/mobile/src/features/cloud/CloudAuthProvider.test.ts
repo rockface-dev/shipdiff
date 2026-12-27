@@ -1,5 +1,11 @@
-import { managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { ManagedRelay, managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
+import { layerRemoteHttpClient } from "@t3tools/client-runtime/rpc";
+import * as Effect from "effect/Effect";
+import * as FiberSet from "effect/FiberSet";
+import * as Layer from "effect/Layer";
+import * as TestClock from "effect/testing/TestClock";
+import { describe, expect, it } from "@effect/vitest";
+import { afterEach, vi } from "vite-plus/test";
 
 import { appAtomRegistry } from "../../state/atom-registry";
 import {
@@ -7,8 +13,13 @@ import {
   cloudAccountService,
   deactivateCloudRelayAccount,
 } from "./cloudAccountService";
-import { setAgentAwarenessRelayTokenProvider } from "../agent-awareness/remoteRegistration";
+import {
+  setAgentAwarenessRelayTokenProvider,
+  unregisterAgentAwarenessDeviceForCurrentUser,
+} from "../agent-awareness/remoteRegistration";
 import { requestConnectOnboarding } from "./connectOnboarding";
+import { removeCloudEnvironments } from "./cloud-drafts";
+import { runtime } from "../../lib/runtime";
 import { restoreCloudComposerDrafts } from "../../state/use-composer-drafts";
 
 vi.mock("@clerk/expo", () => ({
@@ -32,7 +43,10 @@ vi.mock("../../connection/catalog", () => ({
   },
 }));
 
-vi.mock("./cloud-drafts", () => ({ removeCloudEnvironments: {} }));
+vi.mock("./cloud-drafts", async () => {
+  const { void: done } = await import("effect/Effect");
+  return { removeCloudEnvironments: { label: "remove environments", run: vi.fn(() => done) } };
+});
 vi.mock("./connectOnboarding", () => ({
   clearConnectOnboardingRequest: vi.fn(),
   requestConnectOnboarding: vi.fn(),
@@ -108,4 +122,275 @@ describe("cloudAccountService", () => {
     // Clerk already had this account on its first emission, so this is not a fresh sign-in.
     expect(vi.mocked(requestConnectOnboarding)).not.toHaveBeenCalled();
   });
+});
+
+const RELAY = "https://relay.example.test";
+
+function clerkToken(subject: string, minute: number): string {
+  const encode = (value: unknown) => btoa(JSON.stringify(value)).replaceAll("=", "");
+  return `${encode({ alg: "RS256" })}.${encode({ sub: subject, minute })}.c2lnbmF0dXJl`;
+}
+
+/** A phone on the relay's real client, with a token of account-1 from an earlier request. */
+const makePhoneOnRelay = Effect.gen(function* () {
+  const relay = {
+    log: [] as Array<string>,
+    /** A Clerk token holds in the minute it was read, also after its session is gone. */
+    minute: 0,
+    fails: false,
+    tokens: [
+      {
+        accountId: "account-1",
+        clientId: "t3-mobile",
+        relayUrl: RELAY,
+        thumbprint: "phone-key",
+        scopes: ["mobile:registration"],
+        accessToken: "old-token",
+        expiresAtMillis: Number.MAX_SAFE_INTEGER,
+      },
+    ] as ReadonlyArray<ManagedRelay.ManagedRelayAccessTokenCacheEntry>,
+  };
+  const fetchFn = (async (input, init) => {
+    const { pathname } = new URL(String(input));
+    if (pathname === "/v1/client/dpop-token") {
+      const form = new URLSearchParams(await new Request(String(input), init).text());
+      const claims = JSON.parse(atob(form.get("subject_token")!.split(".")[1]!));
+      if (claims.minute !== relay.minute) return new Response(null, { status: 401 });
+      return Response.json({
+        access_token: `new-token-of-${claims.sub}`,
+        issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+        token_type: "DPoP",
+        expires_in: 1_800,
+        scope: "mobile:registration",
+      });
+    }
+    const token = new Headers(init?.headers).get("authorization");
+    relay.log.push(`${init?.method} ${pathname} ${token}`);
+    if (relay.fails) return new Response(null, { status: 503 });
+    return Response.json(init?.method === "DELETE" ? { ok: true } : { aggregate: null });
+  }) satisfies typeof globalThis.fetch;
+  const services = yield* Layer.build(
+    ManagedRelay.layer({
+      relayUrl: RELAY,
+      clientId: "t3-mobile",
+      accessTokenStore: {
+        load: Effect.sync(() => relay.tokens),
+        save: (entries) =>
+          Effect.sync(() => {
+            relay.tokens = entries;
+          }),
+        clear: Effect.sync(() => {
+          relay.tokens = [];
+          relay.log.push("tokens cleared");
+        }),
+      },
+    }).pipe(
+      Layer.provide(
+        Layer.succeed(
+          ManagedRelay.ManagedRelayDpopSigner,
+          ManagedRelay.ManagedRelayDpopSigner.of({
+            thumbprint: Effect.succeed("phone-key"),
+            createProof: () => Effect.succeed("proof"),
+          }),
+        ),
+      ),
+      Layer.provide(layerRemoteHttpClient(fetchFn)),
+    ),
+  );
+  const run = yield* FiberSet.makeRuntimePromise<ManagedRelay.ManagedRelayClient>().pipe(
+    Effect.provide(services),
+  );
+  vi.mocked(runtime.runPromiseExit).mockImplementation(((
+    effect: Effect.Effect<void, never, ManagedRelay.ManagedRelayClient>,
+  ) => run(Effect.exit(effect))) as never);
+  vi.mocked(unregisterAgentAwarenessDeviceForCurrentUser).mockImplementation(
+    (readToken) =>
+      Effect.gen(function* () {
+        const token = yield* Effect.promise(readToken);
+        if (!token) return;
+        const client = yield* ManagedRelay.ManagedRelayClient;
+        yield* client.unregisterDevice({ clerkToken: token, deviceId: "this-phone" });
+      }).pipe(Effect.ignore) as ReturnType<typeof unregisterAgentAwarenessDeviceForCurrentUser>,
+  );
+  let readToken: () => Promise<string | null> = async () => null;
+  vi.mocked(setAgentAwarenessRelayTokenProvider).mockImplementation((provider, accountId) => {
+    if (!provider) return;
+    readToken = provider;
+    relay.log.push(`registers ${accountId}`);
+  });
+
+  const { clerk, emit } = fakeClerk();
+  /** Clerk's session changes first; the app hears of it with `emit`. */
+  const setSession = (
+    accountId: string | null,
+    getToken = async () => clerkToken(accountId ?? "", relay.minute),
+  ) => {
+    Object.assign(clerk, { session: accountId === null ? null : { getToken } });
+  };
+  yield* Effect.acquireRelease(
+    Effect.sync(() => cloudAccountService.attach(clerk)),
+    (detach) =>
+      Effect.sync(() => {
+        detach();
+        vi.mocked(runtime.runPromiseExit).mockReset();
+        vi.mocked(unregisterAgentAwarenessDeviceForCurrentUser).mockReset();
+        vi.mocked(setAgentAwarenessRelayTokenProvider).mockReset();
+      }),
+  );
+  return {
+    relay,
+    emit,
+    setSession,
+    /** Signs in and reads Clerk's token, as registering the phone does. */
+    signIn: async (accountId: string) => {
+      setSession(accountId);
+      emit(accountId);
+      await vi.waitFor(() =>
+        expect(cloudAccountService.getState()).toEqual({ _tag: "Active", accountId }),
+      );
+      await readToken();
+    },
+    readToken: () => readToken(),
+    forgetRelayToken: () =>
+      run(Effect.flatMap(ManagedRelay.ManagedRelayClient, (client) => client.resetTokenCache)),
+    signOut: () => {
+      setSession(null);
+      emit(null);
+    },
+    cleared: () => vi.waitFor(() => expect(relay.log).toContain("tokens cleared")),
+  };
+});
+
+describe("the phone's entry at the relay", () => {
+  type Phone = Effect.Success<typeof makePhoneOnRelay>;
+  const onPhone = (name: string, use: (phone: Phone) => Promise<void>) =>
+    it.effect(name, () =>
+      Effect.flatMap(makePhoneOnRelay, (phone) => Effect.promise(() => use(phone))),
+    );
+
+  onPhone("is deleted after Clerk's session is gone and its token too old", async (phone) => {
+    await phone.signIn("account-1");
+    phone.relay.minute += 2;
+    phone.signOut();
+    expect(cloudAccountService.getState()).toEqual({ _tag: "SignedOut" });
+    await phone.cleared();
+    expect(phone.relay.log).toEqual([
+      "registers account-1",
+      "DELETE /v1/mobile/devices/this-phone DPoP old-token",
+      "tokens cleared",
+    ]);
+  });
+
+  onPhone(
+    "is deleted when the relay's token ran out and the account screen read Clerk's",
+    async (phone) => {
+      await phone.signIn("account-1");
+      await phone.forgetRelayToken();
+      phone.relay.minute += 40;
+      await phone.readToken();
+      phone.relay.log.length = 0;
+      phone.signOut();
+      await phone.cleared();
+      expect(phone.relay.log).toEqual([
+        "DELETE /v1/mobile/devices/this-phone DPoP new-token-of-account-1",
+        "tokens cleared",
+      ]);
+      expect(phone.relay.tokens).toEqual([]);
+    },
+  );
+
+  onPhone(
+    "is deleted also when the drafts could not be kept, which still fails the switch",
+    async (phone) => {
+      await phone.signIn("account-1");
+      vi.mocked(removeCloudEnvironments.run).mockReturnValueOnce(Effect.die("disk full"));
+      phone.setSession("account-2");
+      phone.emit("account-2");
+      await vi.waitFor(() =>
+        expect(cloudAccountService.getState()).toMatchObject({ _tag: "Failed" }),
+      );
+      expect(phone.relay.log).toEqual([
+        "registers account-1",
+        "DELETE /v1/mobile/devices/this-phone DPoP old-token",
+        "tokens cleared",
+      ]);
+    },
+  );
+
+  onPhone("is deleted for the account that left, before the next one registers", async (phone) => {
+    await phone.signIn("account-1");
+    await phone.signIn("account-2");
+    expect(phone.relay.log).toEqual([
+      "registers account-1",
+      "DELETE /v1/mobile/devices/this-phone DPoP old-token",
+      "tokens cleared",
+      "registers account-2",
+    ]);
+  });
+
+  onPhone(
+    "is deleted with its own token when a read during the switch gives the next one's",
+    async (phone) => {
+      await phone.signIn("account-1");
+      const drafts = Promise.withResolvers<void>();
+      vi.mocked(removeCloudEnvironments.run).mockReturnValueOnce(
+        Effect.promise(() => drafts.promise),
+      );
+      phone.setSession("account-2");
+      phone.emit("account-2");
+      // The account screen opens while the clean-up of account-1 waits.
+      await phone.readToken();
+      drafts.resolve();
+      await phone.signIn("account-2");
+      expect(phone.relay.log).toEqual([
+        "registers account-1",
+        "DELETE /v1/mobile/devices/this-phone DPoP old-token",
+        "tokens cleared",
+        "registers account-2",
+      ]);
+    },
+  );
+
+  onPhone(
+    "is deleted for the next account when a read of the one before ends late",
+    async (phone) => {
+      await phone.signIn("account-1");
+      const slow = Promise.withResolvers<string>();
+      phone.setSession("account-1", () => slow.promise);
+      const lateRead = phone.readToken();
+      await phone.signIn("account-2");
+      slow.resolve(clerkToken("account-1", phone.relay.minute));
+      await lateRead;
+      phone.relay.log.length = 0;
+      phone.signOut();
+      await phone.cleared();
+      expect(phone.relay.log).toEqual([
+        "DELETE /v1/mobile/devices/this-phone DPoP new-token-of-account-2",
+        "tokens cleared",
+      ]);
+    },
+  );
+
+  it.effect("holds up neither the sign-out nor the next account when the relay does not help", () =>
+    Effect.gen(function* () {
+      const phone = yield* makePhoneOnRelay;
+      const unregister = vi.mocked(unregisterAgentAwarenessDeviceForCurrentUser);
+      yield* Effect.promise(async () => {
+        await phone.signIn("account-1");
+        phone.relay.fails = true;
+        phone.signOut();
+        expect(appAtomRegistry.get(managedRelaySessionAtom)).toBeNull();
+        await phone.signIn("account-2");
+        expect(phone.relay.log).toContain("DELETE /v1/mobile/devices/this-phone DPoP old-token");
+
+        unregister.mockClear().mockReturnValueOnce(Effect.never);
+        phone.setSession("account-3");
+        phone.emit("account-3");
+        expect(appAtomRegistry.get(managedRelaySessionAtom)).toBeNull();
+        await vi.waitFor(() => expect(unregister).toHaveBeenCalled());
+      });
+      yield* TestClock.adjust("10 seconds");
+      yield* Effect.promise(() => phone.signIn("account-3"));
+    }),
+  );
 });
