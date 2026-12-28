@@ -2,9 +2,10 @@ import { workspaceAreaProps } from "../lib/workspaceFocus";
 import { readNewThreadProjectRef } from "../lib/newThreadProject";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { deadlineAfter } from "@t3tools/client-runtime/clock";
+import { connectionErrorText } from "@t3tools/client-runtime/connection";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
-import { createFileRoute, useRouter } from "@tanstack/react-router";
-import { T, useGT } from "gt-react";
+import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
+import { T, useGT, useMessages } from "gt-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { isElectron } from "../env";
@@ -24,6 +25,7 @@ import {
   useVisibleThreadShells,
 } from "../state/entities";
 import {
+  type EnvironmentPresentation,
   useConnectedEnvironmentIds,
   useEnvironments,
   usePrimaryEnvironment,
@@ -41,10 +43,14 @@ function ChatIndexRouteView() {
     if (environments.length === 0) return <HostedEmptyState />;
   }
 
-  return <IndexDraftLanding />;
+  return <IndexDraftLanding environments={environments} />;
 }
 
-function IndexDraftLanding() {
+function IndexDraftLanding({
+  environments,
+}: {
+  readonly environments: ReadonlyArray<EnvironmentPresentation>;
+}) {
   const projects = useProjects();
   const threads = useVisibleThreadShells();
   const bootstrapped = useAllEnvironmentShellsBootstrapped();
@@ -69,6 +75,7 @@ function IndexDraftLanding() {
     (starting || phase === "connected") &&
     expectsPrimaryEnvironment();
   const timedOut = useDeadlinePassed(waitingForPrimary ? deadline : null);
+  const holdForPrimary = waitingForPrimary && !timedOut;
 
   const homeProject = pickHomeProject({
     projects,
@@ -76,7 +83,7 @@ function IndexDraftLanding() {
     connectedEnvironmentIds: connected,
     primary,
   });
-  const mostRecentProject = waitingForPrimary && !timedOut ? null : homeProject;
+  const mostRecentProject = holdForPrimary ? null : homeProject;
   const attempt = startState.retryRequest;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- starts a draft thread in the most recent project and navigates to it while still on the index
@@ -113,8 +120,49 @@ function IndexDraftLanding() {
       />
     ) : null;
   }
+  // A computer that has not approved this device yet has projects nobody can see from here.
+  const awaitingApproval = environments.filter(
+    ({ entry, connection }) => entry.enabled && connection.awaitingApproval,
+  );
+  if (!holdForPrimary && connected.length === 0 && awaitingApproval.length > 0) {
+    return <AwaitingApproval environments={awaitingApproval} />;
+  }
   // A pending environment cannot prove the workspace is empty.
   return bootstrapped ? <NoProjectsHero /> : null;
+}
+
+function AwaitingApproval({
+  environments,
+}: {
+  readonly environments: ReadonlyArray<EnvironmentPresentation>;
+}) {
+  const gt = useGT();
+  const messages = useMessages();
+  const contentArea = workspaceAreaProps("home", 1, gt({ context: "the home screen" })`Home`);
+  return (
+    <SidebarInset
+      {...contentArea}
+      role="main"
+      className="h-dvh min-h-0 overflow-hidden overscroll-y-none"
+    >
+      {isElectron ? <WorkspacePageHeader electron /> : null}
+      <Empty className="flex-1">
+        <EmptyHeader className="max-w-md">
+          <EmptyTitle>{gt`Waiting for approval`}</EmptyTitle>
+          {environments.map(({ environmentId, connection }) => (
+            <EmptyDescription key={environmentId}>
+              {connectionErrorText(connection, messages)}
+            </EmptyDescription>
+          ))}
+          <div className="mt-5 flex justify-center">
+            <Button render={<Link to="/settings/connections" />} size="sm" variant="outline">
+              <T>Open Environments</T>
+            </Button>
+          </div>
+        </EmptyHeader>
+      </Empty>
+    </SidebarInset>
+  );
 }
 
 function DraftStartError({ onRetry }: { readonly onRetry: () => void }) {
