@@ -58,6 +58,7 @@ import { useSelectedThreadPendingRequests } from "./use-thread-detail";
 import { useThreadSelection } from "./use-thread-selection";
 import { useAtomCommand } from "./use-atom-command";
 import { readEnvironmentScope } from "./session";
+import { sayWhenNotReached } from "./say-when-not-reached";
 
 const EMPTY_PENDING_REQUESTS: PendingThreadRequests = { approvals: [], userInputs: [] };
 
@@ -403,7 +404,7 @@ export function useSelectedThreadRequests() {
       },
     });
     setRespondingApprovalId((current) => (current === requestId ? null : current));
-    return result;
+    return sayWhenNotReached(result, m);
   };
 
   const onSubmitUserInput = async () => {
@@ -489,7 +490,7 @@ export function useSelectedThreadRequests() {
         activePendingUserInput.requestId,
       );
     }
-    return result;
+    return sayWhenNotReached(result, m);
   };
 
   const onDismissUserInput = async () => {
@@ -512,7 +513,7 @@ export function useSelectedThreadRequests() {
     setRespondingUserInputId((current) =>
       current === activePendingUserInput.requestId ? null : current,
     );
-    return result;
+    return sayWhenNotReached(result, m);
   };
 
   return {
