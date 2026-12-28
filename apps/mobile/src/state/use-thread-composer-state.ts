@@ -1000,6 +1000,7 @@ export function useThreadComposerState(input: {
     const enqueuePromise = enqueueThreadOutboxMessage({
       environmentId: selectedThreadShell.environmentId,
       threadId: selectedThreadShell.id,
+      threadProjectId: selectedThreadShell.projectId,
       messageId,
       commandId: CommandId.make(metadata.commandId),
       text,
