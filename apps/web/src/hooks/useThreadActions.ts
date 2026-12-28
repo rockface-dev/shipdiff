@@ -72,6 +72,7 @@ import { buildThreadRouteParams, resolveThreadRouteRef } from "../threadRoutes";
 import { formatWorktreePathForDisplay, getOrphanedWorktreePathForThread } from "../worktreeCleanup";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { useClientSettings } from "./useSettings";
+import { askAboutWorktree, useWorktreeContents } from "./useWorktreeContents";
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
 import { showThreadUndoNotice } from "./showThreadUndoNotice";
 import { useAtomCommand } from "../state/use-atom-command";
@@ -416,6 +417,7 @@ export function useThreadActions() {
   const removeWorktree = useAtomCommand(vcsEnvironment.removeWorktree, {
     reportFailure: false,
   });
+  const describeWorktreeContents = useWorktreeContents();
   const loadSessionState = useAtomQueryRunner(environmentSession.sessionStateAtom, {
     reportFailure: false,
   });
@@ -747,22 +749,31 @@ export function useThreadActions() {
     const automaticWorktreeCleanup = environmentSettings
       ? resolveWorktreeCleanup(environmentSettings, thread.projectId).worktreeOnDelete
       : false;
-    if (canDeleteWorktree && localApi && !automaticWorktreeCleanup) {
+    if (canDeleteWorktree && orphanedWorktreePath && localApi && !automaticWorktreeCleanup) {
+      const contents = await describeWorktreeContents(
+        threadRef.environmentId,
+        orphanedWorktreePath,
+        m,
+      );
       const confirmationResult = await settlePromise(() =>
-        localApi.dialogs.confirm(
+        askAboutWorktree(
+          localApi,
           [
             m(msg("This thread is the only one linked to this worktree:")),
             displayWorktreePath ?? orphanedWorktreePath,
             "",
+            ...contents,
             m(msg("Delete the worktree too?")),
           ].join("\n"),
-          { variant: "destructive" },
+          m,
         ),
       );
       if (confirmationResult._tag === "Failure") {
         return confirmationResult;
       }
-      shouldDeleteWorktree = confirmationResult.value;
+      // Nothing is deleted yet, so the thread stays. Callers take an interruption as a silent stop.
+      if (confirmationResult.value === "cancel") return AsyncResult.failure(Cause.interrupt());
+      shouldDeleteWorktree = confirmationResult.value === "delete";
     }
 
     // Not awaited: a thread's commands run in order, and the delete hides the row at once.
