@@ -41,7 +41,7 @@ const state = vi.hoisted(() => ({
   serverConfig: null as ServerConfig | null,
   projection: null as OrchestrationV2ThreadProjection | null,
   pendingRequests: { approvals: [], userInputs: [] } as PendingThreadRequests,
-  enqueue: vi.fn(async () => undefined),
+  enqueue: vi.fn(async (_message: object) => undefined),
   queuedEdit: null as QueuedRunEdit | null,
   editQueuedRun: vi.fn(),
   freshPending: false,
@@ -592,6 +592,22 @@ describe("mobile task permissions", () => {
     );
   });
 
+  it("stores a message's model and permission only when the person picked them", async () => {
+    state.grantedEnvironments.add("secondary");
+    expect(await useThreadComposerState(NO_SIDE_CHATS).onSendMessage()).toBe("message");
+    const unpicked = state.enqueue.mock.lastCall?.[0];
+    expect(unpicked).not.toHaveProperty("modelSelection");
+    expect(unpicked).not.toHaveProperty("runtimeMode");
+
+    const picks = {
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.6-sol" },
+      runtimeMode: "approval-required" as const,
+    };
+    Object.assign(state.draft, { text: "With picks", ...picks });
+    expect(await useThreadComposerState(NO_SIDE_CHATS).onSendMessage()).toBe("message");
+    expect(state.enqueue.mock.lastCall?.[0]).toMatchObject(picks);
+  });
+
   it("queues a goal command with the thread's settings and leaves the draft alone", async () => {
     state.grantedEnvironments.add("secondary");
     state.draft.modelSelection = {
@@ -608,10 +624,11 @@ describe("mobile task permissions", () => {
         text: "/goal clear",
         restoreToDraft: false,
         attachments: [],
-        modelSelection: state.thread.modelSelection,
-        runtimeMode: state.thread.runtimeMode,
       }),
     );
+    const queued = state.enqueue.mock.lastCall?.[0];
+    expect(queued).not.toHaveProperty("modelSelection");
+    expect(queued).not.toHaveProperty("runtimeMode");
     expect(state.clearDraft).not.toHaveBeenCalled();
     expect(state.draft.text).toBe("Keep my draft");
   });
