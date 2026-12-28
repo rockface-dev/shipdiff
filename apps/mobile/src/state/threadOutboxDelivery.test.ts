@@ -86,7 +86,17 @@ vi.mock("../lib/attachmentUpload", () => ({
 }));
 vi.mock("./composer-attachment-uploads", () => ({ uploadComposerAttachmentShared: vi.fn() }));
 
-vi.mock("./projects", () => ({ environmentProjects: {} }));
+vi.mock("./projects", async () => {
+  const { Atom } = await import("effect/reactivity");
+  return {
+    environmentProjects: {
+      projectsAtom: Atom.make([
+        { environmentId: "environment-1", id: "project-left" },
+        { environmentId: "environment-1", id: "project-own" },
+      ]),
+    },
+  };
+});
 
 vi.mock("./workspace", () => ({ workspaceConnections: {} }));
 
@@ -160,10 +170,16 @@ vi.mock("./thread-outbox", async () => {
 import * as Option from "effect/Option";
 import { scopedThreadKey } from "../lib/scopedEntities";
 import { appAtomRegistry } from "./atom-registry";
+import { buildPendingNewTasks } from "./pending-new-tasks-model";
 import { pendingThreadCreationOutcomesAtom } from "./pending-thread-creation";
 import { threadComposerErrorsAtom } from "./thread-composer-error";
-import type { QueuedThreadMessage } from "./thread-outbox-model";
+import {
+  decodeQueuedThreadMessage,
+  encodeQueuedThreadMessage,
+  type QueuedThreadMessage,
+} from "./thread-outbox-model";
 import * as composerDrafts from "./use-composer-drafts";
+import { handBackDeletedThreadMessage } from "./deleted-thread-message";
 import { recoverFailedThreadDraft } from "./recover-failed-thread-draft";
 import { editingQueuedMessageIdsAtom } from "./use-thread-outbox";
 import {
@@ -374,6 +390,101 @@ describe("thread outbox drain delivery cleanup", () => {
       expect(appAtomRegistry.get(acknowledgedThreadMessagesAtom)).toEqual([message]);
     }),
   );
+});
+
+describe("a message whose thread was deleted elsewhere", () => {
+  const draftKey = "new-task:restored-orphan";
+  const orphan = () =>
+    queuedMessage({
+      messageId: "orphan",
+      text: "Compare the two plans",
+      fileUri: "file:///documents/t3-composer-attachments/plans.pdf",
+    });
+  const draft = () => appAtomRegistry.get(composerDrafts.composerDraftsAtom)[draftKey];
+
+  it("is listed as a draft with its files, in a project that is still there", async () => {
+    const message = orphan();
+    await harness.manager.enqueue(message);
+    await handBackDeletedThreadMessage(message);
+
+    expect(remainingMessages()).toEqual([]);
+    expect(harness.removePersistedFile).not.toHaveBeenCalled();
+    const [task] = buildPendingNewTasks({
+      queuedMessages: [],
+      drafts: appAtomRegistry.get(composerDrafts.composerDraftsAtom),
+      sendGate: {
+        connectedEnvironmentIds: new Set(),
+        operableEnvironmentIds: new Set(),
+        shellStatuses: new Map(),
+        retryingMessageIds: {},
+        heldMessageIds: {},
+      },
+    });
+    expect(task).toMatchObject({
+      kind: "draft",
+      projectId: "project-left",
+      draft: { text: message.text, attachments: message.attachments },
+    });
+  });
+
+  it("stays queued when the draft cannot be stored, and is there once after the retry", async () => {
+    const message = orphan();
+    await harness.manager.enqueue(message);
+    harness.draftFile.setWriteError(new Error("disk full"));
+    await expect(handBackDeletedThreadMessage(message)).rejects.toThrow();
+    expect(remainingMessages()).toEqual([message]);
+
+    harness.draftFile.setWriteError(null);
+    await handBackDeletedThreadMessage(message);
+    expect(remainingMessages()).toEqual([]);
+    expect(draft()).toMatchObject({ text: message.text, attachments: message.attachments });
+  });
+
+  it("goes to its thread's own project after a restart, read back from what was stored", async () => {
+    const stored = decodeQueuedThreadMessage(
+      JSON.parse(
+        JSON.stringify(
+          encodeQueuedThreadMessage({
+            ...orphan(),
+            threadProjectId: ProjectId.make("project-own"),
+          }),
+        ),
+      ),
+    );
+    await harness.manager.enqueue(stored);
+    await handBackDeletedThreadMessage(stored);
+    expect(draft()?.project).toMatchObject({ projectId: "project-own" });
+  });
+
+  it("leaves the queue only after the draft is on disk with its files, picks and project", async () => {
+    const picks = {
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.6-sol" },
+      runtimeMode: "approval-required" as const,
+    };
+    const message = { ...orphan(), ...picks };
+    await harness.manager.enqueue(message);
+    let onDisk = "";
+    harness.removeOutboxMessage.mockImplementationOnce(async () => {
+      onDisk = await new harness.draftFile.File().text();
+      return undefined;
+    });
+    await handBackDeletedThreadMessage(message);
+    expect(JSON.parse(onDisk).drafts[draftKey]).toMatchObject({
+      text: message.text,
+      attachments: [{ id: "file-orphan" }],
+      ...picks,
+      project: { projectId: "project-left" },
+    });
+  });
+
+  it("drops a command that was about the thread alone", async () => {
+    const command = { ...queuedMessage({ messageId: "orphan", text: "/goal clear" }) };
+    const message = { ...command, restoreToDraft: false as const };
+    await harness.manager.enqueue(message);
+    await handBackDeletedThreadMessage(message);
+    expect(remainingMessages()).toEqual([]);
+    expect(draft()).toBeUndefined();
+  });
 });
 
 describe("thread outbox recovery rollback", () => {
