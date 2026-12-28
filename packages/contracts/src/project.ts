@@ -368,6 +368,8 @@ export type ProjectIgnoredFile = typeof ProjectIgnoredFile.Type;
 export const ProjectListIgnoredFilesResult = Schema.Struct({
   files: Schema.Array(ProjectIgnoredFile),
   truncated: Schema.Boolean,
+  /** The wholly ignored folders. Absent when Git could not list them, and from older servers. */
+  folders: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
 });
 export type ProjectListIgnoredFilesResult = typeof ProjectListIgnoredFilesResult.Type;
 
