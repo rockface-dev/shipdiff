@@ -5,6 +5,7 @@ import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -32,6 +33,7 @@ import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
 import * as WorkspaceSearchIndex from "./WorkspaceSearchIndex.ts";
+import { worktreeOnlyCommits } from "./worktreeOnlyCommits.ts";
 
 export class WorkspaceEntriesWindowsPathUnsupportedError extends Schema.TaggedError<WorkspaceEntriesWindowsPathUnsupportedError>()(
   "WorkspaceEntriesWindowsPathUnsupportedError",
@@ -120,6 +122,9 @@ export class WorkspaceEntries extends Context.Service<
 
 /** Ignored files offered for copying; more than this is a build folder, not config. */
 const IGNORED_FILES_LIMIT = 200;
+
+/** Wholly ignored folders that tools make again. A build folder can hold work, so it is named. */
+const REMADE_FOLDER = /(?:^|\/)(?:node_modules|\.next|\.turbo|__pycache__)\/$/;
 
 /** Paths sent to one `git check-ignore` call when labelling a folder's children. */
 const IGNORE_CHECK_CHUNK_SIZE = 1000;
@@ -826,10 +831,17 @@ export const make = Effect.gen(function* () {
     "WorkspaceEntries.listIgnoredFiles",
   )(function* (input) {
     const normalizedCwd = yield* normalizeWorkspaceRoot(input.cwd);
+    const readingCommits = input.withCommits
+      ? yield* worktreeOnlyCommits(normalizedCwd, vcsProcess).pipe(
+          Effect.provideService(Path.Path, path),
+          Effect.forkChild,
+        )
+      : undefined;
     // Filter while streaming so files past any output size stay reachable by search,
     // and keep only the first paths in sort order to bound memory.
     const query = input.query?.toLowerCase() ?? "";
     let paths: Array<string> = [];
+    const folders: Array<string> = [];
     let truncated = false;
     let pending = Buffer.alloc(0);
     const keepSmallest = () => {
@@ -845,7 +857,10 @@ export const make = Effect.gen(function* () {
       for (let end = buffer.indexOf(0); end !== -1; end = buffer.indexOf(0, start)) {
         const entry = buffer.toString("utf8", start, end);
         start = end + 1;
-        if (entry.length > 0 && !entry.endsWith("/") && entry.toLowerCase().includes(query)) {
+        if (entry.endsWith("/")) {
+          if (folders.length <= IGNORED_FILES_LIMIT && !REMADE_FOLDER.test(entry))
+            folders.push(entry);
+        } else if (entry.length > 0 && entry.toLowerCase().includes(query)) {
           paths.push(entry);
           if (paths.length > IGNORED_FILES_LIMIT * 4) keepSmallest();
         }
@@ -891,9 +906,13 @@ export const make = Effect.gen(function* () {
         }),
       { concurrency: "unbounded" },
     );
+    const commits = readingCommits && (yield* Fiber.join(readingCommits));
     return {
       files: files.filter((file) => file !== null),
       truncated,
+      ...(commits ? { commits } : {}),
+      // Too many to list counts as not listed.
+      ...(folders.length > IGNORED_FILES_LIMIT ? {} : { folders }),
     };
   });
 
