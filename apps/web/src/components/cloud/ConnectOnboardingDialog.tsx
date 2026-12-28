@@ -19,6 +19,7 @@ import {
   ConnectOnboardingOptOutSchema,
   EMPTY_CONNECT_ONBOARDING_OPT_OUT_STATE,
 } from "~/cloud/connectOnboarding";
+import { useDeviceApprovalChoice } from "~/cloud/deviceApprovalChoice";
 import { isRestoredAccount } from "~/cloud/managedAuth";
 import { useManagedTunnelUsage } from "~/cloud/managedRelayState";
 import { hasCloudPublicConfig } from "~/cloud/publicConfig";
@@ -121,7 +122,9 @@ function ConfiguredConnectOnboardingDialog() {
   const [step, setStep] = useState<OnboardingStep>("devices");
   const [exposeEnvironment, setExposeEnvironment] = useState(true);
   const [publishAgentActivity, setPublishAgentActivity] = useState(MOBILE_APP_PUBLISHED);
-  const [requireDeviceApproval, setRequireDeviceApproval] = useState(false);
+  const [requireDeviceApproval, setRequireDeviceApproval, approvalManagedBy] =
+    useDeviceApprovalChoice(canRequireDeviceApproval);
+  const [approvalAnswered, setApprovalAnswered] = useState(false);
   const [dontShowAgain, setDontShowAgain] = useState(false);
   const [isApplying, setIsApplying] = useState(false);
   const [prefilledFromLinkState, setPrefilledFromLinkState] = useState(false);
@@ -168,7 +171,8 @@ function ConfiguredConnectOnboardingDialog() {
       setPrefilledFromLinkState(false);
       setExposeEnvironment(true);
       setPublishAgentActivity(MOBILE_APP_PUBLISHED);
-      setRequireDeviceApproval(false);
+      setRequireDeviceApproval(true);
+      setApprovalAnswered(false);
       setDontShowAgain(false);
       setStep(canManageRelay && controller.linkState.target !== null ? "publish" : "devices");
       setOpenForAccount(requestedAccount);
@@ -185,6 +189,8 @@ function ConfiguredConnectOnboardingDialog() {
     ) {
       setExposeEnvironment(linkStateData.managedTunnelActive ?? linkStateData.linked);
       setPublishAgentActivity(linkStateData.publishAgentActivity);
+      // Reachable already: show what holds for this computer, not what a new one is offered.
+      if (controller.managedTunnelActive) setRequireDeviceApproval(false);
     }
   }
 
@@ -205,7 +211,12 @@ function ConfiguredConnectOnboardingDialog() {
     if (isApplying) return;
     // Onboarding only turns approval on; turning it off stays in Settings. Publishing waits
     // for the save, so a failed save cannot leave the machine reachable without approval.
-    if (requireDeviceApproval && !deviceApprovalRequired) {
+    const publishes =
+      (exposeEnvironment || publishAgentActivity) &&
+      canPublishOnEnvironment(primaryEnvironmentId) &&
+      linkStateData !== null &&
+      controller.linkState.error === null;
+    if (publishes && requireDeviceApproval && !deviceApprovalRequired) {
       setIsApplying(true);
       const saved = await new Promise<boolean>((resolve) =>
         updatePrimarySettings(
@@ -230,6 +241,8 @@ function ConfiguredConnectOnboardingDialog() {
     const ok = await controller.reconcileCloudState({
       managedTunnel: exposeEnvironment,
       publish: publishAgentActivity,
+      // Off in the form without a press means that the computer seemed reachable already.
+      deviceApprovalAnswered: requireDeviceApproval || approvalAnswered,
     });
     setIsApplying(false);
     if (!ok) return;
@@ -296,7 +309,11 @@ function ConfiguredConnectOnboardingDialog() {
                 canRequireDeviceApproval ? requireDeviceApproval || deviceApprovalRequired : null
               }
               requireDeviceApprovalLocked={deviceApprovalRequired}
-              onRequireDeviceApprovalChange={setRequireDeviceApproval}
+              deviceApprovalManagedBy={approvalManagedBy}
+              onRequireDeviceApprovalChange={(required) => {
+                setApprovalAnswered(true);
+                setRequireDeviceApproval(required);
+              }}
               disabled={isApplying || !canManageRelay || linkStateData === null}
               operationError={controller.operationError ?? controller.linkState.error}
               tunnelLimit={controller.tunnelLimit}
@@ -358,6 +375,7 @@ export function PublishStep({
   publishAgentActivity,
   requireDeviceApproval,
   requireDeviceApprovalLocked,
+  deviceApprovalManagedBy,
   onRequireDeviceApprovalChange,
   disabled,
   operationError,
@@ -371,6 +389,8 @@ export function PublishStep({
   /** Null when this session cannot change who may connect. */
   readonly requireDeviceApproval: boolean | null;
   readonly requireDeviceApprovalLocked: boolean;
+  /** The organization whose policy locks the setting. */
+  readonly deviceApprovalManagedBy?: string | undefined;
   readonly onRequireDeviceApprovalChange: (enabled: boolean) => void;
   readonly disabled: boolean;
   readonly operationError: string | null;
@@ -404,9 +424,15 @@ export function PublishStep({
         {requireDeviceApproval !== null ? (
           <OnboardingToggleRow
             title={gt`Require approval for new devices`}
-            description={gt`Devices that sign in to your T3 Connect account wait until someone already connected here approves them.`}
+            description={
+              deviceApprovalManagedBy === undefined
+                ? gt`New devices that sign in to your T3 Connect account show a code and wait. Approve them here or on a device that is already connected.`
+                : gt`Managed by ${{ organization: deviceApprovalManagedBy }}.`
+            }
             checked={requireDeviceApproval}
-            disabled={disabled || requireDeviceApprovalLocked}
+            disabled={
+              disabled || requireDeviceApprovalLocked || deviceApprovalManagedBy !== undefined
+            }
             onCheckedChange={onRequireDeviceApprovalChange}
           />
         ) : null}
