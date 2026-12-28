@@ -45,6 +45,7 @@ import * as CliState from "../cloud/CliState.ts";
 import * as CliTokenManager from "../cloud/CliTokenManager.ts";
 import * as EnvironmentKeys from "../cloud/environmentKeys.ts";
 import * as HostEnrollment from "../cloud/HostEnrollment.ts";
+import * as OwnComputerProof from "../cloud/OwnComputerProof.ts";
 import { formatReachabilityFailure, PUBLICATION_WAIT } from "../cloud/ConnectReachability.ts";
 import { filterRelayResponse } from "../cloud/relayResponse.ts";
 import {
@@ -422,7 +423,9 @@ const logCloudDisconnectFailure = (
     }),
   );
 
-const unlinkRelayEnvironment = Effect.fn("cloud.cli.unlink_relay_environment")(function* () {
+const unlinkRelayEnvironment = Effect.fn("cloud.cli.unlink_relay_environment")(function* (
+  credential: Option.Option<Uint8Array>,
+) {
   const tokens = yield* CliTokenManager.CloudCliTokenManager;
   const token = yield* tokens.getExisting;
   if (Option.isNone(token)) {
@@ -437,7 +440,7 @@ const unlinkRelayEnvironment = Effect.fn("cloud.cli.unlink_relay_environment")(f
     `${relayUrl}/v1/client/environment-links/${encodeURIComponent(environmentId)}`,
   ).pipe(
     HttpClientRequest.bearerToken(token.value.accessToken),
-    httpClient.execute,
+    OwnComputerProof.execute(httpClient, credential),
     Effect.flatMap(filterRelayResponse),
     Effect.flatMap(HttpClientResponse.schemaBodyJson(RelayOkResponse)),
     withRelayClientTracing,
@@ -516,9 +519,14 @@ export const disconnectCloud = Effect.fn("cloud.cli.disconnect")(function* (opti
       Effect.ignore,
     );
   }
+  // The live unlink deletes the credential that proves to the relay which computer this is.
+  const credential = yield* OwnComputerProof.readForUnlink;
   const liveResult = yield* runLiveCloudUnlink();
-  const relayResult = yield* Effect.exit(unlinkRelayEnvironment());
+  const relayResult = yield* Effect.exit(unlinkRelayEnvironment(credential));
   yield* CliState.clearPersistedCloudLink;
+  if (Exit.isSuccess(relayResult) && relayResult.value.status !== "not-authenticated") {
+    yield* OwnComputerProof.settle;
+  }
 
   if (options.clearAuthorization) {
     const tokens = yield* CliTokenManager.CloudCliTokenManager;
