@@ -2,6 +2,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   CLI_RELEASE_BASE_URL_ENV,
   CLI_RELEASE_CHANNELS,
+  CLI_RELEASES_PAGE_URL,
   cliReleaseIndexPageUrl,
   cliReleaseChannelOf,
   newestCliReleaseVersion,
@@ -154,7 +155,13 @@ export const resolveNewestVersion = Effect.fn("cli.update.resolve_newest")(funct
             cause: error,
           });
         }
-        return new CliUpdateError({ reason: "Could not list t3 releases.", cause: error });
+        return new CliUpdateError({
+          reason:
+            status === 403 || status === 429
+              ? "GitHub limits how often one address may ask for releases. Try again in an hour."
+              : `Could not list t3 releases. Check the connection, or see ${CLI_RELEASES_PAGE_URL}.`,
+          cause: error,
+        });
       }),
       Effect.timeoutOrElse({
         duration: RELEASE_INDEX_TIMEOUT,
