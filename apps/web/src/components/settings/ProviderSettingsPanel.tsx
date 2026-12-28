@@ -119,6 +119,7 @@ import { ExpandableText } from "./ExpandableText";
 import { IntervalSecondsField } from "./IntervalSecondsField";
 import { ProviderInstanceDetail } from "./ProviderInstanceDetail";
 import { ProviderInstanceRow } from "./ProviderInstanceRow";
+import { ProviderLeftOutDetail } from "./ProviderLeftOutDetail";
 import { useSecretSources } from "./SecretSourceInput";
 import { TextGeneratorsSettings } from "./TextGeneratorsSettings";
 import { UsageProviderSettings } from "./UsageProviderSettings";
@@ -1139,6 +1140,26 @@ function ProviderInstanceEntry({
         }
       />
     ) : null;
+
+  // The words of leftOutDrivers.ts in apps/server. Unavailable for another reason keeps its settings.
+  if (
+    driver === "cursor" &&
+    liveProvider?.unavailableReason?.startsWith("This build does not include ")
+  ) {
+    return (
+      <ProviderLeftOutDetail
+        environmentId={environmentId}
+        instanceId={instanceId}
+        instance={instance}
+        reason={liveProvider.unavailableReason}
+        onReset={
+          explicitInstance && !readOnly
+            ? () => void actions.removeInstance({ instanceId, driver, explicitInstance, isDefault })
+            : undefined
+        }
+      />
+    );
+  }
 
   return (
     <ProviderInstanceDetail
