@@ -1495,9 +1495,32 @@ describe("V2 environment commands", () => {
             ...options,
           })),
         );
-        expect(launches).toHaveLength(2);
+        yield* startThreadTurn({
+          commandId: CommandId.make("launch-project-folder"),
+          threadId: v2ThreadId,
+          message: {
+            messageId: MessageId.make("msg-project-folder"),
+            role: "user",
+            text: "Start in the project folder",
+            attachments: [],
+          },
+          modelSelection: v2Projection.thread.modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          bootstrap: {
+            existingThread: {
+              projectId: v2Projection.thread.projectId,
+              title: v2Projection.thread.title,
+            },
+            projectFolder: true,
+          },
+        }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+
+        expect(launches).toHaveLength(3);
         expect(launches[0]?.reuseExistingThread).toBe(true);
         expect(launches[1]?.reuseExistingThread).toBe(true);
+        expect(launches[2]?.reuseExistingThread).toBe(true);
+        expect(launches[2]?.workspaceStrategy).toEqual({ type: "root" });
       }).pipe(Effect.provide(layerTestRandom)),
   );
 });

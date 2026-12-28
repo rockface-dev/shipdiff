@@ -216,6 +216,8 @@ interface StartThreadBootstrap {
     /** Tracked repositories to give a worktree; absent leaves the choice to the server. */
     readonly repositories?: ReadonlyArray<{ readonly path: string }>;
   };
+  /** The user chose the project's own folder, also for a thread that still lacks its worktree. */
+  readonly projectFolder?: boolean;
   readonly runSetupScript?: boolean;
 }
 
@@ -958,7 +960,8 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
   const bootstrap = input.bootstrap?.createThread;
   const existingThread = input.bootstrap?.existingThread;
   const prepareWorktree = input.bootstrap?.prepareWorktree;
-  if (bootstrap !== undefined || prepareWorktree !== undefined) {
+  const projectFolder = input.bootstrap?.projectFolder === true;
+  if (bootstrap !== undefined || prepareWorktree !== undefined || projectFolder) {
     const thread =
       bootstrap ??
       (existingThread !== undefined && input.modelSelection !== undefined
