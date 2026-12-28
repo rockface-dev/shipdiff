@@ -645,6 +645,7 @@ export function installFakeEnvironment(
     readonly holdCommand?: (command: OrchestrationV2Command) => boolean;
     readonly providers?: ReadonlyArray<unknown>;
     readonly settings?: Record<string, unknown>;
+    readonly managedPolicy?: ServerConfig["managedPolicy"];
     readonly scratchWorkspaceRoot?: string;
     /** Lets threads move to linked machines. */
     readonly peerLinks?: boolean;
@@ -665,6 +666,7 @@ export function installFakeEnvironment(
       options?.threadWorkspaceMoves,
     ),
     keybindings: options?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS,
+    ...(options?.managedPolicy ? { managedPolicy: options.managedPolicy } : {}),
   };
   dispatched = [];
   acceptCommands = options?.acceptCommands === true;

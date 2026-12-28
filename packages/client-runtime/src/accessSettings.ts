@@ -42,7 +42,11 @@ import {
 import { managedRelaySessionAtom } from "./relay/index.ts";
 import type { SwitchTarget } from "./scopedSwitch.ts";
 import { type AtomCommand, type AtomCommandResult, runAtomCommand } from "./state/runtime.ts";
-import { cloudChangeReplacesLink, isManagedTunnelActive } from "./t3ConnectState.ts";
+import {
+  cloudChangeReplacesLink,
+  isManagedTunnelActive,
+  savesDeviceApproval,
+} from "./t3ConnectState.ts";
 
 export type AccessSettingId = "approval" | "tunnel" | "preview" | "activity" | "webhooks";
 
@@ -514,6 +518,12 @@ export function createAccessSettingWriter(app: {
         readClerkToken: async () => {
           const session = registry.get(managedRelaySessionAtom);
           return session === null ? null : Effect.runPromise(session.readClerkToken());
+        },
+        requireDeviceApproval: () => {
+          const now = read(environmentId);
+          return savesDeviceApproval(now?.config, now?.environment.canWrite === true)
+            ? app.saveSettings(environmentId, { requireConnectDeviceApproval: true })
+            : null;
         },
         link: (input) => runAtomCommand(registry, commands.link, input, quiet),
         unlink: (input) => runAtomCommand(registry, commands.unlink, input, quiet),
