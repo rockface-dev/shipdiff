@@ -3,7 +3,7 @@
 >
 > **Ship Different is young.** Try it beside your usual tool; do not rely on it for daily work yet.
 >
-> **To use this fork, stop reading here.** It runs on Linux (x64) and on Macs with an Apple chip: [install it](./docs/user/install.md) or take a file from [releases](https://github.com/rockface-dev/t3code/releases). Everything below is the official project's own README, kept as it is. Its downloads, store apps, package managers and Discord belong to the official project, not to this fork.
+> **To use this fork, stop reading here.** It runs on Linux (x64) and on Macs with an Apple chip: [install it](./docs/user/install.md) or take a file from [releases](https://github.com/rockface-dev/shipdiff/releases). Everything below is the official project's own README, kept as it is. Its downloads, store apps, package managers and Discord belong to the official project, not to this fork.
 
 <p align="center">
   <a href="https://t3.codes">

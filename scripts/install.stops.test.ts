@@ -59,11 +59,11 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("installer dead
         env: {
           ...process.env,
           PATH: `${tools}:${process.env.PATH}`,
-          T3CODE_VERSION: "",
-          T3CODE_CHANNEL: channel ?? "",
-          T3CODE_HOME: NodePath.join(root, "home"),
-          T3CODE_INSTALL_BIN_DIR: NodePath.join(root, "bin"),
-          T3CODE_RELEASE_BASE_URL: origin,
+          SHIPDIFF_VERSION: "",
+          SHIPDIFF_CHANNEL: channel ?? "",
+          SHIPDIFF_HOME: NodePath.join(root, "home"),
+          SHIPDIFF_INSTALL_BIN_DIR: NodePath.join(root, "bin"),
+          SHIPDIFF_RELEASE_BASE_URL: origin,
         },
         stdio: ["ignore", "ignore", "pipe"],
       });
