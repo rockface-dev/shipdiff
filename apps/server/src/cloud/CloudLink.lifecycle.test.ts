@@ -57,6 +57,7 @@ import * as ConnectReachability from "./ConnectReachability.ts";
 import { consumeCloudReplayGuards } from "./CloudLink.ts";
 import { managedTunnelStartupAction } from "./managedTunnelStartup.ts";
 import * as ManagedEndpointRuntime from "./ManagedEndpointRuntime.ts";
+import * as OwnComputerProof from "./OwnComputerProof.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ServerSettings from "../serverSettings.ts";
 
@@ -380,7 +381,10 @@ describe("releaseManagedTunnelOnShutdown", () => {
   });
 
   it.effect("stops the connector, releases the relay tunnel, and drops the dead token", () => {
-    const { values, applyConfigCalls, requests, run } = makeReleaseHarness(managedLinkSecrets);
+    const { values, applyConfigCalls, requests, run } = makeReleaseHarness([
+      ...managedLinkSecrets,
+      ...linkSecrets,
+    ]);
 
     return Effect.gen(function* () {
       const link = yield* CloudLink.CloudLink;
@@ -395,8 +399,39 @@ describe("releaseManagedTunnelOnShutdown", () => {
         "https://relay.example.test/v1/client/environment-links/env_123/tunnel",
       );
       expect(request.headers.authorization).toBe("Bearer cli-access-token");
+      expect(request.headers["x-environment-token"]).toBe("environment-credential");
       expect(values.has(CLOUD_ENDPOINT_RUNTIME_CONFIG)).toBe(false);
       expect(values.has(CLOUD_ENDPOINT_CONFIRMED_ORIGIN)).toBe(false);
+    }).pipe(run);
+  });
+
+  it.effect("an unlink first keeps a copy of what proves this computer to the relay", () => {
+    const heldAtRemoval: Array<boolean> = [];
+    const { store, values, run } = makeReleaseHarness(linkSecrets, {
+      wrapStore: (inner) => ({
+        ...inner,
+        remove: (name) =>
+          name === RELAY_ENVIRONMENT_CREDENTIAL_SECRET
+            ? inner.get("cloud-relay-unsettled-credential").pipe(
+                Effect.map((copy) => heldAtRemoval.push(Option.isSome(copy))),
+                Effect.andThen(inner.remove(name)),
+              )
+            : inner.remove(name),
+      }),
+    });
+
+    return Effect.gen(function* () {
+      const link = yield* CloudLink.CloudLink;
+      yield* link.unlink();
+      // A policy that turns T3 Connect off unlinks at every start.
+      yield* link.unlink();
+      expect(heldAtRemoval).toEqual([true, true]);
+      expect(values.has(RELAY_ENVIRONMENT_CREDENTIAL_SECRET)).toBe(false);
+      // What `connect unlink` then sends.
+      const proof = yield* OwnComputerProof.readForUnlink.pipe(
+        Effect.provideService(ServerSecretStore.ServerSecretStore, store),
+      );
+      expect(new TextDecoder().decode(Option.getOrThrow(proof))).toBe("environment-credential");
     }).pipe(run);
   });
 
