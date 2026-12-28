@@ -59,6 +59,7 @@ import {
   useQueuedRunEditSaving,
 } from "../../state/queued-run-edit";
 import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
+import { sayWhenNotReached } from "../../state/say-when-not-reached";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
   REMOVE_QUEUED_MESSAGE_ACCESSIBILITY_LABEL,
@@ -259,6 +260,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
               : null;
     busyRef.current = false;
     setBusyRunId(null);
+    if (action === "remove" && result) sayWhenNotReached(result, m);
     if (action !== "remove" && result?._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       const error = squashAtomCommandFailure(result);
       const restart = queuedSkillRestart(error, workflow?.activeRun, m);

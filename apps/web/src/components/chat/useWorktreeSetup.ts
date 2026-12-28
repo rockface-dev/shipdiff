@@ -1,4 +1,9 @@
 import { toServerClock } from "@t3tools/client-runtime/clock";
+import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -7,6 +12,7 @@ import {
   WORKTREE_SETUP_STAGE_ORDER,
   type WorktreeSetupSnapshot,
 } from "@t3tools/contracts/worktreeSetup";
+import { msg, useMessages } from "gt-react";
 import { useState } from "react";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { useThreadStructureValue } from "../../state/entities";
@@ -25,6 +31,7 @@ import {
   type HeldWorktreeSetup,
 } from "../ChatView.logic";
 import { worktreeSetupAgentStarted } from "@t3tools/client-runtime/worktree-setup";
+import { toastManager } from "../ui/toast";
 
 // Share in-flight preparation retries across ChatView instances.
 const retryingWorkspacePreparationRunIds = new Set<RunId>();
@@ -56,6 +63,7 @@ export function useWorktreeSetup(input: {
     sendQueuesBehindSetup,
     userMessages,
   } = input;
+  const messages = useMessages();
   const cancelWorktreeSetup = useAtomCommand(vcsEnvironment.cancelWorktreeSetup, {
     reportFailure: false,
   });
@@ -190,6 +198,14 @@ export function useWorktreeSetup(input: {
       environmentId: target.environmentId,
       input: { threadId: worktreeSetup.threadId },
     });
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      toastManager.add({
+        type: "error",
+        title:
+          errorDisplayMessage(squashAtomCommandFailure(result), messages) ??
+          messages(msg("An error occurred.")),
+      });
+    }
     return result._tag === "Success" && result.value.cancelled;
   });
   const retryPreparation = useStableCallback((runId: RunId) => {

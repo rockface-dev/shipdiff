@@ -33,6 +33,7 @@ import {
   type EnvironmentRpcInput,
 } from "../rpc/client.ts";
 import { type AtomCommand, followStreamInEnvironment, runAtomCommand } from "./runtime.ts";
+import { toldWhenLost } from "./toldWhenLost.ts";
 import { resolveDefaultWorktreeBaseBranch } from "./vcsRef.ts";
 import { vcsCommandConcurrency, vcsCommandScheduler } from "./vcsCommandScheduler.ts";
 import {
@@ -467,10 +468,12 @@ export function createVcsEnvironmentAtoms<R, E>(
         subscribe(WS_METHODS.subscribeWorktreeSetup, { threadId, includeProjectCheck: true }),
       idleTtlMs: VCS_STATUS_IDLE_TTL_MS,
     }),
-    cancelWorktreeSetup: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:vcs:cancel-worktree-setup",
-      tag: WS_METHODS.worktreeSetupCancel,
-    }),
+    cancelWorktreeSetup: toldWhenLost(
+      createEnvironmentRpcCommand(runtime, {
+        label: "environment-data:vcs:cancel-worktree-setup",
+        tag: WS_METHODS.worktreeSetupCancel,
+      }),
+    ),
     removeWorktree: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:vcs:remove-worktree",
       tag: WS_METHODS.vcsRemoveWorktree,

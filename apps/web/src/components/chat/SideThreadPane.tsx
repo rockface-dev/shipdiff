@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { errorDisplayMessage, thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
 import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
 import { selectLatestSubagentsByChildThread } from "@t3tools/client-runtime/state/thread-relationships";
@@ -10,6 +10,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-subagents";
 import {
   isAtomCommandInterrupted,
+  isEnvironmentRpcUnavailable,
   settlePromise,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
@@ -321,12 +322,16 @@ export default function SideThreadPane(props: {
         : await interruptTurn({ environmentId: parentRef.environmentId, input: stopTarget.input });
     setStopping(false);
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      const error = squashAtomCommandFailure(result);
+      // Without an answer, the Stop may have worked.
+      const unanswered = isEnvironmentRpcUnavailable(error) && error.outcomeUnknown === true;
       toastManager.add({
         type: "error",
         title:
-          stopTarget.kind === "workflow"
+          (unanswered ? errorDisplayMessage(error, m) : null) ??
+          (stopTarget.kind === "workflow"
             ? gt`Could not stop workflow`
-            : gt`Could not stop subagent`,
+            : gt`Could not stop subagent`),
       });
     }
   };
