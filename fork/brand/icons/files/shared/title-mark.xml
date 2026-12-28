@@ -1,0 +1,12 @@
+<!-- Made by fork/brand/render-icons.ts from fork/brand/icons/mark.svg. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="16dp"
+    android:height="15dp"
+    android:viewportWidth="112"
+    android:viewportHeight="104">
+    <group android:translateX="-8" android:translateY="-12">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M76,12H96L81,42H98V58H73L66,72H120L102,100H52L44,116H24L32,100H16L8,72H46L53,58H18V42H61Z" />
+    </group>
+</vector>
