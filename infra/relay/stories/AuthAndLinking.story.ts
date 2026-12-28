@@ -37,8 +37,9 @@ describe("Spec: Auth, Linking, DPoP, and Headless Host Enrollment", () => {
         Story.User.listEnvironments(alice, { auth: "session" }),
         Story.ok({ environments: [] }),
 
+        // The command line's token is known, but may not list: CliTokenReach.story.ts.
         Story.User.listEnvironments(alice, { auth: "oauth" }),
-        Story.ok({ environments: [] }),
+        Story.status(401, { reason: "not_authorized" }),
 
         Story.Cloudflare.pauseFor("45 seconds"),
         Story.User.startLink(alice),
