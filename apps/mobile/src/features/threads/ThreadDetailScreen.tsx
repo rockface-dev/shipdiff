@@ -20,6 +20,7 @@ import { useSidebarWorkspaceTabs } from "../layout/workspace/useSystemWorkspaceT
 import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
 import {
   isAtomCommandInterrupted,
+  isEnvironmentRpcUnavailable,
   settlePromise,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
@@ -981,10 +982,11 @@ function ThreadDetailBody(
     );
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       const error = squashAtomCommandFailure(result);
-      Dialog.alert(
-        gt`Could not update thread`,
-        errorDisplayMessage(error, messages) ?? gt`Try again.`,
-      );
+      const sentence = errorDisplayMessage(error, messages) ?? gt`Try again.`;
+      // Without an answer, the Stop may have worked.
+      if (isEnvironmentRpcUnavailable(error) && error.outcomeUnknown === true) {
+        Dialog.alert(sentence);
+      } else Dialog.alert(gt`Could not update thread`, sentence);
     }
   };
   const [goalCommandPending, setGoalCommandPending] = useState(false);

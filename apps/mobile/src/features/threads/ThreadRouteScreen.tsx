@@ -59,6 +59,7 @@ import { useEnvironmentShellReadiness, useShellRemovedThread } from "../../state
 import { restoredNewTaskDraftKey } from "../../state/new-task-draft-key";
 import { clearPendingThreadCreationOutcome } from "../../state/pending-thread-creation";
 import { recoverFailedThreadDraft } from "../../state/recover-failed-thread-draft";
+import { sayWhenNotReached } from "../../state/say-when-not-reached";
 import { useEnvironmentQuery } from "../../state/query";
 import { dismissGitActionResult, useGitActionProgress } from "../../state/use-vcs-action-state";
 import { vcsEnvironment } from "../../state/vcs";
@@ -1145,7 +1146,7 @@ function ThreadRouteContent(
         threadId: selectedThread.id,
         runId: composer.interruptibleRunId,
       },
-    });
+    }).then((result) => sayWhenNotReached(result, m));
   });
 
   const handleResumeQueue = async () => {
@@ -1376,7 +1377,7 @@ function ThreadRouteContent(
     return cancelWorktreeSetup({
       environmentId: selectedThread.environmentId,
       input: { threadId: selectedThread.id },
-    });
+    }).then((result) => sayWhenNotReached(result, m));
   };
   const stopTarget =
     selectedThread && (awaitingBootstrapTurn || composer.interruptibleRunId !== null)

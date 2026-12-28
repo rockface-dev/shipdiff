@@ -47,6 +47,7 @@ import {
 import type { RpcSession } from "../rpc/session.ts";
 import type { EnvironmentShellState } from "./shell.ts";
 import { fetchEnvironmentThreadTranscript } from "./threadTranscriptHttp.ts";
+import { toldWhenLost } from "./toldWhenLost.ts";
 
 const loadThreadLinkMetadata = Effect.fn("orchestration.loadThreadLinkMetadata")(function* (
   session: RpcSession,
@@ -141,6 +142,10 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
     tag: ORCHESTRATION_V2_WS_METHODS.getTurnItem,
     staleTimeMs: Number.POSITIVE_INFINITY,
     idleTtlMs: 5 * 60_000,
+  });
+  const stopWorkflow = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:orchestration:stop-workflow",
+    tag: ORCHESTRATION_V2_WS_METHODS.stopWorkflow,
   });
   const refreshThreadLookup = ({
     environmentId,
@@ -256,10 +261,7 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
       staleTimeMs: 0,
       idleTtlMs: 0,
     }),
-    stopWorkflow: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:orchestration:stop-workflow",
-      tag: ORCHESTRATION_V2_WS_METHODS.stopWorkflow,
-    }),
+    stopWorkflow: { ...stopWorkflow, ...toldWhenLost(stopWorkflow) },
     forceStopThread: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:orchestration:force-stop-thread",
       tag: ORCHESTRATION_V2_WS_METHODS.forceStopThread,
