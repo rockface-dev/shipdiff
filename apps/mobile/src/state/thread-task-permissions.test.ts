@@ -639,6 +639,14 @@ describe("mobile task permissions", () => {
     expect(state.enqueue).not.toHaveBeenCalled();
   });
 
+  it("stores the thread's project with a message, for when the thread is gone", async () => {
+    state.grantedEnvironments.add("secondary");
+    expect(await useThreadComposerState(NO_SIDE_CHATS).onSendMessage()).toBe("message");
+    expect(state.enqueue).toHaveBeenLastCalledWith(
+      expect.objectContaining({ threadProjectId: "project" }),
+    );
+  });
+
   it("rechecks the target environment before an approval response", async () => {
     state.grantedEnvironments.add("secondary");
     const requests = useSelectedThreadRequests();

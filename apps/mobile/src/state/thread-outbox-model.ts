@@ -81,6 +81,7 @@ export const QueuedThreadMessageSchema = Schema.Struct({
   interactionMode: Schema.optional(ProviderInteractionMode),
   creation: Schema.optional(QueuedThreadCreationSchema),
   sourceDraftKey: Schema.optional(Schema.String),
+  threadProjectId: Schema.optional(ProjectId),
   createdAt: IsoDateTime,
 });
 
@@ -125,6 +126,8 @@ export interface QueuedThreadMessage {
   readonly creation?: QueuedThreadCreation;
   /** The new-task draft this was sent from, so a relaunch can drop a copy the kill left on disk. */
   readonly sourceDraftKey?: string;
+  /** The thread's project, for a message that outlives its thread; older entries lack it. */
+  readonly threadProjectId?: ProjectIdType;
   readonly createdAt: string;
 }
 
