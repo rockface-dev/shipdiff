@@ -3158,7 +3158,7 @@ export function makeClaudeQueryOptions(input: {
   // Flag settings, because a user's settings.json env beats the process env in Claude Code.
   readonly toolSearchOverride?: "true";
   /**
-   * The adapter found Claude in Chrome and no explicit choice, so the process starts with
+   * The adapter found Claude in Chrome, on by the user's choice, so the process starts with
    * CLAUDE_CODE_ENABLE_CFC=1. Claude Code still lets user and managed settings turn it off.
    */
   readonly claudeInChrome?: boolean;
@@ -7514,8 +7514,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     });
   });
   // Claude Code connects Chrome in SDK sessions only when asked at startup. With browser access on
-  // and no explicit choice, offer CLAUDE_CODE_ENABLE_CFC=1 as a process default when the machine
-  // running Claude has the extension. User and managed settings env still win over it in Claude.
+  // and Claude's own "Enabled by default" chosen, offer CLAUDE_CODE_ENABLE_CFC=1 as a process default
+  // when the machine running Claude has the extension. Settings env still wins over it in Claude.
   const resolveClaudeInChrome = Effect.fn("ClaudeAdapter.resolveClaudeInChrome")(
     function* (browserToolsAvailable: boolean, cwd: string | null) {
       // Windows env names ignore case, so an existing Claude_Code_Enable_Cfc is still a choice.
@@ -7542,7 +7542,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       const accountConfigPath = configDir
         ? path.resolve(cwd ?? ".", configDir, ".claude.json")
         : path.join(hostHome, ".claude.json");
-      return (yield* readClaudeInChromeDefaultEnabled(accountConfigPath)) !== false;
+      return (yield* readClaudeInChromeDefaultEnabled(accountConfigPath)) === true;
     },
     Effect.timeoutOrElse({ duration: "250 millis", orElse: () => Effect.succeed(false) }),
     Effect.provideService(FileSystem.FileSystem, fileSystem),
