@@ -48,6 +48,7 @@ const state = vi.hoisted(() => ({
       ),
   }),
   modelUnavailable: vi.fn(() => false),
+  threadsOnServer: {} as Record<string, { readonly title: string }>,
   familyMount: vi.fn(() => () => {}),
   threadShells: null as unknown as Atom.Writable<ReadonlyArray<unknown>>,
   manager: null as unknown as ReturnType<
@@ -128,7 +129,14 @@ vi.mock("./git", async () => ({
     preparePullRequestThread: state.command(await import("effect/Effect"), state.checkout),
   },
 }));
-vi.mock("./orchestration", () => ({ orchestrationEnvironment: {} }));
+vi.mock("./orchestration", async () => {
+  const { AsyncResult, Atom } = await import("effect/reactivity");
+  return {
+    orchestrationEnvironment: {
+      threadLinkMetadata: () => Atom.make(() => AsyncResult.success(state.threadsOnServer)),
+    },
+  };
+});
 vi.mock("../lib/modelOptions", () => ({ isModelSelectionUnavailable: state.modelUnavailable }));
 vi.mock("../lib/uuid", () => ({ uuidv4: () => "uuid" }));
 vi.mock("../lib/attachmentUpload", () => ({ prepareTurnAttachments: state.prepare }));
@@ -198,6 +206,12 @@ import { dispatchingQueuedMessageIdsAtom, editingQueuedMessageIdsAtom } from "./
 const sendingMessageIds = () => Object.keys(appAtomRegistry.get(dispatchingQueuedMessageIdsAtom));
 import { createThreadOutboxDelivery } from "./threadOutboxDelivery";
 import { workspaceConnections } from "./workspace";
+import * as Dialog from "../components/ui/Dialog";
+import {
+  mergeComposerDraftContent,
+  updateComposerDraftSettings,
+  waitForComposerDraftsLoaded,
+} from "./use-composer-drafts";
 
 const message = (overrides: Partial<QueuedThreadMessage> = {}): QueuedThreadMessage => ({
   environmentId: EnvironmentId.make("secondary"),
@@ -274,6 +288,7 @@ beforeEach(() => {
   state.draftText = "Keep this draft separate";
   state.draftSettings = {};
   state.config.shellThreadFamilies = false;
+  state.threadsOnServer = { thread: { title: "Thread" } };
   state.modelUnavailable.mockReset().mockReturnValue(false);
   state.familyMount.mockReset().mockReturnValue(() => {});
   appAtomRegistry.set(state.threadShells, [state.thread]);
@@ -592,6 +607,74 @@ describe("settings of a message sent late", () => {
     await state.manager.enqueue(message({ runtimeMode: "approval-required" }));
     await runDrain();
     expect(state.draftSettings.runtimeMode).toBe("auto");
+  });
+});
+
+describe("a message for a thread deleted elsewhere", () => {
+  beforeEach(() => {
+    vi.mocked(waitForComposerDraftsLoaded).mockResolvedValue(undefined);
+  });
+
+  it("becomes a new task's draft in the thread's project, with the reason", async () => {
+    setOperateGrant("secondary", true);
+    const connected = [{ environmentId: "secondary", connectionState: "connected" }];
+    state.cleanups.push(() => appAtomRegistry.set(environments, connected));
+    appAtomRegistry.set(environments, [
+      { environmentId: "secondary", connectionState: "disconnected" },
+    ]);
+    startDelivery();
+    await state.manager.enqueue(message({ threadProjectId: ProjectId.make("project") }));
+    vi.mocked(Dialog.alert).mockClear();
+    const alerted = Promise.withResolvers<void>();
+    vi.mocked(Dialog.alert).mockImplementationOnce(() => alerted.resolve());
+
+    state.threadsOnServer = {};
+    appAtomRegistry.set(state.threadShells, []);
+    appAtomRegistry.set(environments, connected);
+    await alerted.promise;
+
+    expect(mergeComposerDraftContent).toHaveBeenLastCalledWith(
+      "new-task:restored-message",
+      expect.objectContaining({ text: "Keep this queued" }),
+    );
+    expect(updateComposerDraftSettings).toHaveBeenLastCalledWith(
+      "new-task:restored-message",
+      expect.objectContaining({
+        project: expect.objectContaining({ environmentId: "secondary", projectId: "project" }),
+      }),
+    );
+    expect(Dialog.alert).toHaveBeenCalledExactlyOnceWith(
+      "Could not send queued message",
+      "This thread was deleted. Your message is now a draft at the top of the list.",
+    );
+    expect(state.start).not.toHaveBeenCalled();
+    expect(remaining()).toEqual([]);
+  });
+
+  it("becomes that draft too when the thread went while its files were uploading", async () => {
+    setOperateGrant("secondary", true);
+    vi.mocked(mergeComposerDraftContent).mockClear();
+    state.start.mockImplementationOnce(async () => {
+      state.threadsOnServer = {};
+      return AsyncResult.failure(Cause.fail(new Error("Thread thread is deleted.")));
+    });
+    await state.manager.enqueue(message({ threadProjectId: ProjectId.make("project") }));
+    await runDrain();
+    expect(vi.mocked(mergeComposerDraftContent).mock.calls.map(([draftKey]) => draftKey)).toEqual([
+      "new-task:restored-message",
+    ]);
+    expect(remaining()).toEqual([]);
+  });
+
+  it("leaves a refused message in its own thread while that thread is there", async () => {
+    setOperateGrant("secondary", true);
+    vi.mocked(mergeComposerDraftContent).mockClear();
+    state.start.mockResolvedValueOnce(AsyncResult.failure(Cause.fail(new Error("Refused."))));
+    await state.manager.enqueue(message());
+    await runDrain();
+    expect(vi.mocked(mergeComposerDraftContent).mock.calls.map(([draftKey]) => draftKey)).toEqual([
+      "secondary:thread",
+    ]);
   });
 });
 
