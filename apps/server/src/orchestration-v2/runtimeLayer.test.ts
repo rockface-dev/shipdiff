@@ -4726,6 +4726,76 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       }),
   );
 
+  it.effect("a restart during a blocking setup script holds the next message until Retry", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+      const threadId = ThreadId.make("restart-setup-script");
+      const projectId = ProjectId.make("restart-setup-script-project");
+      yield* seedProject({
+        projectId,
+        title: "Project",
+        workspaceRoot: process.cwd(),
+        defaultModelSelection: modelSelection,
+        createdAt: DateTime.formatIso(yield* DateTime.now),
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("setup-script:create"),
+        threadId,
+        projectId,
+        title: "First message",
+        createdBy: "user",
+        creationSource: "web",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        initialMessage: {
+          messageId: MessageId.make("setup-script:first"),
+          text: "Reply with ONE",
+          attachments: [],
+          workspaceStrategy: { type: "worktree", baseRef: "main" },
+        },
+      });
+      const bind = (step: string, worktreePath: string | null) =>
+        orchestrator.dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make(`setup-script:${step}`),
+          threadId,
+          worktreePath,
+        });
+      // The launch binds the worktree before its setup script, and unbinds it as the server stops.
+      yield* bind("bind", "/tmp/setup-script-worktree");
+      yield* recovery.reconcile("shutdown");
+      yield* bind("unbind", null);
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("setup-script:next"),
+        threadId,
+        messageId: MessageId.make("setup-script:next"),
+        text: "Reply with TWO",
+        attachments: [],
+        createdBy: "user",
+        creationSource: "web",
+        dispatchMode: { type: "start_immediately" },
+        deliveryIntent: "auto",
+      });
+      const { runs } = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(runs[0]?.status, "interrupted");
+      assert.include(runs[1], { status: "queued", queueHeld: true });
+      yield* orchestrator.dispatch({
+        type: "prepared-run.retry",
+        commandId: CommandId.make("setup-script:retry"),
+        threadId,
+        runId: runs[0]!.id,
+      });
+      const retried = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(retried.runs[0]?.status, "preparing");
+    }).pipe(Effect.provide(Layer.fresh(layerTest))),
+  );
+
   it.effect("a restart during worktree setup holds the next scheduled message until Retry", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
