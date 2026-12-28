@@ -67,6 +67,7 @@ import {
 import * as DeliveryAttempts from "../agentActivity/DeliveryAttempts.ts";
 import * as AgentActivityRows from "../agentActivity/AgentActivityRows.ts";
 import * as Devices from "../agentActivity/Devices.ts";
+import * as CliTokenReach from "../auth/CliTokenReach.ts";
 import * as IdentityProvider from "../auth/IdentityProvider.ts";
 import * as DpopProofs from "../auth/DpopProofs.ts";
 import * as RelayTokens from "../auth/RelayTokens.ts";
@@ -349,8 +350,12 @@ export const layerClientAuth = Layer.effect(
   Effect.gen(function* () {
     const config = yield* RelayConfiguration.RelayConfiguration;
     const identityProvider = yield* IdentityProvider.IdentityProvider;
+    const cliTokenReach = yield* CliTokenReach.make;
     return {
-      clientBearer: Effect.fn("relay.auth.client.bearer")(function* (httpEffect, { credential }) {
+      clientBearer: Effect.fn("relay.auth.client.bearer")(function* (
+        httpEffect,
+        { credential, endpoint },
+      ) {
         const token = readHttpAuthorizationCredential(credential);
         const verified = yield* verifyRelayClientBearerToken(config, identityProvider, token).pipe(
           Effect.tapError((error) =>
@@ -371,6 +376,13 @@ export const layerClientAuth = Layer.effect(
           "relay.auth.mode": verified.mode,
           "relay.auth.subject": verified.sub,
         });
+        const reach =
+          verified.mode === "clerk_oauth_bearer"
+            ? yield* cliTokenReach(verified.sub, endpoint.identifier)
+            : "allowed";
+        if (reach === "refused") {
+          return yield* relayAuthInvalidError("not_authorized");
+        }
 
         return yield* httpEffect.pipe(
           withSpanAttributes({ "user.id": verified.sub }),
@@ -378,6 +390,7 @@ export const layerClientAuth = Layer.effect(
             userId: verified.sub,
             token,
           }),
+          Effect.provideService(CliTokenReach.WithoutProof, reach === "without-proof"),
         );
       }),
     };
@@ -565,6 +578,7 @@ export const unlinkEnvironmentRecord = Effect.fn("relay.api.client.unlinkEnviron
       userId: input.userId,
       environmentId: input.environmentId,
     });
+    if (link !== null && (yield* CliTokenReach.WithoutProof)) return false;
     const unlinked =
       link === null
         ? false
