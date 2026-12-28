@@ -100,6 +100,7 @@ import { EnvironmentSigningKey } from "./environmentKeys.ts";
 import * as HostEnrollment from "./HostEnrollment.ts";
 import * as ConnectReachability from "./ConnectReachability.ts";
 import * as ManagedEndpointRuntime from "./ManagedEndpointRuntime.ts";
+import * as OwnComputerProof from "./OwnComputerProof.ts";
 import * as ManagedLimits from "../policy/managedLimits.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -1463,7 +1464,7 @@ const make = Effect.fn("CloudLink.make")(function* (options?: {
       `${relayUrl.value}/v1/client/environment-links/${encodeURIComponent(environmentId)}/tunnel`,
     ).pipe(
       HttpClientRequest.bearerToken(token.value.accessToken),
-      httpClient.execute,
+      OwnComputerProof.execute(httpClient, yield* secrets.get(RELAY_ENVIRONMENT_CREDENTIAL_SECRET)),
       Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
       Effect.flatMap(filterRelayResponse),
       Effect.flatMap(HttpClientResponse.schemaBodyJson(RelayOkResponse)),
@@ -1547,6 +1548,8 @@ const make = Effect.fn("CloudLink.make")(function* (options?: {
             HostEnrollment.removeLocalHostRequestUnlocked(),
           ).pipe(withSecrets);
           const endpointRuntimeStatus = yield* endpointRuntime.applyConfig(null);
+          // Keeps a copy for `connect unlink`: the relay may still list this computer.
+          yield* OwnComputerProof.readForUnlink.pipe(withSecrets);
           yield* Effect.all(
             [
               secrets.remove(CLOUD_LINKED_USER_ID),
