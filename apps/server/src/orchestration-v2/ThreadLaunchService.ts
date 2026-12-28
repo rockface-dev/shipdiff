@@ -81,6 +81,7 @@ import * as Orchestrator from "./Orchestrator.ts";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
 import { DispatchModeLimit } from "./DispatchModeLimit.ts";
+import { expectLaunchWorktree, rememberLaunchWorktree } from "./launchWorktree.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
@@ -1645,7 +1646,11 @@ const make = Effect.gen(function* () {
         );
       yield* Effect.raceFirst(prepare, interruption);
     });
-    yield* preparation.pipe(
+    const recorded =
+      runId === null && holdsWorkspace
+        ? rememberLaunchWorktree(receipts, threadId, failureDetail)(preparation)
+        : preparation;
+    yield* recorded.pipe(
       Effect.onError((cause) =>
         Effect.andThen(
           // No run carries this failure, so the next message must not start in the checkout.
@@ -1825,6 +1830,20 @@ const make = Effect.gen(function* () {
                 ? {}
                 : { initialMessage: { ...initialMessage, workspaceStrategy } }),
             });
+      // Ahead of the thread, so no moment shows it as one made for the project folder. An id
+      // that is taken already belongs to a thread this launch did not make.
+      if (
+        initialMessage === undefined &&
+        workspaceStrategy.type === "worktree" &&
+        input.reuseExistingThread !== true
+      ) {
+        yield* threads.getThreadShell(candidateThreadId).pipe(
+          Effect.flatMap((taken) =>
+            taken === null ? expectLaunchWorktree(receipts, candidateThreadId) : Effect.void,
+          ),
+          Effect.mapError(mapError(input, "create-thread", candidateThreadId)),
+        );
+      }
       const claimed = yield* claimDispatch.pipe(
         Effect.mapError(
           mapError(
