@@ -121,6 +121,9 @@ export class WorkspaceEntries extends Context.Service<
 /** Ignored files offered for copying; more than this is a build folder, not config. */
 const IGNORED_FILES_LIMIT = 200;
 
+/** Wholly ignored folders that tools make again. A build folder can hold work, so it is named. */
+const REMADE_FOLDER = /(?:^|\/)(?:node_modules|\.next|\.turbo|__pycache__)\/$/;
+
 /** Paths sent to one `git check-ignore` call when labelling a folder's children. */
 const IGNORE_CHECK_CHUNK_SIZE = 1000;
 
@@ -830,6 +833,7 @@ export const make = Effect.gen(function* () {
     // and keep only the first paths in sort order to bound memory.
     const query = input.query?.toLowerCase() ?? "";
     let paths: Array<string> = [];
+    const folders: Array<string> = [];
     let truncated = false;
     let pending = Buffer.alloc(0);
     const keepSmallest = () => {
@@ -845,7 +849,10 @@ export const make = Effect.gen(function* () {
       for (let end = buffer.indexOf(0); end !== -1; end = buffer.indexOf(0, start)) {
         const entry = buffer.toString("utf8", start, end);
         start = end + 1;
-        if (entry.length > 0 && !entry.endsWith("/") && entry.toLowerCase().includes(query)) {
+        if (entry.endsWith("/")) {
+          if (folders.length <= IGNORED_FILES_LIMIT && !REMADE_FOLDER.test(entry))
+            folders.push(entry);
+        } else if (entry.length > 0 && entry.toLowerCase().includes(query)) {
           paths.push(entry);
           if (paths.length > IGNORED_FILES_LIMIT * 4) keepSmallest();
         }
@@ -894,6 +901,8 @@ export const make = Effect.gen(function* () {
     return {
       files: files.filter((file) => file !== null),
       truncated,
+      // Too many to list counts as not listed.
+      ...(folders.length > IGNORED_FILES_LIMIT ? {} : { folders }),
     };
   });
 
