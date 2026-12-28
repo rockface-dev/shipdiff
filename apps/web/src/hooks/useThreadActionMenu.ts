@@ -51,6 +51,7 @@ import {
   readThreadShell,
 } from "../state/entities";
 import { usePrimaryEnvironmentId } from "../state/environments";
+import { deletedTaskLines } from "../state/deletedTasks";
 import { readLocalApi } from "../localApi";
 import { settleAndAdvance, snoozeAndAdvance } from "../settleAndAdvance";
 import { configuredHostedAppUrl } from "../hostedPairing";
@@ -444,6 +445,7 @@ export function useThreadActionMenu(input: {
                 [
                   m(msg`Delete thread "${{ title: thread.title }}"?`),
                   m(msg("This permanently clears conversation history for this thread.")),
+                  ...deletedTaskLines([threadRef], m),
                 ].join("\n"),
                 { variant: "destructive" },
               ),
