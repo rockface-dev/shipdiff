@@ -1,8 +1,10 @@
 import type { EnvironmentCloudLinkStateResult } from "@t3tools/contracts/environmentHttp";
+import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
 import type {
   RelayManagedEndpoint,
   RelayManagedEndpointProviderKind,
 } from "@t3tools/contracts/relay";
+import type { ServerConfig } from "@t3tools/contracts/server";
 import { parseUrl } from "@t3tools/shared/url";
 
 // Require managed discovery: stale tunnel config after a publish-only switch causes endpoint_provider_not_managed.
@@ -34,6 +36,18 @@ export function cloudChangeReplacesLink(
       isManagedTunnelActive(linkState, relayProviderKind) !== desired.managedTunnel)
   );
 }
+
+/**
+ * Whether an environment that becomes reachable is first told to make new devices wait for
+ * approval. False where that holds already, a policy decides, or this session may not change it.
+ */
+export const savesDeviceApproval = (
+  config: Pick<ServerConfig, "settings" | "managedPolicy"> | null | undefined,
+  canWriteAccess: boolean,
+) =>
+  canWriteAccess &&
+  config?.settings.requireConnectDeviceApproval === false &&
+  !isManagedSettingPath(config.managedPolicy, "requireConnectDeviceApproval");
 
 // The URL ends up in commands people paste into a shell, so only plain DNS names pass.
 const TUNNEL_HOSTNAME = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/i;
