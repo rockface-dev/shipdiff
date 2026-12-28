@@ -750,6 +750,120 @@ it.live.each([
   ),
 );
 
+const inFolder = (folder: string, name: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const target = (yield* Path.Path).join(folder, name);
+    yield* fs.makeDirectory((yield* Path.Path).dirname(target), { recursive: true });
+    yield* fs.writeFileString(target, "MINE\n");
+  });
+
+it.live.each([
+  { name: "removes an untouched worktree", kept: false },
+  { name: "removes a worktree with only ignored files", file: "node_modules/a.js", kept: false },
+  { name: "keeps a worktree with a new file", file: "notes.txt", kept: true },
+  { name: "keeps a worktree with a commit", file: "notes.txt", commit: true, kept: true },
+  { name: "goes on in a kept worktree", file: "notes.txt", kept: true, message: true },
+  { name: "removes an untouched task folder", api: true, kept: false },
+  { name: "keeps a task folder whole", api: true, file: "notes.txt", kept: true },
+  { name: "keeps it for its other repository", api: true, file: "api/notes.txt", kept: true },
+])("Stop during a setup script $name", ({ api, file, commit, kept, message }) =>
+  withGitRepo("launch-stop-work-", ({ repo, git }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const run = (cwd: string, ...args: ReadonlyArray<string>) =>
+        git.execute({ operation: "launch-test", cwd, args });
+      yield* fs.writeFileString(path.join(repo, ".gitignore"), "node_modules/\n");
+      yield* run(repo, "add", ".gitignore");
+      yield* run(repo, "commit", "-m", "ignore packages");
+      if (api) yield* run(repo, "clone", repo, "api");
+      const setupEntered = yield* Deferred.make<void>();
+      let calls = 0;
+      const fixture = makeLaunchFixture({
+        workspaceRoot: repo,
+        runSetup: () =>
+          ++calls === 1
+            ? Deferred.succeed(setupEntered, undefined).pipe(Effect.andThen(Effect.never))
+            : Effect.succeed({ status: "no-script" as const }),
+      });
+      yield* Effect.gen(function* () {
+        const launches = yield* ThreadLaunch.ThreadLaunchService;
+        const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const { threadId, projection } = yield* launches.launch(
+          launchInput({
+            command: "command:launch:stop-work",
+            thread: "thread:stop-work",
+            message: "Start",
+            workspace: { type: "worktree", baseRef: "main", branch: "feature/work" },
+          }),
+        );
+        yield* Deferred.await(setupEntered);
+        const folder = fixture.setupCalls[0]!.worktreePath;
+        if (file) yield* inFolder(folder, file);
+        if (commit) {
+          yield* run(folder, "add", "--all");
+          yield* run(folder, "commit", "-m", "my work");
+        }
+        const runId = projection.runs[0]!.id;
+        yield* threads.dispatch({
+          type: "run.interrupt",
+          commandId: CommandId.make("command:stop-work"),
+          threadId,
+          runId,
+        });
+        yield* tracker.stream({ threadId }).pipe(
+          Stream.filter((snapshot) => snapshot !== null && snapshot.phase !== "running"),
+          Stream.runHead,
+        );
+        yield* tracker.awaitWorkspaceRelease(threadId);
+
+        const { thread } = yield* threads.getThreadProjection(threadId);
+        assert.equal(thread.worktreePath, kept ? folder : null);
+        assert.equal(yield* fs.exists(folder), kept);
+        for (const repository of api ? [repo, path.join(repo, "api")] : [repo]) {
+          const branches = yield* git.listLocalBranchNames(repository);
+          assert.equal(branches.includes("feature/work"), kept, repository);
+        }
+        if (file && kept) assert.equal(yield* fs.readFileString(path.join(folder, file)), "MINE\n");
+        if (api && kept) assert.isTrue(yield* fs.exists(path.join(folder, "api", ".git")));
+
+        // Without its folder the thread holds the next message. With it, the agent starts there.
+        if (message || !kept) {
+          yield* threads.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("command:stop-work:next"),
+            threadId,
+            messageId: MessageId.make("message:stop-work:next"),
+            text: "Go on",
+            attachments: [],
+            createdBy: "user",
+            creationSource: "web",
+            dispatchMode: { type: "start_immediately" },
+            deliveryIntent: "auto",
+          });
+          const next = yield* threads.getThreadProjection(threadId);
+          assert.equal(next.runs[1]?.status, kept ? "starting" : "queued");
+          assert.equal(next.runs[1]?.queueHeld === true, !kept);
+          assert.equal(next.thread.worktreePath, kept ? folder : null);
+        }
+        if (message) return;
+        yield* launches.retryPreparation({
+          commandId: CommandId.make("command:stop-work:retry"),
+          threadId,
+          runId,
+        });
+        const retried = yield* preparationSettled(threadId);
+        assert.equal(retried.runs[0]?.status, "starting");
+        assert.equal(retried.thread.worktreePath, fixture.setupCalls[1]!.worktreePath);
+        assert.notEqual(retried.thread.worktreePath, repo);
+        if (kept) assert.equal(retried.thread.worktreePath, folder);
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  ),
+);
+
 const launchInExistingTaskFolder = <E>(
   prefix: string,
   run: (folder: {
