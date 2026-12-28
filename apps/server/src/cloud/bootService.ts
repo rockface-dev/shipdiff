@@ -157,8 +157,8 @@ export function renderBootServiceUnit(plan: BootServicePlan): string {
   return [
     "[Unit]",
     "Description=T3 Code server",
-    "StartLimitIntervalSec=300",
-    "StartLimitBurst=5",
+    // Never give up: once a start limit is hit, only someone at the computer can start the service.
+    "StartLimitIntervalSec=0",
     "",
     "[Service]",
     "Type=simple",
@@ -176,6 +176,9 @@ export function renderBootServiceUnit(plan: BootServicePlan): string {
     "OOMPolicy=continue",
     "Restart=always",
     "RestartSec=5",
+    // The pauses grow from 5 to 30 s. systemd before 254 ignores both keys and keeps to 5 s.
+    "RestartSteps=4",
+    "RestartMaxDelaySec=30",
     // Weights favor the server over the sibling agents slice; IOWeight needs a delegated io controller.
     "CPUWeight=1000",
     "IOWeight=1000",
