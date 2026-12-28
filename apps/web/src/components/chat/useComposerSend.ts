@@ -257,6 +257,8 @@ interface ComposerSendInput {
   readonly phase: SessionPhase;
   readonly runtimeMode: RuntimeMode;
   readonly sendEnvMode: DraftThreadEnvMode;
+  /** The user picked "Current checkout" for a thread that has not started. */
+  readonly projectFolderChosen: boolean;
   /** Tracked repositories a new worktree takes; undefined leaves the choice to the server. */
   readonly worktreeRepositories: ReadonlyArray<{ readonly path: string }> | undefined;
   readonly startFromOrigin: boolean;
@@ -363,6 +365,7 @@ export function useComposerSend(input: ComposerSendInput) {
     phase,
     runtimeMode,
     sendEnvMode,
+    projectFolderChosen,
     worktreeRepositories,
     startFromOrigin,
     localCheckoutBranchMismatch,
@@ -1681,7 +1684,7 @@ export function useComposerSend(input: ComposerSendInput) {
     if (failure === null && turnAttachmentsResult._tag === "Success") {
       const sendGroup = draftSendGroup(draftThread?.group, environmentId);
       const bootstrap =
-        isLocalDraftThread || prepareWorktree
+        isLocalDraftThread || prepareWorktree || projectFolderChosen
           ? {
               ...(isLocalDraftThread
                 ? {
@@ -1715,7 +1718,9 @@ export function useComposerSend(input: ComposerSendInput) {
                     },
                     runSetupScript: true,
                   }
-                : {}),
+                : projectFolderChosen
+                  ? { projectFolder: true }
+                  : {}),
             }
           : undefined;
       const backgroundThreadRef =
