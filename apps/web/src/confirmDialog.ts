@@ -13,6 +13,7 @@ type Confirmation = {
   readonly variant: ConfirmDialogVariant;
   readonly initialFocus: ConfirmDialogOptions["initialFocus"];
   readonly details: ReactNode;
+  readonly answers: ConfirmDialogOptions["answers"];
 };
 
 type ConfirmDialogState =
@@ -34,8 +35,8 @@ function createConfirmDialogQueue() {
   function showNext() {
     const next = pending[0];
     if (!next) return publish(idleState);
-    const { message, variant, initialFocus, details } = next;
-    publish({ status: "confirming", message, variant, initialFocus, details });
+    const { message, variant, initialFocus, details, answers } = next;
+    publish({ status: "confirming", message, variant, initialFocus, details, answers });
   }
 
   function reset() {
@@ -60,6 +61,7 @@ function createConfirmDialogQueue() {
           variant: options?.variant ?? "default",
           initialFocus: options?.initialFocus,
           details: options?.details,
+          answers: options?.answers,
           resolve,
         });
         if (state.status === "idle") showNext();
