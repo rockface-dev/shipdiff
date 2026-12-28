@@ -58,6 +58,10 @@ const state = vi.hoisted(() => ({
   onArchivedSnapshotRead: undefined as (() => void) | undefined,
   archivedSnapshotFails: false,
   sessionLookupFails: false,
+  uncommittedFiles: [] as { path: string }[],
+  ignoredFiles: [] as { path: string }[],
+  ignoredFolders: [] as string[] | undefined,
+  taskFolder: null as object | null,
 }));
 
 vi.mock("gt-react", async (importOriginal) => {
@@ -88,6 +92,12 @@ vi.mock("../state/use-atom-command", () => ({
   useAtomCommand:
     (action: string) =>
     async (request: { environmentId: string; input: { threadId?: string } }) => {
+      if (action === "readStatus")
+        return AsyncResult.success({
+          isRepo: true,
+          hasWorkingTreeChanges: state.uncommittedFiles.length > 0,
+          workingTree: { files: state.uncommittedFiles },
+        });
       state.requests.push({ action, ...request });
       const scope =
         action === "removeWorktree" ? AuthSourceControlWriteScope : AuthOrchestrationOperateScope;
@@ -122,6 +132,10 @@ vi.mock("../state/use-atom-query-runner", () => ({
                 authenticated: true,
                 scopes: [...(state.scopes.get(environmentId) ?? [])],
                 auth: { serverUpdateScope: "environment:maintain" },
+                files: state.ignoredFiles,
+                truncated: false,
+                ...(state.ignoredFolders === undefined ? {} : { folders: state.ignoredFolders }),
+                taskFolder: state.taskFolder,
               }),
 }));
 vi.mock("../state/orchestration", () => ({
@@ -157,7 +171,11 @@ vi.mock("../state/threads", () => ({
   ),
 }));
 vi.mock("../state/vcs", () => ({
-  vcsEnvironment: { removeWorktree: "removeWorktree", refreshStatus: "refreshStatus" },
+  vcsEnvironment: {
+    removeWorktree: "removeWorktree",
+    refreshStatus: "refreshStatus",
+    refreshLocalStatusForPicker: "readStatus",
+  },
 }));
 vi.mock("../state/entities", () => ({
   readEnvironmentServerConfigLoaded: () => true,
@@ -366,6 +384,10 @@ beforeEach(() => {
   state.onArchivedSnapshotRead = undefined;
   state.archivedSnapshotFails = false;
   state.sessionLookupFails = false;
+  state.uncommittedFiles = [];
+  state.ignoredFiles = [];
+  state.ignoredFolders = [];
+  state.taskFolder = null;
   useRightPanelStore.setState(useRightPanelStore.getInitialState(), true);
   useDiffPanelStore.setState(useDiffPanelStore.getInitialState(), true);
   usePreviewMiniPlayerStore.setState(usePreviewMiniPlayerStore.getInitialState(), true);
@@ -582,6 +604,70 @@ describe("thread action permissions", () => {
       "delete",
       "removeWorktree",
       "refreshStatus",
+    ]);
+  });
+
+  it("names the uncommitted and ignored files a worktree takes along", async () => {
+    seedWorktreeThread();
+    state.uncommittedFiles = [{ path: "app.txt" }];
+    state.ignoredFiles = [{ path: ".env" }];
+    state.confirm.mockResolvedValue(false);
+    await useThreadActions().deleteThread(target);
+    expect(state.confirm.mock.calls[0]?.[0].split("\n").slice(2)).toEqual([
+      "",
+      "Uncommitted changes that will be lost: 1 (app.txt)",
+      "Ignored files that will be deleted: 1 (.env)",
+      "",
+      "Delete the worktree too?",
+    ]);
+  });
+
+  it.each([
+    {
+      name: "an ignored folder",
+      folders: ["data/"],
+      taskFolder: null,
+      lines: ["Ignored files that will be deleted: 2+ (.env, data/)"],
+    },
+    {
+      name: "an older server, or Git without an answer",
+      folders: undefined,
+      taskFolder: null,
+      lines: [
+        "Ignored files that will be deleted: 1 (.env)",
+        "Could not check for all ignored files. They will be deleted too.",
+      ],
+    },
+    {
+      name: "a task folder that is no repository itself",
+      folders: [],
+      taskFolder: {
+        root: "/task",
+        projectIsWorktree: false,
+        repositories: [{ worktreePath: "/task/api" }],
+      },
+      lines: [
+        "Ignored files that will be deleted: 1 (.env)",
+        "Files beside the repositories were not checked. They will be deleted too.",
+      ],
+    },
+    {
+      name: "a task folder that is a checkout at its top",
+      folders: [],
+      taskFolder: { root: "/worktrees/thread", projectIsWorktree: true, repositories: [] },
+      lines: ["Ignored files that will be deleted: 1 (.env)"],
+    },
+  ])("asks before a worktree goes with $name", async ({ folders, taskFolder, lines }) => {
+    seedWorktreeThread();
+    state.ignoredFiles = [{ path: ".env" }];
+    state.ignoredFolders = folders;
+    state.taskFolder = taskFolder;
+    state.confirm.mockResolvedValue(false);
+    await useThreadActions().deleteThread(target);
+    expect(state.confirm.mock.calls[0]?.[0].split("\n").slice(3)).toEqual([
+      ...lines,
+      "",
+      "Delete the worktree too?",
     ]);
   });
 
