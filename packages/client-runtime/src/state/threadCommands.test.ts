@@ -472,6 +472,37 @@ describe("interrupt turn", () => {
   );
 });
 
+describe("a press that got no answer", () => {
+  const presses = [
+    ["interruptTurn", { runId: RunId.make("run") }],
+    ["respondToApproval", { requestId: "request", decision: "accept" }],
+    ["respondToUserInput", { requestId: "request", answers: {} }],
+    ["dismissUserInput", { requestId: "request" }],
+    ["cancelQueuedRun", { runId: RunId.make("run") }],
+  ] as const;
+
+  it.effect.each(presses)("%s fails with a reason when the line drops", ([action, input]) =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness();
+      const result = yield* Effect.forkChild(
+        Effect.exit(
+          h.commands[action].run(h.registry, {
+            environmentId: ENVIRONMENT_ID,
+            input: { threadId: THREAD_ID, ...input } as never,
+          }),
+        ),
+        { startImmediately: true },
+      );
+      yield* Deferred.interrupt((yield* Queue.take(h.requests)).reply);
+      const exit = yield* Fiber.join(result);
+      expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toMatchObject({
+        message: "The connection dropped before this finished.",
+        outcomeUnknown: true,
+      });
+    }),
+  );
+});
+
 describe("remote thread lifecycle commands", () => {
   const actions = [
     ["settle", {}, { settledOverride: "settled", pinnedAt: null, snoozedUntil: null }],
