@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 04:53:59 +0000
+Subject: [PATCH] relay: request spans keep the continent, not the country or
+ data center
+
+Intent: every request span held the Cloudflare data center, country and continent beside the user's id, for 28 days. The dashboard reads the continent (monitoring.ts, "latency by user continent"); no chart, alert or view reads the other two, so the relay no longer records them.
+
+Kind: fork-only
+
+Check: infra/relay/stories/EdgeLocation.story.ts: with Cloudflare's location on every request, the server spans hold the continent and no span holds the data center, country or city.
+Fork-Patch: relay-continent-only.patch
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+
+diff --git a/infra/relay/src/http/Api.ts b/infra/relay/src/http/Api.ts
+index 0e78f1a2f85072bbff0d1b7762dcea007af2c421..ebfa6e1ca64a4717f13c9a7b820080f5380edf0c 100644
+--- a/infra/relay/src/http/Api.ts
++++ b/infra/relay/src/http/Api.ts
+@@ -252,3 +252,4 @@ const annotateRelayEdgeLocation = Effect.gen(function* () {
+   const attributes: Record<string, string> = {};
+-  for (const key of ["colo", "country", "continent"] as const) {
++  // Fork: nothing reads the country or data center, so spans do not keep them.
++  for (const key of ["continent"] as const) {
+     const value: unknown = Reflect.get(cf, key);
+diff --git a/infra/relay/stories/EdgeLocation.story.ts b/infra/relay/stories/EdgeLocation.story.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..fe3796acc2aaff4fcdd879ae33c705935e2b1053
+--- /dev/null
++++ b/infra/relay/stories/EdgeLocation.story.ts
+@@ -0,0 +1,41 @@
++import { describe, expect, it } from "@effect/vitest";
++import * as Effect from "effect/Effect";
++
++import * as Story from "../testkit/story/Story.ts";
++
++// What Cloudflare tells a Worker about each request. The harness makes plain requests.
++const withCloudflareLocation = Effect.acquireRelease(
++  Effect.sync(() =>
++    Object.defineProperty(Request.prototype, "cf", {
++      configurable: true,
++      get: () => ({ colo: "JNB", country: "ZA", city: "Gqeberha", continent: "AF" }),
++    }),
++  ),
++  () => Effect.sync(() => Reflect.deleteProperty(Request.prototype, "cf")),
++);
++
++describe("Spec: what request spans say about where a user is", () => {
++  it.effect("the continent, and nothing closer", () =>
++    Effect.gen(function* () {
++      yield* withCloudflareLocation;
++      const story = Story.make({ name: "edge-location", recordSpans: true });
++      const owner = Story.User.ref("user_edge_location", { email: "owner@example.test" });
++      const box = Story.Host.ref("env-edge-location");
++
++      yield* story(
++        Story.User.link(owner, box),
++        Story.expect("the server spans hold the continent only", ({ ctx }) => {
++          const requests = ctx.spans.filter((span) => span.kind === "server");
++          expect(requests.length).toBeGreaterThan(0);
++          for (const span of requests) {
++            expect(span.attributes.get("relay.edge.continent")).toBe("AF");
++          }
++          for (const span of ctx.spans) {
++            const values = [...span.attributes.values()];
++            for (const closer of ["JNB", "ZA", "Gqeberha"]) expect(values).not.toContain(closer);
++          }
++        }),
++      );
++    }),
++  );
++});

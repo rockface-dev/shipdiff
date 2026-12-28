@@ -1,0 +1,407 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 11:50:22 +0000
+Subject: [PATCH] mobile: a message for a deleted thread comes back as a draft
+
+Intent: a message waiting on the phone for a thread that another device deleted, before it was sent or while its files were uploading, is not thrown away. A deleted thread has no composer to hand it back to, so it becomes a new task's draft (text, files, picked model and permission) in the thread's project, which is stored with the message when it is queued. It is listed as 'Draft' at the top of the thread list, and a dialog gives the reason and the place. It leaves the queue only once the draft is stored.
+
+Kind: temporary. Goes when upstream hands such a message back itself instead of removing it.
+
+Check: 'a message whose thread was deleted elsewhere' in threadOutboxDelivery.test.ts and 'a message for a thread deleted elsewhere' in threadOutboxDelivery.permissions.test.ts (apps/mobile/src/state). The translations of its new sentence are DELETED_THREAD_TEXT in fork/apply.ts.
+Fork-Patch: deleted-thread-message-back.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/mobile/src/state/deleted-thread-message.ts b/apps/mobile/src/state/deleted-thread-message.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..f9697895aaad62448d75675f482b27ff5347b8da
+--- /dev/null
++++ b/apps/mobile/src/state/deleted-thread-message.ts
+@@ -0,0 +1,80 @@
++import type { ProjectId } from "@t3tools/contracts/baseSchemas";
++import { getMessages, msg } from "gt-react-native";
++
++import * as Dialog from "../components/ui/Dialog";
++import { scopedThreadKey } from "../lib/scopedEntities";
++import { appAtomRegistry } from "./atom-registry";
++import { restoredNewTaskDraftKey } from "./new-task-draft-key";
++import { environmentProjects } from "./projects";
++import {
++  confirmThreadOutboxMessageQueued,
++  threadOutboxManager,
++  threadOutboxRevision,
++} from "./thread-outbox";
++import type { QueuedThreadMessage } from "./thread-outbox-model";
++import { removeThreadOutboxMessage } from "./thread-outbox-removal";
++import {
++  appendComposerDraftAttachments,
++  flushComposerDrafts,
++  getComposerDraftSnapshot,
++  mergeComposerDraftContent,
++  updateComposerDraftSettings,
++} from "./use-composer-drafts";
++import { editingQueuedMessageIdsAtom } from "./use-thread-outbox";
++
++/** The thread's own project, or the first one left there; the composer lets the person change it. */
++function projectFor(message: QueuedThreadMessage): ProjectId | undefined {
++  const own = message.threadProjectId;
++  const left = appAtomRegistry
++    .get(environmentProjects.projectsAtom)
++    .filter((project) => project.environmentId === message.environmentId);
++  return (left.find((project) => project.id === own) ?? left[0])?.id ?? own;
++}
++
++/**
++ * A deleted thread has no composer to hand its message back to, so the message becomes a new task's
++ * draft: a "Draft" row at the top of the thread list. It leaves the queue only once that is stored.
++ */
++export async function handBackDeletedThreadMessage(message: QueuedThreadMessage): Promise<void> {
++  const { environmentId, threadId, messageId } = message;
++  // A newer edit of the message is the queue's next head, and is handed back instead.
++  if (!(await confirmThreadOutboxMessageQueued(message))) return;
++  const revision = threadOutboxRevision(messageId);
++  const editing = () => appAtomRegistry.get(editingQueuedMessageIdsAtom)[messageId] === true;
++  const remove = () => removeThreadOutboxMessage(message, revision, () => !editing());
++  // A command such as `/goal clear` was about that thread alone.
++  if (message.restoreToDraft === false) return void (await remove());
++
++  const projectId = projectFor(message);
++  if (projectId === undefined) throw new Error("No project to keep the message in yet.");
++  const draftKey = restoredNewTaskDraftKey(messageId);
++  await mergeComposerDraftContent(draftKey, {
++    text: message.text,
++    context: message.context,
++    attachments: [],
++  });
++  const kept = new Set(getComposerDraftSnapshot(draftKey).attachments.map(({ id }) => id));
++  appendComposerDraftAttachments(
++    draftKey,
++    message.attachments.filter(({ id }) => !kept.has(id)),
++    { restore: true },
++  );
++  updateComposerDraftSettings(draftKey, {
++    ...(message.modelSelection ? { modelSelection: message.modelSelection } : {}),
++    ...(message.runtimeMode ? { runtimeMode: message.runtimeMode } : {}),
++    project: { environmentId, projectId, createdAt: message.createdAt },
++  });
++  await flushComposerDrafts();
++  if (!(await remove())) return;
++
++  const waiting = appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom)[
++    scopedThreadKey(environmentId, threadId)
++  ];
++  // One word for a thread's whole queue, after its last message.
++  if (waiting && waiting.length > 0) return;
++  const m = await getMessages();
++  Dialog.alert(
++    m(msg("Could not send queued message")),
++    m(msg("This thread was deleted. Your message is now a draft at the top of the list.")),
++  );
++}
+diff --git a/apps/mobile/src/state/thread-outbox-model.ts b/apps/mobile/src/state/thread-outbox-model.ts
+index cbadb9166a237fbb28a42959e43eb3298721850e..12386d98c8069ff86d90303d6c8c1d11e7904768 100644
+--- a/apps/mobile/src/state/thread-outbox-model.ts
++++ b/apps/mobile/src/state/thread-outbox-model.ts
+@@ -83,2 +83,3 @@ export const QueuedThreadMessageSchema = Schema.Struct({
+   sourceDraftKey: Schema.optional(Schema.String),
++  threadProjectId: Schema.optional(ProjectId),
+   createdAt: IsoDateTime,
+@@ -127,2 +128,4 @@ export interface QueuedThreadMessage {
+   readonly sourceDraftKey?: string;
++  /** The thread's project, for a message that outlives its thread; older entries lack it. */
++  readonly threadProjectId?: ProjectIdType;
+   readonly createdAt: string;
+diff --git a/apps/mobile/src/state/thread-task-permissions.test.ts b/apps/mobile/src/state/thread-task-permissions.test.ts
+index 504c744791f44254ad8789ce9be11d6efaedac03..c95346f9bf9ba608175139baffaec166d9204c36 100644
+--- a/apps/mobile/src/state/thread-task-permissions.test.ts
++++ b/apps/mobile/src/state/thread-task-permissions.test.ts
+@@ -641,2 +641,10 @@ describe("mobile task permissions", () => {
+ 
++  it("stores the thread's project with a message, for when the thread is gone", async () => {
++    state.grantedEnvironments.add("secondary");
++    expect(await useThreadComposerState(NO_SIDE_CHATS).onSendMessage()).toBe("message");
++    expect(state.enqueue).toHaveBeenLastCalledWith(
++      expect.objectContaining({ threadProjectId: "project" }),
++    );
++  });
++
+   it("rechecks the target environment before an approval response", async () => {
+diff --git a/apps/mobile/src/state/threadOutboxDelivery.permissions.test.ts b/apps/mobile/src/state/threadOutboxDelivery.permissions.test.ts
+index 9c70d472dcc10a4e1d60e4186519a2af7686870c..65ff0f4cf8a864baca35fb19f4bb372f174e2a5d 100644
+--- a/apps/mobile/src/state/threadOutboxDelivery.permissions.test.ts
++++ b/apps/mobile/src/state/threadOutboxDelivery.permissions.test.ts
+@@ -50,2 +50,3 @@ const state = vi.hoisted(() => ({
+   modelUnavailable: vi.fn(() => false),
++  threadsOnServer: {} as Record<string, { readonly title: string }>,
+   familyMount: vi.fn(() => () => {}),
+@@ -130,3 +131,10 @@ vi.mock("./git", async () => ({
+ }));
+-vi.mock("./orchestration", () => ({ orchestrationEnvironment: {} }));
++vi.mock("./orchestration", async () => {
++  const { AsyncResult, Atom } = await import("effect/reactivity");
++  return {
++    orchestrationEnvironment: {
++      threadLinkMetadata: () => Atom.make(() => AsyncResult.success(state.threadsOnServer)),
++    },
++  };
++});
+ vi.mock("../lib/modelOptions", () => ({ isModelSelectionUnavailable: state.modelUnavailable }));
+@@ -200,2 +208,8 @@ import { createThreadOutboxDelivery } from "./threadOutboxDelivery";
+ import { workspaceConnections } from "./workspace";
++import * as Dialog from "../components/ui/Dialog";
++import {
++  mergeComposerDraftContent,
++  updateComposerDraftSettings,
++  waitForComposerDraftsLoaded,
++} from "./use-composer-drafts";
+ 
+@@ -276,2 +290,3 @@ beforeEach(() => {
+   state.config.shellThreadFamilies = false;
++  state.threadsOnServer = { thread: { title: "Thread" } };
+   state.modelUnavailable.mockReset().mockReturnValue(false);
+@@ -597,2 +612,70 @@ describe("settings of a message sent late", () => {
+ 
++describe("a message for a thread deleted elsewhere", () => {
++  beforeEach(() => {
++    vi.mocked(waitForComposerDraftsLoaded).mockResolvedValue(undefined);
++  });
++
++  it("becomes a new task's draft in the thread's project, with the reason", async () => {
++    setOperateGrant("secondary", true);
++    const connected = [{ environmentId: "secondary", connectionState: "connected" }];
++    state.cleanups.push(() => appAtomRegistry.set(environments, connected));
++    appAtomRegistry.set(environments, [
++      { environmentId: "secondary", connectionState: "disconnected" },
++    ]);
++    startDelivery();
++    await state.manager.enqueue(message({ threadProjectId: ProjectId.make("project") }));
++    vi.mocked(Dialog.alert).mockClear();
++    const alerted = Promise.withResolvers<void>();
++    vi.mocked(Dialog.alert).mockImplementationOnce(() => alerted.resolve());
++
++    state.threadsOnServer = {};
++    appAtomRegistry.set(state.threadShells, []);
++    appAtomRegistry.set(environments, connected);
++    await alerted.promise;
++
++    expect(mergeComposerDraftContent).toHaveBeenLastCalledWith(
++      "new-task:restored-message",
++      expect.objectContaining({ text: "Keep this queued" }),
++    );
++    expect(updateComposerDraftSettings).toHaveBeenLastCalledWith(
++      "new-task:restored-message",
++      expect.objectContaining({
++        project: expect.objectContaining({ environmentId: "secondary", projectId: "project" }),
++      }),
++    );
++    expect(Dialog.alert).toHaveBeenCalledExactlyOnceWith(
++      "Could not send queued message",
++      "This thread was deleted. Your message is now a draft at the top of the list.",
++    );
++    expect(state.start).not.toHaveBeenCalled();
++    expect(remaining()).toEqual([]);
++  });
++
++  it("becomes that draft too when the thread went while its files were uploading", async () => {
++    setOperateGrant("secondary", true);
++    vi.mocked(mergeComposerDraftContent).mockClear();
++    state.start.mockImplementationOnce(async () => {
++      state.threadsOnServer = {};
++      return AsyncResult.failure(Cause.fail(new Error("Thread thread is deleted.")));
++    });
++    await state.manager.enqueue(message({ threadProjectId: ProjectId.make("project") }));
++    await runDrain();
++    expect(vi.mocked(mergeComposerDraftContent).mock.calls.map(([draftKey]) => draftKey)).toEqual([
++      "new-task:restored-message",
++    ]);
++    expect(remaining()).toEqual([]);
++  });
++
++  it("leaves a refused message in its own thread while that thread is there", async () => {
++    setOperateGrant("secondary", true);
++    vi.mocked(mergeComposerDraftContent).mockClear();
++    state.start.mockResolvedValueOnce(AsyncResult.failure(Cause.fail(new Error("Refused."))));
++    await state.manager.enqueue(message());
++    await runDrain();
++    expect(vi.mocked(mergeComposerDraftContent).mock.calls.map(([draftKey]) => draftKey)).toEqual([
++      "secondary:thread",
++    ]);
++  });
++});
++
+ describe("compaction before a queued send", () => {
+diff --git a/apps/mobile/src/state/threadOutboxDelivery.test.ts b/apps/mobile/src/state/threadOutboxDelivery.test.ts
+index 1db8342eaa0d8eb7942d0a419fe6b48b699ab394..839410c770dbe7f27c3a3aefce55739153eddfaf 100644
+--- a/apps/mobile/src/state/threadOutboxDelivery.test.ts
++++ b/apps/mobile/src/state/threadOutboxDelivery.test.ts
+@@ -88,3 +88,13 @@ vi.mock("./composer-attachment-uploads", () => ({ uploadComposerAttachmentShared
+ 
+-vi.mock("./projects", () => ({ environmentProjects: {} }));
++vi.mock("./projects", async () => {
++  const { Atom } = await import("effect/reactivity");
++  return {
++    environmentProjects: {
++      projectsAtom: Atom.make([
++        { environmentId: "environment-1", id: "project-left" },
++        { environmentId: "environment-1", id: "project-own" },
++      ]),
++    },
++  };
++});
+ 
+@@ -162,6 +172,12 @@ import { scopedThreadKey } from "../lib/scopedEntities";
+ import { appAtomRegistry } from "./atom-registry";
++import { buildPendingNewTasks } from "./pending-new-tasks-model";
+ import { pendingThreadCreationOutcomesAtom } from "./pending-thread-creation";
+ import { threadComposerErrorsAtom } from "./thread-composer-error";
+-import type { QueuedThreadMessage } from "./thread-outbox-model";
++import {
++  decodeQueuedThreadMessage,
++  encodeQueuedThreadMessage,
++  type QueuedThreadMessage,
++} from "./thread-outbox-model";
+ import * as composerDrafts from "./use-composer-drafts";
++import { handBackDeletedThreadMessage } from "./deleted-thread-message";
+ import { recoverFailedThreadDraft } from "./recover-failed-thread-draft";
+@@ -378,2 +394,97 @@ describe("thread outbox drain delivery cleanup", () => {
+ 
++describe("a message whose thread was deleted elsewhere", () => {
++  const draftKey = "new-task:restored-orphan";
++  const orphan = () =>
++    queuedMessage({
++      messageId: "orphan",
++      text: "Compare the two plans",
++      fileUri: "file:///documents/t3-composer-attachments/plans.pdf",
++    });
++  const draft = () => appAtomRegistry.get(composerDrafts.composerDraftsAtom)[draftKey];
++
++  it("is listed as a draft with its files, in a project that is still there", async () => {
++    const message = orphan();
++    await harness.manager.enqueue(message);
++    await handBackDeletedThreadMessage(message);
++
++    expect(remainingMessages()).toEqual([]);
++    expect(harness.removePersistedFile).not.toHaveBeenCalled();
++    const [task] = buildPendingNewTasks({
++      queuedMessages: [],
++      drafts: appAtomRegistry.get(composerDrafts.composerDraftsAtom),
++      sendGate: {
++        connectedEnvironmentIds: new Set(),
++        operableEnvironmentIds: new Set(),
++        shellStatuses: new Map(),
++        retryingMessageIds: {},
++        heldMessageIds: {},
++      },
++    });
++    expect(task).toMatchObject({
++      kind: "draft",
++      projectId: "project-left",
++      draft: { text: message.text, attachments: message.attachments },
++    });
++  });
++
++  it("stays queued when the draft cannot be stored, and is there once after the retry", async () => {
++    const message = orphan();
++    await harness.manager.enqueue(message);
++    harness.draftFile.setWriteError(new Error("disk full"));
++    await expect(handBackDeletedThreadMessage(message)).rejects.toThrow();
++    expect(remainingMessages()).toEqual([message]);
++
++    harness.draftFile.setWriteError(null);
++    await handBackDeletedThreadMessage(message);
++    expect(remainingMessages()).toEqual([]);
++    expect(draft()).toMatchObject({ text: message.text, attachments: message.attachments });
++  });
++
++  it("goes to its thread's own project after a restart, read back from what was stored", async () => {
++    const stored = decodeQueuedThreadMessage(
++      JSON.parse(
++        JSON.stringify(
++          encodeQueuedThreadMessage({
++            ...orphan(),
++            threadProjectId: ProjectId.make("project-own"),
++          }),
++        ),
++      ),
++    );
++    await harness.manager.enqueue(stored);
++    await handBackDeletedThreadMessage(stored);
++    expect(draft()?.project).toMatchObject({ projectId: "project-own" });
++  });
++
++  it("leaves the queue only after the draft is on disk with its files, picks and project", async () => {
++    const picks = {
++      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.6-sol" },
++      runtimeMode: "approval-required" as const,
++    };
++    const message = { ...orphan(), ...picks };
++    await harness.manager.enqueue(message);
++    let onDisk = "";
++    harness.removeOutboxMessage.mockImplementationOnce(async () => {
++      onDisk = await new harness.draftFile.File().text();
++      return undefined;
++    });
++    await handBackDeletedThreadMessage(message);
++    expect(JSON.parse(onDisk).drafts[draftKey]).toMatchObject({
++      text: message.text,
++      attachments: [{ id: "file-orphan" }],
++      ...picks,
++      project: { projectId: "project-left" },
++    });
++  });
++
++  it("drops a command that was about the thread alone", async () => {
++    const command = { ...queuedMessage({ messageId: "orphan", text: "/goal clear" }) };
++    const message = { ...command, restoreToDraft: false as const };
++    await harness.manager.enqueue(message);
++    await handBackDeletedThreadMessage(message);
++    expect(remainingMessages()).toEqual([]);
++    expect(draft()).toBeUndefined();
++  });
++});
++
+ describe("thread outbox recovery rollback", () => {
+diff --git a/apps/mobile/src/state/threadOutboxDelivery.ts b/apps/mobile/src/state/threadOutboxDelivery.ts
+index 9ce580b2d3c8ff0ce5b63adc5c300689a46523b2..b10124c66286e55a6dca0fa79931124c56441bc8 100644
+--- a/apps/mobile/src/state/threadOutboxDelivery.ts
++++ b/apps/mobile/src/state/threadOutboxDelivery.ts
+@@ -54,2 +54,3 @@ import {
+ import { appAtomRegistry } from "./atom-registry";
++import { handBackDeletedThreadMessage } from "./deleted-thread-message";
+ import { restoredNewTaskDraftKey } from "./new-task-draft-key";
+@@ -390,2 +391,14 @@ export const queuedMessageThreadExists = Effect.fn("ThreadOutbox.threadExists")(
+ 
++const handBackOrphan = (message: QueuedThreadMessage) =>
++  storage("hand-back-to-draft", message.messageId, () =>
++    handBackDeletedThreadMessage(message),
++  ).pipe(
++    Effect.catch((error) =>
++      Effect.logWarning(
++        "[thread-outbox] could not hand back a message for a deleted thread",
++        error.cause,
++      ).pipe(Effect.andThen(retryDelivery)),
++    ),
++  );
++
+ export const removeAcknowledgedExistingThreadMessage = Effect.fn(
+@@ -870,2 +883,6 @@ export function createThreadOutboxDelivery(): {
+   ) {
++    // The thread can be deleted while its message uploads; its own draft would never be seen again.
++    if (!queuedMessage.creation && !(yield* queuedMessageThreadExists(queuedMessage))) {
++      return yield* handBackOrphan(queuedMessage);
++    }
+     const result = yield* restoreRejectedQueuedMessage(
+@@ -1562,5 +1579,3 @@ export function createThreadOutboxDelivery(): {
+         }
+-        return yield* removeQueuedMessage(
+-          "[thread-outbox] failed to remove message for a missing thread",
+-        );
++        return yield* handBackOrphan(nextQueuedMessage);
+       }
+diff --git a/apps/mobile/src/state/use-thread-composer-state.ts b/apps/mobile/src/state/use-thread-composer-state.ts
+index d92ce7fbb9a9cc7bdcfe12b6f4eb9c91c3d67014..9962844b86176d5c8d147d56691006841c1bd110 100644
+--- a/apps/mobile/src/state/use-thread-composer-state.ts
++++ b/apps/mobile/src/state/use-thread-composer-state.ts
+@@ -998,2 +998,3 @@ export function useThreadComposerState(input: {
+       threadId: selectedThreadShell.id,
++      threadProjectId: selectedThreadShell.projectId,
+       messageId,

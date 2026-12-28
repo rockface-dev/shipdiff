@@ -1,0 +1,305 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 12:48:41 +0000
+Subject: [PATCH] server: a stopped worktree setup keeps a folder that has work
+ in it
+
+Intent: Stop or Cancel during the setup of a new worktree removed the folder and its branch by force, with whatever a person or an agent had put there in the meantime. Git is now asked first, for every repository of the folder: with a changed or an untracked file, or a commit of its own, all of it stays. The thread keeps pointing at the folder, so Retry and the next message go on there. An untouched folder is removed as before. A file that git ignores, such as .env, is still lost when nothing else is there: nothing tells it from what the setup script made.
+
+Kind: temporary. Goes when upstream keeps such a folder itself.
+
+Check: apps/server/src/orchestration-v2/ThreadLaunchService.test.ts: "Stop during a setup script ...", on a real repository; the cases that keep a folder fail with upstream's clean-up. Beside it cancelledWorktree.test.ts, for a file in no repository.
+Fork-Patch: setup-cancel-keeps-work.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/orchestration-v2/ThreadLaunchService.test.ts b/apps/server/src/orchestration-v2/ThreadLaunchService.test.ts
+index ec10ce34828fee4da664a071759ade98fe091093..2e4d5ec5212ada5379da629dd2d941c6b13ade05 100644
+--- a/apps/server/src/orchestration-v2/ThreadLaunchService.test.ts
++++ b/apps/server/src/orchestration-v2/ThreadLaunchService.test.ts
+@@ -752,2 +752,116 @@ it.live.each([
+ 
++const inFolder = (folder: string, name: string) =>
++  Effect.gen(function* () {
++    const fs = yield* FileSystem.FileSystem;
++    const target = (yield* Path.Path).join(folder, name);
++    yield* fs.makeDirectory((yield* Path.Path).dirname(target), { recursive: true });
++    yield* fs.writeFileString(target, "MINE\n");
++  });
++
++it.live.each([
++  { name: "removes an untouched worktree", kept: false },
++  { name: "removes a worktree with only ignored files", file: "node_modules/a.js", kept: false },
++  { name: "keeps a worktree with a new file", file: "notes.txt", kept: true },
++  { name: "keeps a worktree with a commit", file: "notes.txt", commit: true, kept: true },
++  { name: "goes on in a kept worktree", file: "notes.txt", kept: true, message: true },
++  { name: "removes an untouched task folder", api: true, kept: false },
++  { name: "keeps a task folder whole", api: true, file: "notes.txt", kept: true },
++  { name: "keeps it for its other repository", api: true, file: "api/notes.txt", kept: true },
++])("Stop during a setup script $name", ({ api, file, commit, kept, message }) =>
++  withGitRepo("launch-stop-work-", ({ repo, git }) =>
++    Effect.gen(function* () {
++      const fs = yield* FileSystem.FileSystem;
++      const path = yield* Path.Path;
++      const run = (cwd: string, ...args: ReadonlyArray<string>) =>
++        git.execute({ operation: "launch-test", cwd, args });
++      yield* fs.writeFileString(path.join(repo, ".gitignore"), "node_modules/\n");
++      yield* run(repo, "add", ".gitignore");
++      yield* run(repo, "commit", "-m", "ignore packages");
++      if (api) yield* run(repo, "clone", repo, "api");
++      const setupEntered = yield* Deferred.make<void>();
++      let calls = 0;
++      const fixture = makeLaunchFixture({
++        workspaceRoot: repo,
++        runSetup: () =>
++          ++calls === 1
++            ? Deferred.succeed(setupEntered, undefined).pipe(Effect.andThen(Effect.never))
++            : Effect.succeed({ status: "no-script" as const }),
++      });
++      yield* Effect.gen(function* () {
++        const launches = yield* ThreadLaunch.ThreadLaunchService;
++        const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
++        const threads = yield* ThreadManagement.ThreadManagementService;
++        const { threadId, projection } = yield* launches.launch(
++          launchInput({
++            command: "command:launch:stop-work",
++            thread: "thread:stop-work",
++            message: "Start",
++            workspace: { type: "worktree", baseRef: "main", branch: "feature/work" },
++          }),
++        );
++        yield* Deferred.await(setupEntered);
++        const folder = fixture.setupCalls[0]!.worktreePath;
++        if (file) yield* inFolder(folder, file);
++        if (commit) {
++          yield* run(folder, "add", "--all");
++          yield* run(folder, "commit", "-m", "my work");
++        }
++        const runId = projection.runs[0]!.id;
++        yield* threads.dispatch({
++          type: "run.interrupt",
++          commandId: CommandId.make("command:stop-work"),
++          threadId,
++          runId,
++        });
++        yield* tracker.stream({ threadId }).pipe(
++          Stream.filter((snapshot) => snapshot !== null && snapshot.phase !== "running"),
++          Stream.runHead,
++        );
++        yield* tracker.awaitWorkspaceRelease(threadId);
++
++        const { thread } = yield* threads.getThreadProjection(threadId);
++        assert.equal(thread.worktreePath, kept ? folder : null);
++        assert.equal(yield* fs.exists(folder), kept);
++        for (const repository of api ? [repo, path.join(repo, "api")] : [repo]) {
++          const branches = yield* git.listLocalBranchNames(repository);
++          assert.equal(branches.includes("feature/work"), kept, repository);
++        }
++        if (file && kept) assert.equal(yield* fs.readFileString(path.join(folder, file)), "MINE\n");
++        if (api && kept) assert.isTrue(yield* fs.exists(path.join(folder, "api", ".git")));
++
++        // Without its folder the thread holds the next message. With it, the agent starts there.
++        if (message || !kept) {
++          yield* threads.dispatch({
++            type: "message.dispatch",
++            commandId: CommandId.make("command:stop-work:next"),
++            threadId,
++            messageId: MessageId.make("message:stop-work:next"),
++            text: "Go on",
++            attachments: [],
++            createdBy: "user",
++            creationSource: "web",
++            dispatchMode: { type: "start_immediately" },
++            deliveryIntent: "auto",
++          });
++          const next = yield* threads.getThreadProjection(threadId);
++          assert.equal(next.runs[1]?.status, kept ? "starting" : "queued");
++          assert.equal(next.runs[1]?.queueHeld === true, !kept);
++          assert.equal(next.thread.worktreePath, kept ? folder : null);
++        }
++        if (message) return;
++        yield* launches.retryPreparation({
++          commandId: CommandId.make("command:stop-work:retry"),
++          threadId,
++          runId,
++        });
++        const retried = yield* preparationSettled(threadId);
++        assert.equal(retried.runs[0]?.status, "starting");
++        assert.equal(retried.thread.worktreePath, fixture.setupCalls[1]!.worktreePath);
++        assert.notEqual(retried.thread.worktreePath, repo);
++        if (kept) assert.equal(retried.thread.worktreePath, folder);
++      }).pipe(Effect.provide(fixture.layer));
++    }),
++  ),
++);
++
+ const launchInExistingTaskFolder = <E>(
+diff --git a/apps/server/src/orchestration-v2/ThreadLaunchService.ts b/apps/server/src/orchestration-v2/ThreadLaunchService.ts
+index cf6b6d9d86b97f103adf8f89c605ba6334b8f7a0..b9eca0e96b800f747be4cde44c243459d51a5f74 100644
+--- a/apps/server/src/orchestration-v2/ThreadLaunchService.ts
++++ b/apps/server/src/orchestration-v2/ThreadLaunchService.ts
+@@ -65,3 +65,3 @@ import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
+ import * as GitWorkflow from "../git/GitWorkflowService.ts";
+-import type * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
++import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+ import { parseGitCloneProgressLine } from "../project/gitCloneProgress.ts";
+@@ -73,2 +73,3 @@ import * as ServerSettings from "../serverSettings.ts";
+ import * as TextGeneration from "../textGeneration/TextGeneration.ts";
++import { makeRequireUntouchedWorktree } from "./cancelledWorktree.ts";
+ import * as CommandReceiptStore from "./CommandReceiptStore.ts";
+@@ -376,2 +377,3 @@ const make = Effect.gen(function* () {
+   const projections = yield* ProjectionStore.ProjectionStoreV2;
++  const requireUntouchedWorktree = yield* makeRequireUntouchedWorktree;
+   const fileSystem = yield* FileSystem.FileSystem;
+@@ -1421,2 +1423,4 @@ const make = Effect.gen(function* () {
+               // Keep the binding if removal fails so a retry can find the checkout.
++              // An interrupted checkout is not recorded yet and always looks changed.
++              if (workspaceRecorded) yield* requireUntouchedWorktree(removedPath, removedBranch);
+               yield* remove;
+@@ -2144,2 +2148,4 @@ const make = Effect.gen(function* () {
+ 
+-export const layer = Layer.effect(ThreadLaunchService, make);
++export const layer = Layer.effect(ThreadLaunchService, make).pipe(
++  Layer.provide(GitVcsDriver.layer),
++);
+diff --git a/apps/server/src/orchestration-v2/cancelledWorktree.test.ts b/apps/server/src/orchestration-v2/cancelledWorktree.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..a5f3716d5539ddde3b9ed75cb3a98c60be2590de
+--- /dev/null
++++ b/apps/server/src/orchestration-v2/cancelledWorktree.test.ts
+@@ -0,0 +1,69 @@
++import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
++import * as NodeServices from "@effect/platform-node/NodeServices";
++import { assert, it } from "@effect/vitest";
++import * as Effect from "effect/Effect";
++import * as FileSystem from "effect/FileSystem";
++import * as Layer from "effect/Layer";
++import * as Path from "effect/Path";
++
++import * as ServerConfig from "../config.ts";
++import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
++import * as TaskFolders from "../workspace/TaskFolders.ts";
++import {
++  layerTaskFoldersWithGit,
++  taskFoldersTestProjectId,
++  type TaskFoldersTestState,
++} from "../workspace/TaskFolders.testkit.ts";
++import { makeRequireUntouchedWorktree } from "./cancelledWorktree.ts";
++
++const layerPlatform = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
++
++it.live("a file beside the links and repositories of a plain task folder keeps it", () =>
++  Effect.gen(function* () {
++    const fs = yield* FileSystem.FileSystem;
++    const path = yield* Path.Path;
++    const tmp = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "cancelled-" }));
++    const project = path.join(tmp, "project");
++    const api = path.join(project, "libs", "api");
++    yield* fs.makeDirectory(api, { recursive: true });
++    yield* fs.writeFileString(path.join(project, "readme.txt"), "linked, not copied\n");
++    const state: TaskFoldersTestState = {
++      workspaceRoot: project,
++      trackedFolders: [{ path: api, name: "api" }],
++      thread: null,
++    };
++    const layerGit = GitVcsDriver.layer.pipe(
++      Layer.provideMerge(ServerConfig.layerTest(tmp, { prefix: "cancelled-" })),
++      Layer.provideMerge(layerPlatform),
++    );
++    yield* Effect.gen(function* () {
++      const git = yield* GitVcsDriver.GitVcsDriver;
++      for (const args of [
++        ["init", "-b", "main"],
++        ["config", "user.email", "test@example.test"],
++        ["config", "user.name", "Test"],
++        ["commit", "--allow-empty", "-m", "initial"],
++      ]) {
++        yield* git.execute({ operation: "cancelled-test", cwd: api, args });
++      }
++      const folders = yield* TaskFolders.TaskFolders;
++      const plan = yield* folders.plan({ projectId: taskFoldersTestProjectId });
++      assert(plan !== null);
++      const branch = "feature/work";
++      const { taskFolder } = yield* folders.create({
++        plan,
++        branch,
++        projectStart: { refName: "HEAD", baseRefName: "HEAD" },
++        startFromOrigin: false,
++        projectCommands: "permitted",
++      });
++      const requireUntouched = yield* makeRequireUntouchedWorktree;
++      yield* requireUntouched(taskFolder.projectPath, branch);
++
++      const notes = path.join(taskFolder.projectPath, "libs", "notes.txt");
++      yield* fs.writeFileString(notes, "MINE\n");
++      const error = yield* requireUntouched(taskFolder.projectPath, branch).pipe(Effect.flip);
++      assert.equal(error.message.includes(notes), true, error.message);
++    }).pipe(Effect.provide(layerTaskFoldersWithGit(state).pipe(Layer.provideMerge(layerGit))));
++  }).pipe(Effect.scoped, Effect.provide(layerPlatform)),
++);
+diff --git a/apps/server/src/orchestration-v2/cancelledWorktree.ts b/apps/server/src/orchestration-v2/cancelledWorktree.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..9b3b34b4dbfa4f7f9f37d0286b9a42c77f0c0f09
+--- /dev/null
++++ b/apps/server/src/orchestration-v2/cancelledWorktree.ts
+@@ -0,0 +1,61 @@
++import { TaskFolderError } from "@t3tools/contracts/workspaceFolders";
++import * as Effect from "effect/Effect";
++import * as FileSystem from "effect/FileSystem";
++import * as Path from "effect/Path";
++
++import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
++import * as TaskFolders from "../workspace/TaskFolders.ts";
++
++/**
++ * Fails when git would refuse to remove a cancelled setup's worktree, or when the branch has a
++ * commit of its own. Asked of every checkout before one goes: a removal that is refused halfway
++ * has run the project's teardown command and deleted the other repositories of a task folder.
++ */
++export const makeRequireUntouchedWorktree = Effect.gen(function* () {
++  const git = yield* GitVcsDriver.GitVcsDriver;
++  const taskFolders = yield* TaskFolders.TaskFolders;
++  const fs = yield* FileSystem.FileSystem;
++  const path = yield* Path.Path;
++  const operation = "ThreadLaunchService.requireUntouchedWorktree";
++
++  return Effect.fn(operation)(function* (worktreePath: string, branch: string | null) {
++    const kept = (place: string) =>
++      new TaskFolderError({ operation: "remove", detail: `Kept ${place}: it has work in it.` });
++    const folder = yield* taskFolders.find(worktreePath);
++    const checkouts = (folder?.repositories ?? []).map((entry) => entry.worktreePath);
++    if (folder === null || folder.projectIsWorktree) checkouts.push(worktreePath);
++    const isCheckout = (target: string) =>
++      checkouts.some((checkout) => path.relative(checkout, target) === "");
++
++    const own = branch === null ? [] : [`refs/heads/${branch}`];
++    const others = [...(branch === null ? [] : [`--exclude=${branch}`]), "--branches"];
++    for (const cwd of checkouts) {
++      if (!(yield* fs.exists(cwd))) continue;
++      const status = yield* git.execute({
++        operation,
++        cwd,
++        args: ["status", "--porcelain", "-z", "--untracked-files=all", "--ignore-submodules=none"],
++      });
++      // A checkout inside another shows there as an untracked folder. It is asked itself.
++      const changed = status.stdout
++        .split("\0")
++        .some((entry) => entry !== "" && !isCheckout(path.join(cwd, entry.slice(3))));
++      if (changed) return yield* kept(cwd);
++      const commits = yield* git.execute({
++        operation,
++        cwd,
++        args: ["rev-list", "-1", "HEAD", ...own, "--not", ...others, "--remotes", "--tags", "--"],
++      });
++      if (commits.stdout !== "") return yield* kept(cwd);
++    }
++
++    // What lies beside the checkouts and links of a task folder is in no repository.
++    const places = folder === null ? [] : [folder.root];
++    for (let place = places.pop(); place !== undefined; place = places.pop()) {
++      const here = place;
++      if (isCheckout(here) || (yield* Effect.isSuccess(fs.readLink(here)))) continue;
++      if ((yield* fs.stat(here)).type !== "Directory") return yield* kept(here);
++      places.push(...(yield* fs.readDirectory(here)).map((name) => path.join(here, name)));
++    }
++  });
++});
