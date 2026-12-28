@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useAuth } from "@clerk/react";
 import { findErrorTraceId, thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { AuthAccessWriteScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { type CloudLinkDesiredState, reconcileCloudLink } from "@t3tools/client-runtime/cloud-link";
 import { useState } from "react";
@@ -10,7 +11,9 @@ import { toastManager } from "../components/ui/toast";
 
 import { stackedThreadToast } from "../components/ui/toastHelpers";
 import { relayFailureReason } from "@t3tools/client-runtime/relay";
+import { readEnvironment } from "../state/environments";
 import { relayEnvironmentDiscovery } from "../state/relay";
+import { serverEnvironment } from "../state/server";
 import {
   readEnvironmentCanConfigureRelay,
   readEnvironmentScope,
@@ -27,6 +30,7 @@ import { readCachedCloudLinkState, useCloudLinkState } from "./cloudLinkState";
 import {
   cloudChangeReplacesLink,
   isManagedTunnelActive,
+  savesDeviceApproval,
 } from "@t3tools/client-runtime/t3-connect-state";
 import { resolveRelayClerkTokenOptions } from "./publicConfig";
 
@@ -43,6 +47,9 @@ export function useCloudLinkController(environmentId: EnvironmentId | null) {
     reportFailure: false,
   });
   const updateEnvironmentPreferences = useAtomCommand(updateEnvironmentPreferencesAtom, {
+    reportFailure: false,
+  });
+  const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
     reportFailure: false,
   });
   const cloudLinkState = useCloudLinkState(environmentId);
@@ -112,6 +119,16 @@ export function useCloudLinkController(environmentId: EnvironmentId | null) {
         readState: () => readCachedCloudLinkState(target),
         refreshState: cloudLinkState.refresh,
         readClerkToken: () => getToken(resolveRelayClerkTokenOptions()),
+        requireDeviceApproval: () =>
+          savesDeviceApproval(
+            readEnvironment(target.environmentId)?.serverConfig,
+            readEnvironmentScope(target.environmentId, AuthAccessWriteScope),
+          )
+            ? updateSettings({
+                environmentId: target.environmentId,
+                input: { patch: { requireConnectDeviceApproval: true } },
+              })
+            : null,
         link: linkEnvironment,
         unlink: unlinkEnvironment,
         updatePreferences: updateEnvironmentPreferences,

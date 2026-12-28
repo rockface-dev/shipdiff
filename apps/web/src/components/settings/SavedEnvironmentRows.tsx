@@ -1033,7 +1033,7 @@ function ConfiguredCloudLinkRow({
       {managedTunnelActive && connectDeviceApproval ? (
         <SettingsRow
           title={setting("connect-device-approval").title}
-          description={gt`Devices that sign in to your T3 Connect account wait until someone already connected here approves them.`}
+          description={gt`New devices that sign in to your T3 Connect account show a code and wait. Approve them here or on a device that is already connected.`}
           managed={connectDenial}
           control={
             <CloudLinkSwitch

@@ -514,6 +514,8 @@ export interface CloudLinkDesiredState {
   readonly managedTunnel: boolean;
   readonly publish: boolean;
   readonly holdWebhooksWhileOffline?: boolean;
+  /** The person was asked whether new devices need approval, so linking leaves that setting alone. */
+  readonly deviceApprovalAnswered?: boolean;
 }
 
 export type CloudLinkChange =
@@ -565,6 +567,8 @@ export async function reconcileCloudLink(
     readonly readState: () => EnvironmentCloudLinkStateResult | null;
     readonly refreshState: () => void;
     readonly readClerkToken: () => Promise<string | null>;
+    /** Saves that new devices wait for approval, or null when there is nothing to save. */
+    readonly requireDeviceApproval: () => Promise<AtomCommandResult<unknown, unknown>> | null;
     readonly link: CommandRun<"link">;
     readonly unlink: CommandRun<"unlink">;
     readonly updatePreferences: CommandRun<"updatePreferences">;
@@ -596,6 +600,7 @@ export async function reconcileCloudLink(
     "This connection needs permission to view and manage T3 Connect settings.",
   );
   const unread = msg("Wait until the current T3 Connect settings can be read.");
+  const dropped = msg("The connection dropped before this finished.");
   const wantsLink = desired.managedTunnel || desired.publish;
 
   if (!canManageLink()) return refused(noPermission);
@@ -633,6 +638,16 @@ export async function reconcileCloudLink(
           msg("This connection needs the relay configuration permission to configure T3 Connect."),
         );
       }
+      // Saved before the link, so a failed save cannot leave the machine reachable without it.
+      const approval =
+        desired.managedTunnel && desired.deviceApprovalAnswered !== true
+          ? await client.requireDeviceApproval()
+          : null;
+      // Nobody is told of an interrupted change, and here it is the reason that nothing was linked.
+      if (approval?._tag === "Failure") {
+        return isAtomCommandInterrupted(approval) ? refused(dropped) : failure(approval);
+      }
+      if (!canManageLink()) return refused(noPermission);
       const linked = await client.link({
         target,
         clerkToken: token.value,
