@@ -344,6 +344,27 @@ describe("EnvironmentProviderSettings routing", () => {
     expect(rows.elements()).toHaveLength(1);
   });
 
+  it("says why an agent our downloads do not hold is not there, with nothing to turn on", async () => {
+    await setup();
+    const instanceId = ProviderInstanceId.make("cursor");
+    await setProviders([
+      {
+        ...provider(),
+        instanceId,
+        driver: ProviderDriverKind.make("cursor"),
+        enabled: false,
+        availability: "unavailable",
+        unavailableReason: "This build does not include Grok Build.",
+      },
+    ]);
+    await using _screen = await render(panel({ openInstanceId: instanceId }));
+    await expect.element(page.getByRole("heading", { name: "Grok Build" })).toBeVisible();
+    await expect.element(page.getByText(/This build does not include Grok Build/)).toBeVisible();
+
+    expect(page.getByRole("switch", { name: "Enable Grok Build" }).elements()).toHaveLength(0);
+    expect(page.getByRole("button", { name: "Use API key" }).elements()).toHaveLength(0);
+  });
+
   it("switches a ChatGPT connection to the Codex CLI in the folder it already uses", async () => {
     await setup();
     const codex = ProviderDriverKind.make("codex");
