@@ -356,6 +356,8 @@ export const ProjectListIgnoredFilesInput = Schema.Struct({
   cwd: NonBlankString,
   /** Case-insensitive path substring, applied before the listing cap. */
   query: Schema.optionalKey(TrimmedString.check(Schema.isMaxLength(256))),
+  /** Also answer `commits`. Older servers ignore it. */
+  withCommits: Schema.optionalKey(Schema.Boolean),
 });
 export type ProjectListIgnoredFilesInput = typeof ProjectListIgnoredFilesInput.Type;
 
@@ -365,9 +367,23 @@ export const ProjectIgnoredFile = Schema.Struct({
 });
 export type ProjectIgnoredFile = typeof ProjectIgnoredFile.Type;
 
+/** Counting stops here, so this number means "or more". */
+export const WORKTREE_COMMITS_COUNT_LIMIT = 100;
+
+/** Commits that nothing outside a worktree is known to hold. */
+export const ProjectWorktreeOnlyCommits = Schema.Struct({
+  onNoBranch: NonNegativeInt,
+  submodules: Schema.Array(Schema.Struct({ name: Schema.NonEmptyString, count: NonNegativeInt })),
+});
+export type ProjectWorktreeOnlyCommits = typeof ProjectWorktreeOnlyCommits.Type;
+
 export const ProjectListIgnoredFilesResult = Schema.Struct({
   files: Schema.Array(ProjectIgnoredFile),
   truncated: Schema.Boolean,
+  /** The wholly ignored folders. Absent when Git could not list them, and from older servers. */
+  folders: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
+  /** Absent when not asked for, when Git did not answer in time, and from older servers. */
+  commits: Schema.optionalKey(ProjectWorktreeOnlyCommits),
 });
 export type ProjectListIgnoredFilesResult = typeof ProjectListIgnoredFilesResult.Type;
 
