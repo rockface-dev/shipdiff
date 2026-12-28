@@ -1509,6 +1509,8 @@ export interface ConfirmDialogOptions {
   readonly variant?: ConfirmDialogVariant;
   /** Which button takes focus on open. Defaults to Cancel; destructive confirms always keep Cancel. */
   readonly initialFocus?: "confirm" | "cancel";
+  /** Names the yes and adds a third answer, which resolves as no after `onOther`. */
+  readonly answers?: { readonly yes: string; readonly other: string; readonly onOther: () => void };
 }
 
 export interface LocalApi {
