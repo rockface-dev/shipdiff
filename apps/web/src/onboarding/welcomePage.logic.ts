@@ -93,7 +93,11 @@ export function groupWelcomeAgents(
 ) {
   const found: Array<{ readonly provider: ServerProvider; readonly state: FoundState }> = [];
   const available: ServerProvider[] = [];
-  const allowed = (providers ?? []).filter(isAllowed);
+  const allowed = (providers ?? []).filter(
+    // Our downloads hold no Cursor SDK (leftOutDrivers.ts in apps/server): Settings says so.
+    (provider) =>
+      isAllowed(provider) && (provider.driver !== "cursor" || isProviderAvailable(provider)),
+  );
   const firstClass = firstClassAgents(allowed);
   let checking = providers == null;
   let readyCount = 0;
