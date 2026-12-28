@@ -32,6 +32,7 @@ import {
   provideAtomRuntime,
 } from "./runtime.ts";
 import { waitForTitleRegenerationOutcome } from "./threadTitleRegeneration.ts";
+import { toldWhenLost } from "./toldWhenLost.ts";
 import {
   type InterruptThreadTurnInput,
   type StartThreadTurnInput,
@@ -518,6 +519,11 @@ export function createThreadEnvironmentAtoms<R, E>(
   };
   return {
     ...commands,
+    interruptTurn: toldWhenLost(commands.interruptTurn),
+    respondToApproval: toldWhenLost(commands.respondToApproval),
+    respondToUserInput: toldWhenLost(commands.respondToUserInput),
+    dismissUserInput: toldWhenLost(commands.dismissUserInput),
+    cancelQueuedRun: toldWhenLost(commands.cancelQueuedRun),
     regenerateTitle,
     rowActionsAtom,
     mcpSignedInAtom,
