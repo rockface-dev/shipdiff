@@ -69,6 +69,7 @@ import { indexLockIdentity, releaseIndexLock } from "./gitIndexLock.ts";
 import { indexRefreshCopyPath, removeIndexRefreshCopy } from "./gitIndexRefreshCopy.ts";
 import { branchNameFromHeadRef } from "./gitRefs.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
+import { keepIgnoredFilesEnv } from "./keepIgnoredFiles.ts";
 import { removeEmptyDirectory, type RemoveEmptyDirectoryError } from "./removeEmptyDirectory.ts";
 import { decodeUtf16, utf16ReviewDiff } from "./utf16ReviewDiff.ts";
 import { VcsAutomaticFetchInterval } from "./VcsAutomaticFetchInterval.ts";
@@ -1025,7 +1026,7 @@ const CHECKOUT_FAILURE_DETAILS: ReadonlyArray<readonly [RegExp, string]> = [
   ],
   [
     /^error: (?:The following untracked working tree files would be (?:overwritten|removed) by checkout|Updating the following directories would lose untracked files in them):/m,
-    "Untracked files would be overwritten by switching branches. Commit, move, or delete them, then switch again.",
+    "Untracked files (ignored ones such as .env too) would be overwritten by switching branches. Commit, move, or delete them, then switch again.",
   ],
   [
     /^error: you need to resolve your current index first/m,
@@ -1067,7 +1068,7 @@ const PULL_FAILURE_DETAILS: ReadonlyArray<readonly [RegExp, string]> = [
   ],
   [
     /^error: (?:The following untracked working tree files would be (?:overwritten|removed) by merge|Updating the following directories would lose untracked files in them):/m,
-    "Untracked files would be overwritten by the pull. Commit, move, or delete them, then pull again.",
+    "Untracked files (ignored ones such as .env too) would be overwritten by the pull. Commit, move, or delete them, then pull again.",
   ],
   [
     /^(?:error|fatal): (?:Pulling is not possible because you have unmerged files|You have not concluded your )/m,
@@ -7457,6 +7458,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       timeoutMs: null,
       appendTruncationMarker: true,
       allowNonZeroExit: true,
+      env: keepIgnoredFilesEnv(
+        yield* HostProcess.Environment,
+        `branch.${refName}.mergeOptions`,
+        yield* readConfigValue(cwd, `branch.${refName}.mergeOptions`),
+        hostPlatform,
+      ),
     };
     let args = ["pull", "--ff-only"];
     let result = yield* executeGitWithStableDiagnostics(
@@ -12880,7 +12887,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       const checkoutResult = yield* executeGitWithStableDiagnostics(
         "GitVcsDriver.switchRef.checkout",
         input.cwd,
-        [...checkoutArgs, "--"],
+        [...checkoutArgs, "--no-overwrite-ignore", "--"],
         {
           // Killing a checkout midway (large or LFS repos) leaves a half-updated working tree.
           timeoutMs: null,
