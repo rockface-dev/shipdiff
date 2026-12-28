@@ -29,6 +29,7 @@ import {
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import { pendingWorktreeSetupStage } from "@t3tools/contracts/worktreeSetup";
 import {
   COMPOSER_CONTEXT_CLIPBOARD_MIME,
   decodeComposerContextFragment,
@@ -811,6 +812,41 @@ it("Escape in the empty composer shows Stop as Stopping, like a click", async ()
   await expect
     .element(page.getByRole("button", { name: "Stopping" }), { timeout: 2_000 })
     .toBeDisabled();
+});
+
+it("says that the cancel of a worktree setup got no answer", async () => {
+  const history = threadWithHistory("setting-up", 1);
+  const preparingRun = { ...history.runs[0]!, status: "preparing" as const, completedAt: null };
+  const thread = { ...history, runs: [preparingRun] };
+  using _setup = answerRpc(WS_METHODS.subscribeWorktreeSetup, () =>
+    Stream.concat(
+      Stream.succeed({
+        threadId: thread.id,
+        phase: "running",
+        startedAt: "2026-03-17T19:12:28.000Z",
+        endedAt: null,
+        branch: null,
+        baseRef: null,
+        worktreePath: null,
+        setupScript: null,
+        stages: [{ ...pendingWorktreeSetupStage("setup-script"), status: "running" }],
+        error: null,
+        sequence: 0,
+      }),
+      Stream.never,
+    ),
+  );
+  // A connection that drops interrupts the request.
+  using _cancel = answerRpc(WS_METHODS.worktreeSetupCancel, () => Effect.interrupt);
+  using _environment = installFakeEnvironment([thread]);
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await page
+    .getByRole("region", { name: "Worktree setup" })
+    .getByRole("button", { name: "Cancel" })
+    .click();
+  await expect
+    .element(page.getByText("The connection dropped before this finished.").first())
+    .toBeVisible();
 });
 
 it("/side sends the draft's attachments and context, and keeps them when it does not start", async () => {
