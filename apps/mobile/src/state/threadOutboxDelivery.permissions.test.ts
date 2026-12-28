@@ -18,6 +18,7 @@ import { threadOutboxRetryDelayMs, type QueuedThreadMessage } from "./thread-out
 
 const state = vi.hoisted(() => ({
   draftText: "Keep this draft separate",
+  draftSettings: {} as Record<string, unknown>,
   cleanups: [] as Array<() => void>,
   delivery: null as {
     readonly drain: () => void;
@@ -168,7 +169,11 @@ vi.mock("./use-composer-drafts", async () => {
     clearComposerDraft: vi.fn(),
     clearComposerDraftContent: vi.fn(),
     flushComposerDrafts: vi.fn(async () => {}),
-    getComposerDraftSnapshot: vi.fn(() => ({ text: state.draftText, attachments: [] })),
+    getComposerDraftSnapshot: vi.fn(() => ({
+      text: state.draftText,
+      attachments: [],
+      ...state.draftSettings,
+    })),
     mergeComposerDraftContent: vi.fn(async (_key: string, input: { text: string }) => {
       state.draftText += `\n${input.text}`;
     }),
@@ -176,7 +181,9 @@ vi.mock("./use-composer-drafts", async () => {
     scheduleUnusedComposerAttachmentCleanup: vi.fn(),
     setFreshSessionPending: vi.fn(),
     undoComposerDraftMerge: vi.fn(),
-    updateComposerDraftSettings: vi.fn(),
+    updateComposerDraftSettings: vi.fn((_key: string, settings: object) => {
+      Object.assign(state.draftSettings, settings);
+    }),
     waitForComposerDraftsLoaded: vi.fn(),
   };
 });
@@ -265,6 +272,7 @@ beforeEach(() => {
   setOperateGrant("primary", true);
   setOperateGrant("secondary", false);
   state.draftText = "Keep this draft separate";
+  state.draftSettings = {};
   state.config.shellThreadFamilies = false;
   state.modelUnavailable.mockReset().mockReturnValue(false);
   state.familyMount.mockReset().mockReturnValue(() => {});
@@ -544,6 +552,46 @@ describe("queued task launches", () => {
     expect(state.draftText).toBe("Keep this draft separate\nEdited idea");
     expect(state.start).toHaveBeenCalledOnce();
     expect(remaining()).toEqual([]);
+  });
+});
+
+describe("settings of a message sent late", () => {
+  const picked = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.6-sol" };
+
+  it("names no model and changes no permission when the person picked none", async () => {
+    setOperateGrant("secondary", true);
+    await state.manager.enqueue(message({ compactBeforeSend: true }));
+    await runDrain();
+    expect(state.start).toHaveBeenCalledTimes(2);
+    for (const [call] of state.start.mock.calls) {
+      expect(call.input).not.toHaveProperty("modelSelection");
+    }
+    expect(state.runtime).not.toHaveBeenCalled();
+    expect(remaining()).toEqual([]);
+  });
+
+  it("delivers the model and permission picked for the message, then lets the permission go", async () => {
+    setOperateGrant("secondary", true);
+    state.draftSettings = { runtimeMode: "approval-required" };
+    await state.manager.enqueue(
+      message({ modelSelection: picked, runtimeMode: "approval-required" }),
+    );
+    await runDrain();
+    expect(state.runtime).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        input: expect.objectContaining({ runtimeMode: "approval-required" }),
+      }),
+    );
+    expect(state.start.mock.calls[0]?.[0].input.modelSelection).toMatchObject(picked);
+    expect(state.draftSettings.runtimeMode).toBeUndefined();
+  });
+
+  it("keeps a permission picked for the next message while this one was on its way", async () => {
+    setOperateGrant("secondary", true);
+    state.draftSettings = { runtimeMode: "auto" };
+    await state.manager.enqueue(message({ runtimeMode: "approval-required" }));
+    await runDrain();
+    expect(state.draftSettings.runtimeMode).toBe("auto");
   });
 });
 
