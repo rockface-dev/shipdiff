@@ -1,36 +1,32 @@
-import {
-  resolveDeviceModelId,
-  type DeviceAccessorySource,
-  type DeviceModelSource,
-} from "@t3tools/client-runtime/device/model";
-import type { DevicePlatform } from "@t3tools/contracts/device";
-import iphoneDuo from "./models/iphone-duo.glb?url";
-import iphone18Pro from "./models/iphone-18-pro.glb?url";
-import iphone18ProMax from "./models/iphone-18-pro-max.glb?url";
-import magicKeyboard from "./models/ipad-pro-13-m5-magic-keyboard.glb?url";
-import ipadPro13M5 from "./models/ipad-pro-13-m5.glb?url";
+import type { DeviceAssetSource } from "@t3tools/client-runtime/device/model";
 
-const models: Record<DeviceModelSource["id"], DeviceModelSource> = {
-  "iphone-duo": { id: "iphone-duo", url: iphoneDuo },
-  "iphone-18-pro": { id: "iphone-18-pro", url: iphone18Pro },
-  "iphone-18-pro-max": { id: "iphone-18-pro-max", url: iphone18ProMax },
-  "ipad-pro-13-m5": { id: "ipad-pro-13-m5", url: ipadPro13M5 },
+// Written by fork/apply.ts: upstream's models have no licence to pass them on, so this build holds
+// none. fetchedModels.ts fetches one from upstream's repository when somebody presses 3D.
+const FOLDER =
+  "https://raw.githubusercontent.com/pingdotgg/t3code/18066087247987cbd3fd3881e46bba342d1a3c82/apps/web/src/components/device/models";
+
+/** Where each file is, and the sha256 it must have. A device that is not here has a plain body. */
+export const modelFiles: Partial<
+  Record<DeviceAssetSource["id"], { readonly url: string; readonly integrity: string }>
+> = {
+  "iphone-18-pro": {
+    url: `${FOLDER}/iphone-18-pro.glb`,
+    integrity: "sha256-DgY2S3aKnCt3nMTcGwg27GuAEd45DXLofXVuycCpn5s=",
+  },
+  "iphone-18-pro-max": {
+    url: `${FOLDER}/iphone-18-pro-max.glb`,
+    integrity: "sha256-ajjCm5LUfnnNyZvRk9TuFeelKWHQM1xDIZQOv+d0eA0=",
+  },
+  "iphone-duo": {
+    url: `${FOLDER}/iphone-duo.glb`,
+    integrity: "sha256-pbyTg9fTyjP3QLa8L3d8t7PYjvxjMtT8Id3w1gEPDBw=",
+  },
+  "ipad-pro-13-m5": {
+    url: `${FOLDER}/ipad-pro-13-m5.glb`,
+    integrity: "sha256-1QrLAjEb21sprN/iC7B6/3M88vgGuGrBOhYdVKUyuc4=",
+  },
+  "ipad-pro-13-m5-magic-keyboard": {
+    url: `${FOLDER}/ipad-pro-13-m5-magic-keyboard.glb`,
+    integrity: "sha256-DGtrq/L7JmZQn8ooMkHO54alUpRk+CoLw53azUWoSaA=",
+  },
 };
-
-export function deviceModel(platform: DevicePlatform, name: string): DeviceModelSource | null {
-  const id = resolveDeviceModelId(platform, name);
-  return id ? models[id] : null;
-}
-
-const keyboard: DeviceAccessorySource = {
-  id: "ipad-pro-13-m5-magic-keyboard",
-  modelId: "ipad-pro-13-m5",
-  url: magicKeyboard,
-};
-
-export function deviceKeyboard(
-  platform: DevicePlatform,
-  name: string,
-): DeviceAccessorySource | null {
-  return resolveDeviceModelId(platform, name) === keyboard.modelId ? keyboard : null;
-}

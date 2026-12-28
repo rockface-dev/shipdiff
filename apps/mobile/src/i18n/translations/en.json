@@ -5348,6 +5348,7 @@
   "643be3611cc2511b": "Speech recognition could not process the complete recording. No text was added. Retry dictation.",
   "0a60a223d64956ab": ["Voice transcription could not prepare this language. Check ", ["service"], " and try again."],
   "aa738d5fa6a52e05": "This connection cannot change attachments.",
+  "0286abd9ac8a21b0": "This thread was deleted. Your message is now a draft at the top of the list.",
   "887ada5ce3e05577": "Remove attachments from the composer before editing this message.",
   "47405be6479f2642": "Thread",
   "3326a14ee3ac5341": "Add to chat",

@@ -3,9 +3,9 @@
     "details": [
       {
         "appIDs": [
-          "ARK85ZXQ4Z.com.t3tools.t3code",
-          "ARK85ZXQ4Z.com.t3tools.t3code.preview",
-          "ARK85ZXQ4Z.com.t3tools.t3code.dev"
+          ".dev.shipdifferent.app",
+          ".dev.shipdifferent.app.preview",
+          ".dev.shipdifferent.app.dev"
         ],
         "components": [{ "/": "/threads/*" }]
       }

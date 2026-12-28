@@ -5794,6 +5794,7 @@
   "643be3611cc2511b": "O reconhecimento de fala não conseguiu processar a gravação completa. Nenhum texto foi adicionado. Tente o ditado novamente.",
   "0a60a223d64956ab": ["A transcrição de voz não conseguiu preparar este idioma. Verifique ", ["service"], " e tente novamente."],
   "aa738d5fa6a52e05": "Esta conexão não pode alterar anexos.",
+  "0286abd9ac8a21b0": "Esta thread foi excluída. Sua mensagem agora é um rascunho no topo da lista.",
   "887ada5ce3e05577": "Remova os anexos do editor de mensagens antes de editar esta mensagem.",
   "47405be6479f2642": "Thread",
   "3326a14ee3ac5341": "Adicionar ao chat",

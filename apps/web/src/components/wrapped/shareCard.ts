@@ -93,7 +93,7 @@ export function buildShareCard(
   const nameSize = capH / CAP_HEIGHT;
   const nameBase = edge + (band - capH) / 2 - 7 + capH;
   const markScale = capH / T3_MARK.h;
-  const codeX = edge + 8 + T3_MARK.w * markScale + capH * 0.3;
+  const codeX = edge + 8 + (capH * 112) / 104 + capH * 0.3;
   o.push({
     k: "mark",
     mark: T3_MARK,
@@ -102,7 +102,7 @@ export function buildShareCard(
     scale: markScale,
     fill: nameInk,
   });
-  o.push(text(codeX, nameBase, "Code", nameSize, 600, nameInk, { track: NAME_TRACK }));
+  o.push(text(codeX, nameBase, "T3 Code", nameSize, 600, nameInk, { track: NAME_TRACK }));
   o.push(
     text(W - edge - 8, nameBase, copy.wrapped, port ? 40 : 34, 600, nameDim, {
       anchor: "end",

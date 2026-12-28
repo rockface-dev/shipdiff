@@ -5830,6 +5830,7 @@
   "643be3611cc2511b": "El reconocimiento de voz no pudo procesar la grabación completa. No se añadió texto. Reintenta el dictado.",
   "0a60a223d64956ab": ["La transcripción de voz no pudo preparar este idioma. Revisa ", ["service"], " e inténtalo de nuevo."],
   "aa738d5fa6a52e05": "Esta conexión no puede cambiar los adjuntos.",
+  "0286abd9ac8a21b0": "Este hilo se eliminó. Tu mensaje es ahora un borrador al principio de la lista.",
   "887ada5ce3e05577": "Quita los adjuntos del cuadro de mensaje antes de editar este mensaje.",
   "47405be6479f2642": "Hilo",
   "3326a14ee3ac5341": "Añadir al chat",
