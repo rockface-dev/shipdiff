@@ -250,7 +250,8 @@ const annotateRelayEdgeLocation = Effect.gen(function* () {
   const cf: unknown = request.source instanceof Request ? Reflect.get(request.source, "cf") : null;
   if (typeof cf !== "object" || cf === null) return;
   const attributes: Record<string, string> = {};
-  for (const key of ["colo", "country", "continent"] as const) {
+  // Fork: nothing reads the country or data center, so spans do not keep them.
+  for (const key of ["continent"] as const) {
     const value: unknown = Reflect.get(cf, key);
     if (typeof value === "string" && value) attributes[`relay.edge.${key}`] = value;
   }
