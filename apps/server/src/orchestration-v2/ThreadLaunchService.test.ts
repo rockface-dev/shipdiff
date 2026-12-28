@@ -1,6 +1,7 @@
 import { assert, it } from "@effect/vitest";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import { CommandId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, MessageId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ServerCommand } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -16,9 +17,11 @@ import * as Stream from "effect/Stream";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as ServerConfig from "../config.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
+import * as ThreadWorkspaceService from "../project/ThreadWorkspaceService.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import type * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
@@ -30,12 +33,16 @@ import {
   type TaskFoldersTestState,
 } from "../workspace/TaskFolders.testkit.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
+import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
+import { missingLaunchWorktree } from "./launchWorktree.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ThreadLaunch from "./ThreadLaunchService.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { vi } from "vite-plus/test";
 
 const projectId = ProjectId.make("project:launch-test");
 const modelSelection = {
@@ -57,6 +64,8 @@ interface LaunchFixtureOptions {
   readonly taskFolders?: Layer.Layer<TaskFolders.TaskFolders>;
   readonly generateBranchName?: TextGeneration.TextGeneration["Service"]["generateBranchName"];
   readonly serverSettings?: Parameters<typeof ServerSettings.layerTest>[0];
+  /** A file two fixtures share, as a server and its restart do. */
+  readonly databasePath?: string;
 }
 
 const makeLaunchFixture = (options: LaunchFixtureOptions) => {
@@ -84,6 +93,13 @@ const makeLaunchFixture = (options: LaunchFixtureOptions) => {
     baseDir: options.workspaceRoot,
     adapterRegistry: ProviderAdapterRegistry.layerFromAdapters([codexAdapter]),
     ...(options.serverSettings === undefined ? {} : { settings: options.serverSettings }),
+    ...(options.databasePath === undefined
+      ? {}
+      : {
+          databaseLayer: SqlitePersistence.layerFromPath(options.databasePath).pipe(
+            Layer.provide(NodeServices.layer),
+          ),
+        }),
   });
   const overrides = Layer.mergeAll(
     Layer.effect(
@@ -223,7 +239,7 @@ const preparationSettled = (threadId: ThreadId) =>
     ) {
       return initial;
     }
-    yield* threads.streamStoredEventsFrom({ threadId }).pipe(
+    yield* threads.streamStoredEventsFrom({ threadId, eventType: "run.updated" }).pipe(
       Stream.filter((stored) => {
         if (stored.event.type !== "run.updated") return false;
         const status = stored.event.payload.status;
@@ -1275,4 +1291,493 @@ it.live(
         }).pipe(Effect.provide(layerTaskFolders));
       }),
     ),
+);
+
+// Git keeps its worktree records in this folder, so a file in its place refuses every worktree.
+const setWorktreesBlocked = Effect.fnUntraced(function* (repo: string, blocked: boolean) {
+  const fs = yield* FileSystem.FileSystem;
+  const records = (yield* Path.Path).join(repo, ".git", "worktrees");
+  yield* blocked ? fs.writeFileString(records, "") : fs.remove(records);
+});
+
+const sendMessage = (
+  threadId: ThreadId,
+  command: string,
+  delivery: Pick<
+    Extract<OrchestrationV2ServerCommand, { readonly type: "message.dispatch" }>,
+    "dispatchMode" | "deliveryIntent"
+  > = { dispatchMode: { type: "start_immediately" } },
+) =>
+  Effect.flatMap(ThreadManagement.ThreadManagementService, (threads) =>
+    threads.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make(command),
+      threadId,
+      messageId: MessageId.make(`${command}:message`),
+      text: "Work in the worktree",
+      attachments: [],
+      modelSelection,
+      ...delivery,
+      createdBy: "user",
+      creationSource: "web",
+    }),
+  );
+
+const assertMessageRefused = Effect.fnUntraced(function* (
+  threadId: ThreadId,
+  command: string,
+  reason: string,
+  delivery?: Parameters<typeof sendMessage>[2],
+) {
+  const threads = yield* ThreadManagement.ThreadManagementService;
+  const error = yield* Effect.flip(sendMessage(threadId, command, delivery));
+  assert(error._tag === "OrchestratorCommandRejectedError");
+  assert.include(
+    String(error.cause),
+    `This thread's worktree could not be created, so it will not run in the project's own checkout. Launch a new thread to try again. ${reason}`,
+  );
+  const projection = yield* threads.getThreadProjection(threadId);
+  assert.isNull(projection.thread.worktreePath);
+  assert.isEmpty(projection.runs);
+});
+
+it.live.each([
+  {
+    name: "its setup was cancelled",
+    ends: "cancel",
+    reason: "Workspace preparation interrupted.",
+  },
+  {
+    name: "the server stopped during its setup",
+    ends: "stop",
+    reason: "Workspace preparation interrupted.",
+  },
+  {
+    name: "its worktree could not be created",
+    ends: "failure",
+    reason: "Workspace preparation failed",
+  },
+])(
+  "refuses the first message of an empty worktree launch, also after a restart, when $name",
+  ({ ends, reason }) =>
+    withGitRepo("launch-empty-worktree-", ({ tmp, repo }) =>
+      Effect.gen(function* () {
+        const databasePath = (yield* Path.Path).join(tmp, "state.sqlite");
+        const setupEntered = yield* Deferred.make<void>();
+        if (ends === "failure") yield* setWorktreesBlocked(repo, true);
+        const thread = "thread:empty-worktree";
+        const threadId = ThreadId.make(thread);
+        const server = makeLaunchFixture({
+          workspaceRoot: repo,
+          databasePath,
+          runSetup: () =>
+            Deferred.succeed(setupEntered, undefined).pipe(Effect.andThen(Effect.never)),
+        });
+        yield* Effect.gen(function* () {
+          const launches = yield* ThreadLaunch.ThreadLaunchService;
+          const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+          yield* launches.launch(
+            launchInput({
+              command: "launch:empty",
+              thread,
+              workspace: { type: "worktree", baseRef: "main" },
+            }),
+          );
+          if (ends !== "failure") yield* Deferred.await(setupEntered);
+          if (ends === "stop") return;
+          if (ends === "cancel") assert.isTrue(yield* tracker.cancel(threadId));
+          yield* assertMessageRefused(threadId, "message:before-restart", reason);
+        }).pipe(Effect.provide(server.layer));
+
+        const restarted = makeLaunchFixture({ workspaceRoot: repo, databasePath });
+        yield* Effect.gen(function* () {
+          const launches = yield* ThreadLaunch.ThreadLaunchService;
+          yield* assertMessageRefused(threadId, "message:after-restart", reason);
+          if (ends === "failure") yield* setWorktreesBlocked(repo, false);
+          yield* launches.launch({
+            ...launchInput({
+              command: "launch:new-worktree",
+              thread,
+              message: "Start",
+              workspace: { type: "worktree", baseRef: "main" },
+            }),
+            reuseExistingThread: true,
+          });
+          const settled = yield* preparationSettled(threadId);
+          assert.equal(settled.runs[0]?.status, "starting");
+          assert.isNotNull(settled.thread.worktreePath);
+        }).pipe(Effect.provide(restarted.layer));
+      }),
+    ),
+);
+
+it.live("the project folder chosen for a thread without its worktree takes every message", () =>
+  withGitRepo("launch-chosen-checkout-", ({ repo }) => {
+    const fixture = makeLaunchFixture({ workspaceRoot: repo });
+    return Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      yield* setWorktreesBlocked(repo, true);
+      const thread = "thread:chosen-checkout";
+      const { threadId } = yield* launches.launch(
+        launchInput({
+          command: "launch:no-worktree",
+          thread,
+          workspace: { type: "worktree", baseRef: "main" },
+        }),
+      );
+      yield* assertMessageRefused(threadId, "message:unchosen", "Workspace preparation failed");
+
+      yield* launches.launch({
+        ...launchInput({ command: "launch:chosen", thread, message: "Work here" }),
+        reuseExistingThread: true,
+      });
+      const settled = yield* preparationSettled(threadId);
+      assert.equal(settled.runs[0]?.status, "starting");
+      assert.isNull(settled.thread.worktreePath);
+
+      yield* sendMessage(threadId, "message:chosen");
+      assert.lengthOf((yield* threads.getThreadProjection(threadId)).runs, 2);
+    }).pipe(Effect.provide(fixture.layer));
+  }),
+);
+
+it.live("a thread archived during worktree setup holds the next message until Retry", () =>
+  withGitRepo("launch-archive-setup-", ({ repo }) =>
+    Effect.gen(function* () {
+      const setupEntered = yield* Deferred.make<void>();
+      const fixture = makeLaunchFixture({
+        workspaceRoot: repo,
+        runSetup: () =>
+          Deferred.succeed(setupEntered, undefined).pipe(
+            Effect.flatMap((first) =>
+              first ? Effect.never : Effect.succeed({ status: "no-script" as const }),
+            ),
+          ),
+      });
+      yield* Effect.gen(function* () {
+        const launches = yield* ThreadLaunch.ThreadLaunchService;
+        const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const { threadId, projection } = yield* launches.launch(
+          launchInput({
+            command: "launch:archived",
+            thread: "thread:archived",
+            message: "Start",
+            workspace: { type: "worktree", baseRef: "main" },
+          }),
+        );
+        const runId = projection.runs[0]!.id;
+        yield* Deferred.await(setupEntered);
+        for (const type of ["thread.archive", "thread.unarchive"] as const) {
+          yield* threads.dispatch({ type, commandId: CommandId.make(type), threadId });
+        }
+        yield* tracker.awaitWorkspaceRelease(threadId);
+
+        yield* sendMessage(threadId, "message:unarchived");
+        const held = yield* threads.getThreadProjection(threadId);
+        assert.isNull(held.thread.worktreePath);
+        assert.deepEqual(
+          held.runs.map((run) => [run.status, run.queueHeld === true]),
+          [
+            ["interrupted", false],
+            ["queued", true],
+          ],
+        );
+        assert.isTrue(
+          held.turnItems.some(
+            (item) => item.type === "run_interrupt_result" && item.runId === runId,
+          ),
+        );
+
+        yield* launches.retryPreparation({
+          commandId: CommandId.make("retry:archived"),
+          threadId,
+          runId,
+        });
+        const settled = yield* preparationSettled(threadId);
+        assert.equal(settled.runs[0]?.status, "starting");
+        assert.isNotNull(settled.thread.worktreePath);
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  ),
+);
+
+it.live("refuses a message to a thread whose worktree launch died before its setup", () =>
+  withGitRepo("launch-died-", ({ repo }) => {
+    const fixture = makeLaunchFixture({ workspaceRoot: repo });
+    return Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+      const threadId = ThreadId.make("thread:launch-died");
+      // Holding the workspace is the first step after the thread is committed.
+      vi.spyOn(tracker, "holdWorkspace").mockImplementationOnce(() => Effect.die("killed"));
+      const died = yield* launches
+        .launch(
+          launchInput({
+            command: "launch:died",
+            thread: threadId,
+            workspace: { type: "worktree", baseRef: "main" },
+          }),
+        )
+        .pipe(Effect.exit);
+      assert.isTrue(Exit.isFailure(died));
+      yield* assertMessageRefused(threadId, "message:died", "Workspace preparation interrupted.");
+    }).pipe(Effect.provide(fixture.layer));
+  }),
+);
+
+it.live("a message sent as its worktree setup is cancelled does not start in the checkout", () =>
+  withGitRepo("launch-cancel-send-", ({ repo }) =>
+    Effect.gen(function* () {
+      const setupEntered = yield* Deferred.make<void>();
+      const fixture = makeLaunchFixture({
+        workspaceRoot: repo,
+        runSetup: () =>
+          Deferred.succeed(setupEntered, undefined).pipe(Effect.andThen(Effect.never)),
+      });
+      yield* Effect.gen(function* () {
+        const launches = yield* ThreadLaunch.ThreadLaunchService;
+        const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const executor = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+        const { threadId } = yield* launches.launch(
+          launchInput({
+            command: "launch:cancel-send",
+            thread: "thread:cancel-send",
+            workspace: { type: "worktree", baseRef: "main" },
+          }),
+        );
+        yield* Deferred.await(setupEntered);
+        assert.isNotNull((yield* threads.getThreadProjection(threadId)).thread.worktreePath);
+
+        const { withLock } = executor;
+        let cancelled = false;
+        // The send saw the bound worktree; the cancel removes it before the send has the lock.
+        const cancelFirst: typeof withLock = (key, effect) => {
+          if (cancelled) return withLock(key, effect);
+          cancelled = true;
+          return tracker
+            .cancel(threadId)
+            .pipe(
+              Effect.andThen(tracker.awaitWorkspaceRelease(threadId)),
+              Effect.andThen(withLock(key, effect)),
+            );
+        };
+        const lockSpy = vi.spyOn(executor, "withLock").mockImplementation(cancelFirst);
+        yield* assertMessageRefused(
+          threadId,
+          "message:cancel-send",
+          "Workspace preparation interrupted.",
+        ).pipe(Effect.ensuring(Effect.sync(() => lockSpy.mockRestore())));
+        assert.isTrue(cancelled);
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  ),
+);
+
+it.live("a steer or automatic send never starts a thread without its worktree", () =>
+  withGitRepo("launch-steer-idle-", ({ repo }) => {
+    const fixture = makeLaunchFixture({ workspaceRoot: repo });
+    return Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+      yield* setWorktreesBlocked(repo, true);
+      const { threadId } = yield* launches.launch(
+        launchInput({
+          command: "launch:steer-idle",
+          thread: "thread:steer-idle",
+          workspace: { type: "worktree", baseRef: "main" },
+        }),
+      );
+      yield* tracker.awaitWorkspaceRelease(threadId);
+      for (const mode of ["auto", "queue", "steer"] as const) {
+        const error = yield* threads
+          .sendToThread({
+            projectId,
+            commandId: CommandId.make(`send:${mode}`),
+            threadId,
+            messageId: MessageId.make(`send:${mode}`),
+            text: "Work in the worktree",
+            attachments: [],
+            mode,
+            createdBy: "agent",
+            creationSource: "mcp",
+          })
+          .pipe(Effect.flip);
+        assert.equal(error._tag, "OrchestratorCommandRejectedError", mode);
+      }
+      for (const deliveryIntent of ["auto", "steer"] as const) {
+        yield* assertMessageRefused(
+          threadId,
+          `message:${deliveryIntent}`,
+          "Workspace preparation failed",
+          {
+            dispatchMode: { type: "steer_active", targetRunId: RunId.make("run:ended") },
+            deliveryIntent,
+          },
+        );
+      }
+    }).pipe(Effect.provide(fixture.layer));
+  }),
+);
+
+it.live("only a workspace chosen for the thread forgets its missing worktree, not a repair", () =>
+  withGitRepo("launch-repair-project-", ({ tmp, repo }) => {
+    const fixture = makeLaunchFixture({ workspaceRoot: repo });
+    return Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const projects = yield* ProjectService.ProjectService;
+      const workspaces = yield* ThreadWorkspaceService.ThreadWorkspaceService;
+      const other = {
+        projectId: ProjectId.make("project:other"),
+        workspaceRoot: path.join(tmp, "other"),
+      };
+      yield* fs.makeDirectory(other.workspaceRoot);
+      for (const created of [{ projectId, workspaceRoot: repo }, other]) {
+        yield* projects.create({
+          ...created,
+          commandId: CommandId.make(`create:${created.projectId}`),
+          title: "Project",
+        });
+      }
+      yield* setWorktreesBlocked(repo, true);
+      const { threadId } = yield* launches.launch(
+        launchInput({
+          command: "launch:repair",
+          thread: "thread:repair",
+          workspace: { type: "worktree", baseRef: "main" },
+        }),
+      );
+      yield* assertMessageRefused(threadId, "message:unrepaired", "Workspace preparation failed");
+
+      const moved = path.join(tmp, "moved");
+      yield* fs.rename(repo, moved);
+      yield* workspaces.moveWorkspace({
+        threadId,
+        target: { type: "project-directory", path: moved },
+      });
+      yield* assertMessageRefused(threadId, "message:repaired", "Workspace preparation failed");
+
+      yield* threads.dispatch({
+        type: "thread.workspace.move",
+        commandId: CommandId.make("move:chosen"),
+        threadId,
+        projectId: other.projectId,
+        worktreePath: null,
+        expectedProjectId: projectId,
+        expectedWorktreePath: null,
+      });
+      yield* sendMessage(threadId, "message:moved");
+      assert.lengthOf((yield* threads.getThreadProjection(threadId)).runs, 1);
+    }).pipe(Effect.provide(ThreadWorkspaceService.layer.pipe(Layer.provideMerge(fixture.layer))));
+  }),
+);
+
+it.live.each([
+  { name: "after a cancel that kept its worktree", ends: "cancel" },
+  { name: "after a restart during its setup", ends: "stop" },
+])("a thread takes messages in the project folder chosen for it $name", ({ ends }) =>
+  withGitRepo("launch-unbind-", ({ tmp, repo }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const databasePath = path.join(tmp, "state.sqlite");
+      const setupEntered = yield* Deferred.make<void>();
+      const threadId = ThreadId.make("thread:unbind");
+      const chooseProjectFolder = Effect.gen(function* () {
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+        const pick = (expectedBranch: string | null) =>
+          threads.dispatch({
+            type: "thread.metadata.update",
+            commandId: CommandId.make(`pick:${expectedBranch}`),
+            threadId,
+            branch: "main",
+            worktreePath: null,
+            expectedBranch,
+          });
+        const bound = (yield* threads.getThreadProjection(threadId)).thread;
+        assert.isNotNull(bound.worktreePath);
+        // A refused pick chose nothing.
+        yield* Effect.flip(pick("another-branch"));
+        assert.isNotNull(yield* missingLaunchWorktree(receipts, threadId));
+        yield* pick(bound.branch);
+        assert.isNull(yield* missingLaunchWorktree(receipts, threadId));
+        yield* sendMessage(threadId, "message:chosen-folder");
+        const { thread, runs } = yield* threads.getThreadProjection(threadId);
+        assert.isNull(thread.worktreePath);
+        assert.lengthOf(runs, 1);
+      });
+      const server = makeLaunchFixture({
+        workspaceRoot: repo,
+        databasePath,
+        runSetup: () =>
+          Deferred.succeed(setupEntered, undefined).pipe(Effect.andThen(Effect.never)),
+      });
+      yield* Effect.gen(function* () {
+        const launches = yield* ThreadLaunch.ThreadLaunchService;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+        yield* launches.launch(
+          launchInput({
+            command: "launch:unbind",
+            thread: threadId,
+            workspace: { type: "worktree", baseRef: "main" },
+          }),
+        );
+        yield* Deferred.await(setupEntered);
+        // Work in the worktree keeps it, and its binding, when the setup ends early.
+        const { worktreePath } = (yield* threads.getThreadProjection(threadId)).thread;
+        yield* fs.writeFileString(path.join(worktreePath!, "work.txt"), "work");
+        if (ends === "stop") return;
+        assert.isTrue(yield* tracker.cancel(threadId));
+        yield* tracker.awaitWorkspaceRelease(threadId);
+        yield* chooseProjectFolder;
+      }).pipe(Effect.provide(server.layer));
+      if (ends === "cancel") return;
+      const restarted = makeLaunchFixture({ workspaceRoot: repo, databasePath });
+      yield* chooseProjectFolder.pipe(Effect.provide(restarted.layer));
+    }),
+  ),
+);
+
+it.live("a setup cancelled after it bound its worktree still refuses the next message", () =>
+  withGitRepo("launch-cancel-bound-", ({ repo }) =>
+    Effect.gen(function* () {
+      const setupEntered = yield* Deferred.make<void>();
+      const fixture = makeLaunchFixture({
+        workspaceRoot: repo,
+        runSetup: () =>
+          Deferred.succeed(setupEntered, undefined).pipe(Effect.andThen(Effect.never)),
+      });
+      yield* Effect.gen(function* () {
+        const launches = yield* ThreadLaunch.ThreadLaunchService;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+        const { threadId } = yield* launches.launch(
+          launchInput({
+            command: "launch:cancel-bound",
+            thread: "thread:cancel-bound",
+            workspace: { type: "worktree", baseRef: "main" },
+          }),
+        );
+        yield* Deferred.await(setupEntered);
+        assert.isNotNull((yield* threads.getThreadProjection(threadId)).thread.worktreePath);
+        // A message during the setup sees the bound worktree and must not settle it.
+        yield* Effect.flip(sendMessage(threadId, "message:during-setup"));
+        assert.isTrue(yield* tracker.cancel(threadId));
+        yield* tracker.awaitWorkspaceRelease(threadId);
+        yield* assertMessageRefused(
+          threadId,
+          "message:cancel-bound",
+          "Workspace preparation interrupted.",
+        );
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  ),
 );

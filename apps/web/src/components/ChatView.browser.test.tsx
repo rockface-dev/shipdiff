@@ -1915,6 +1915,37 @@ it("the empty thread the server made on Codex uses the agent that is set up", as
   );
 });
 
+it("Current checkout picked for an empty thread launches it in the project folder", async () => {
+  using _refs = answerRpc(WS_METHODS.vcsListRefs, () =>
+    Effect.succeed({
+      refs: [],
+      isRepo: true,
+      hasPrimaryRemote: false,
+      nextCursor: null,
+      totalCount: 0,
+    }),
+  );
+  using launch = holdRpc<OrchestrationV2ThreadLaunchInput>(
+    ORCHESTRATION_V2_WS_METHODS.launchThread,
+    Effect.fail(new LaunchRefused()),
+  );
+  await page.viewport(1400, 900);
+  await using _app = await openBootstrapThread(CODEX_PROVIDER);
+  await expect.element(page.getByText("render", { exact: true }).first()).toBeVisible();
+  await page.getByRole("button", { name: "Toggle thread details panel" }).click();
+  await page.getByRole("button", { name: "Run context: Current checkout" }).click();
+  await page.getByRole("menuitemradio", { name: "Current checkout" }).click();
+  await userEvent.click(page.getByTestId("composer-editor"));
+  await insertText("Work in my own folder");
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(launch.calls).toHaveLength(1));
+  expect(launch.calls[0]).toMatchObject({
+    reuseExistingThread: true,
+    workspaceStrategy: { type: "root" },
+  });
+  launch.release();
+});
+
 it("keeps Codex while it is still being checked", async () => {
   // The first status before a check reads as not installed, but is not known yet.
   await using _app = await openBootstrapThread({
