@@ -78,6 +78,7 @@ import { showThreadUndoNotice } from "./showThreadUndoNotice";
 import { useAtomCommand } from "../state/use-atom-command";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useAtomQueryRunner } from "../state/use-atom-query-runner";
+import { deletedTaskLines } from "../state/deletedTasks";
 
 export class ThreadArchiveBlockedError extends Schema.TaggedError<ThreadArchiveBlockedError>()(
   "ThreadArchiveBlockedError",
@@ -1288,6 +1289,7 @@ export function useThreadActions() {
               ? m(msg('Delete thread "this thread"?'))
               : m(msg`Delete thread "${{ title }}"?`),
             m(msg("This permanently clears conversation history for this thread.")),
+            ...deletedTaskLines([target], m),
           ].join("\n"),
           { variant: "destructive" },
         ),
