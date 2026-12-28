@@ -245,15 +245,18 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
   });
 
   describe("listIgnoredFiles", () => {
-    it.effect("lists ignored files with sizes and skips wholly ignored folders", () =>
+    it.effect("lists ignored files with sizes and names wholly ignored folders apart", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTempDir({ git: true });
-        yield* writeTextFile(cwd, ".gitignore", "node_modules/\n.env*\n");
+        yield* writeTextFile(cwd, ".gitignore", "node_modules/\n.env*\ndata/\n*.pem\n");
         yield* writeTextFile(cwd, ".env", "A=1");
         yield* writeTextFile(cwd, "apps/web/index.ts", "y");
         yield* git(cwd, ["add", "apps/web/index.ts"]);
         yield* writeTextFile(cwd, "apps/web/.env.local", "B=22");
         yield* writeTextFile(cwd, "node_modules/pkg/index.js", "x");
+        yield* writeTextFile(cwd, "apps/web/node_modules/pkg/index.js", "x");
+        yield* writeTextFile(cwd, "data/local.db", "x");
+        yield* writeTextFile(cwd, "secrets/dev.pem", "x");
 
         const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
         expect(yield* workspaceEntries.listIgnoredFiles({ cwd })).toEqual({
@@ -261,6 +264,18 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
             { path: ".env", byteLength: 3 },
             { path: "apps/web/.env.local", byteLength: 4 },
           ],
+          truncated: false,
+          folders: ["data/", "secrets/"],
+        });
+      }),
+    );
+
+    it.effect("lists no folders when Git cannot answer, rather than none", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTempDir();
+        const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
+        expect(yield* workspaceEntries.listIgnoredFiles({ cwd })).toEqual({
+          files: [],
           truncated: false,
         });
       }),
