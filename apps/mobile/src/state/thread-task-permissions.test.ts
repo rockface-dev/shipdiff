@@ -23,6 +23,8 @@ import type { DraftComposerImageAttachment } from "../lib/composerImages";
 import { beginQueuedRunEdit, endQueuedRunEdit } from "./queued-run-edit";
 import type { PendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
 import { sendApprovalFeedback } from "@t3tools/client-runtime/state/thread-requests";
+import { EnvironmentRpcUnavailableError } from "@t3tools/client-runtime/rpc";
+import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
@@ -687,6 +689,38 @@ describe("mobile task permissions", () => {
       environmentId: "secondary",
       input: { threadId: "thread", requestId: "approval", decision: "accept" },
     });
+  });
+
+  it.each([
+    [
+      "whose answer was lost",
+      { message: "The connection dropped before this finished.", outcomeUnknown: true as const },
+      ["The connection dropped before this finished."],
+    ],
+    [
+      "that never left the phone",
+      { message: "Reconnect to this environment and try again." },
+      ["Not sent", "Reconnect to this environment and try again."],
+    ],
+  ])("says so for an approval %s", async (_case, error, alert) => {
+    state.grantedEnvironments.add("secondary");
+    const lost = AsyncResult.failure(
+      Cause.fail(new EnvironmentRpcUnavailableError({ environmentId: "secondary", ...error })),
+    );
+    state.approve.mockResolvedValue(lost);
+    const requests = useSelectedThreadRequests();
+    expect(await requests.onRespondToApproval(RuntimeRequestId.make("approval"), "accept")).toBe(
+      lost,
+    );
+    expect(vi.mocked(Alert.alert).mock.calls).toEqual([alert]);
+  });
+
+  it("says nothing when the screen that asked for the approval went away", async () => {
+    state.grantedEnvironments.add("secondary");
+    state.approve.mockResolvedValue(AsyncResult.failure(Cause.interrupt()));
+    const requests = useSelectedThreadRequests();
+    await requests.onRespondToApproval(RuntimeRequestId.make("approval"), "accept");
+    expect(Alert.alert).not.toHaveBeenCalled();
   });
 
   it.each([

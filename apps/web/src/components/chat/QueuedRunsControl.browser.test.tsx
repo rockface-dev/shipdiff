@@ -109,6 +109,7 @@ import { EMPTY_ENVIRONMENT_THREAD_STATE } from "@t3tools/client-runtime/state/th
 
 import { act, render as renderUi } from "../../../test/render";
 import { makeStreamingTimelineFixture, makeThreadProjectionFixture } from "../../test-fixtures";
+import { toastManager } from "../ui/toast";
 import { QueuedRunsControl, type QueuedRunsControlHandle } from "./QueuedRunsControl";
 
 function setup() {
@@ -294,6 +295,37 @@ it("keeps a blocked skill confirmation available and blocks edits during the sen
     retry.resolve(AsyncResult.success(undefined));
   });
   await expect.element(edit).toBeEnabled();
+});
+
+it("says that a removal got no answer and lets the person press it again", async () => {
+  setup();
+  state.workflow = {
+    activeRun: { id: "run:active" },
+    canPromoteToSteer: false,
+    queuedRuns: [
+      {
+        run: { id: RunId.make("run:queued"), userMessageId: "message:queued" },
+        text: "Run the tests next",
+        attachments: [],
+        stopBlocksPromotion: false,
+      },
+    ],
+  };
+  state.command.mockResolvedValue(
+    AsyncResult.failure(Cause.fail(new Error("The connection dropped before this finished."))),
+  );
+  using notify = vi.spyOn(toastManager, "add").mockReturnValue("test");
+  await using _screen = await renderQueue();
+
+  const remove = page.getByRole("button", { name: "Remove queued message" });
+  await remove.click();
+  await vi.waitFor(() =>
+    expect(notify).toHaveBeenCalledExactlyOnceWith({
+      type: "error",
+      title: "The connection dropped before this finished.",
+    }),
+  );
+  await expect.element(remove).toBeEnabled();
 });
 
 it("shows a queued code fragment with its first line's indentation", async () => {
