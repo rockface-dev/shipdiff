@@ -3706,6 +3706,7 @@ export default function ChatView(props: ChatViewProps) {
     phase,
     runtimeMode,
     sendEnvMode,
+    projectFolderChosen: pendingServerThreadEnvMode === "local",
     worktreeRepositories,
     startFromOrigin,
     localCheckoutBranchMismatch,
