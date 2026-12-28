@@ -12,6 +12,7 @@ import type { SidebarProjectGroupMember, SidebarProjectSnapshot } from "../sideb
 import { readThreadShells, waitForProjectRemoval } from "../state/entities";
 import { readUnloadedThreadCount } from "../state/olderSettledShelf";
 import { projectEnvironment } from "../state/projects";
+import { deletedProjectTaskLines } from "../state/deletedTasks";
 import { environmentShell } from "../state/shell";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import {
@@ -60,7 +61,10 @@ export function useRemoveProjectMembers() {
         resolveMessage,
       );
     const confirmed = await settlePromise(() =>
-      api.dialogs.confirm(confirmationMessage, { variant: "destructive" }),
+      api.dialogs.confirm(
+        [confirmationMessage, ...deletedProjectTaskLines(members, resolveMessage)].join("\n"),
+        { variant: "destructive" },
+      ),
     );
     if (confirmed._tag === "Failure" || !confirmed.value) return false;
     if (checkProjectAccess(members, gt`Failed to remove project`, resolveMessage)) return false;
