@@ -53,6 +53,8 @@ import {
 } from "./acknowledged-thread-messages";
 import { appAtomRegistry } from "./atom-registry";
 import { restoredNewTaskDraftKey } from "./new-task-draft-key";
+import { namedModel } from "./picked-for-message";
+import { releaseSpentPermissionPick } from "./spent-permission-pick";
 import {
   clearPendingThreadCreationOutcome,
   pendingThreadCreationOutcomesAtom,
@@ -1044,7 +1046,7 @@ export function createThreadOutboxDelivery(): {
             attachments: [],
             idleCompaction: "onReturn",
           },
-          modelSelection: sendSettings.modelSelection,
+          ...namedModel(queuedMessage, sendSettings.modelSelection),
           runtimeMode: sendSettings.runtimeMode,
           interactionMode: sendSettings.interactionMode,
           createdAt: queuedMessage.createdAt,
@@ -1089,7 +1091,7 @@ export function createThreadOutboxDelivery(): {
           ),
           attachments: prepared.attachments,
         },
-        modelSelection: sendSettings.modelSelection,
+        ...namedModel(queuedMessage, sendSettings.modelSelection),
         titleSeed: deriveThreadTitleSeed(
           { text: queuedMessage.text, attachments: queuedMessage.attachments },
           m,
@@ -1114,6 +1116,7 @@ export function createThreadOutboxDelivery(): {
         failure.blockedByBackgroundWork,
       );
     }
+    yield* Effect.promise(() => releaseSpentPermissionPick(queuedMessage));
     acknowledgedExistingThreadMessageIds.add(persistedMessage.messageId);
     nameUnsentMessages();
     const outcome = yield* completeQueuedMessageDelivery(
