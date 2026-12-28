@@ -2,13 +2,14 @@ import { lazy, Suspense, type ComponentType } from "react";
 
 import { hasCloudPublicConfig } from "~/cloud/publicConfig";
 
-let loadedConnectOnboardingDialog: ComponentType | null = null;
+// Capital letter: React Compiler puts this name into the JSX below, where a small one is an HTML element.
+let LoadedConnectOnboardingDialog: ComponentType | null = null;
 let loadPromise: Promise<{ default: ComponentType }> | null = null;
 
 function loadConnectOnboardingDialog(): Promise<{ default: ComponentType }> {
   loadPromise ??= import("./ConnectOnboardingDialog").then(
     (module) => {
-      loadedConnectOnboardingDialog = module.ConnectOnboardingDialog;
+      LoadedConnectOnboardingDialog = module.ConnectOnboardingDialog;
       return { default: module.ConnectOnboardingDialog };
     },
     (error) => {
@@ -29,9 +30,8 @@ const LazyConnectOnboardingDialog = lazy(loadConnectOnboardingDialog);
 export function ConnectOnboardingDialogHost() {
   if (!hasCloudPublicConfig()) return null;
 
-  if (loadedConnectOnboardingDialog !== null) {
-    const Loaded = loadedConnectOnboardingDialog;
-    return <Loaded />;
+  if (LoadedConnectOnboardingDialog !== null) {
+    return <LoadedConnectOnboardingDialog />;
   }
 
   return (
