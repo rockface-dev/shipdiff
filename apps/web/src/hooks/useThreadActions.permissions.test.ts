@@ -22,6 +22,7 @@ import {
 const state = vi.hoisted(() => ({
   serverConfig: { shellThreadFamilies: false },
   familyLookupFails: false,
+  scheduledTasks: [] as { title: string; threadId: string | null }[],
   scopes: new Map<string, Set<string>>(),
   threads: [] as {
     environmentId: EnvironmentId;
@@ -153,6 +154,13 @@ vi.mock("../state/server", async (importOriginal) => {
   const { Atom } = await import("effect/reactivity");
   return {
     ...actual,
+    serverEnvironment: {
+      ...actual.serverEnvironment,
+      scheduledTasksLive: ({ environmentId }: { environmentId: string }) =>
+        Atom.make(
+          AsyncResult.success({ tasks: environmentId === "secondary" ? state.scheduledTasks : [] }),
+        ),
+    },
     environmentServerConfigsAtom: Atom.make(new Map([["secondary", state.serverConfig]])),
   };
 });
@@ -359,6 +367,7 @@ beforeEach(() => {
   state.serverConfig.shellThreadFamilies = false;
   state.familyLookupFails = false;
   state.familyThreads = [];
+  state.scheduledTasks = [];
   state.worktreeThreadIds = [];
   state.scopes = new Map([
     [primary, new Set([AuthOrchestrationOperateScope])],
@@ -430,6 +439,42 @@ describe("thread action permissions", () => {
       { variant: "destructive" },
     );
     expect(state.requests).toEqual([]);
+  });
+
+  describe("the scheduled tasks a deleted thread takes along", () => {
+    const question = [
+      'Delete thread "Thread"?',
+      "This permanently clears conversation history for this thread.",
+    ];
+    const other = { title: "Other", threadId: "other" };
+    const bound = { title: "Morning\ncheck", threadId: "thread" };
+    const ask = async (...tasks: typeof state.scheduledTasks) => {
+      state.scopes.get(secondary)!.add(AuthOrchestrationOperateScope);
+      state.confirm.mockResolvedValue(false);
+      state.scheduledTasks = tasks;
+      await useThreadActions().confirmAndDeleteThread(target);
+      return state.confirm.mock.lastCall?.[0].split("\n");
+    };
+
+    it("are named, or counted with those of its side chats", async () => {
+      expect(await ask(other, bound)).toEqual([
+        ...question,
+        "Scheduled task that will be deleted: Morning check",
+      ]);
+      state.threads.push({
+        ...state.threads[0]!,
+        id: ThreadId.make("side-chat"),
+        lineage: { ...state.threads[0]!.lineage, parentThreadId: target.threadId, sideChat: true },
+      });
+      expect(await ask(other, bound, { title: "Aside", threadId: "side-chat" })).toEqual([
+        ...question,
+        "Scheduled tasks that will be deleted: 2",
+      ]);
+    });
+
+    it("leave the question as it was when there are none", async () => {
+      expect(await ask(other, { title: "New thread each run", threadId: null })).toEqual(question);
+    });
   });
 
   it("deletes an archived thread only with its own environment's grant", async () => {

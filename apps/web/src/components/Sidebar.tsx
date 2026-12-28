@@ -199,6 +199,7 @@ import { environmentProjects, projectIconFallbacksByKeyAtom } from "../state/pro
 import { isLatestPendingTriage, threadEnvironment } from "../state/threads";
 import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "../state/olderSettledShelf";
 import { useThreadSearch } from "../state/queries";
+import { deletedTaskLines } from "../state/deletedTasks";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
 import {
   readEnvironmentScope,
@@ -3495,6 +3496,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 },
               )}`,
               gt`This permanently clears conversation history for these threads.`,
+              ...deletedTaskLines(
+                threadKeys.flatMap((key) => parseScopedThreadKey(key) ?? []),
+                messages,
+              ),
             ].join("\n"),
             { variant: "destructive" },
           ),
@@ -3881,6 +3886,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   [
                     gt`Delete thread "${{ title: thread.title }}"?`,
                     gt`This permanently clears conversation history for this thread.`,
+                    ...deletedTaskLines([threadRef], messages),
                   ].join("\n"),
                   { variant: "destructive" },
                 ),
