@@ -52,6 +52,7 @@ import {
   forgetAcknowledgedThreadMessage,
 } from "./acknowledged-thread-messages";
 import { appAtomRegistry } from "./atom-registry";
+import { handBackDeletedThreadMessage } from "./deleted-thread-message";
 import { restoredNewTaskDraftKey } from "./new-task-draft-key";
 import { namedModel } from "./picked-for-message";
 import { releaseSpentPermissionPick } from "./spent-permission-pick";
@@ -385,6 +386,18 @@ export const queuedMessageThreadExists = Effect.fn("ThreadOutbox.threadExists")(
   ).pipe(Effect.catch(() => retryDelivery));
   return threads[queuedMessage.threadId] !== undefined;
 });
+
+const handBackOrphan = (message: QueuedThreadMessage) =>
+  storage("hand-back-to-draft", message.messageId, () =>
+    handBackDeletedThreadMessage(message),
+  ).pipe(
+    Effect.catch((error) =>
+      Effect.logWarning(
+        "[thread-outbox] could not hand back a message for a deleted thread",
+        error.cause,
+      ).pipe(Effect.andThen(retryDelivery)),
+    ),
+  );
 
 export const removeAcknowledgedExistingThreadMessage = Effect.fn(
   "ThreadOutbox.removeAcknowledgedMessage",
@@ -866,6 +879,10 @@ export function createThreadOutboxDelivery(): {
     message: string,
     blockedByBackgroundWork = false,
   ) {
+    // The thread can be deleted while its message uploads; its own draft would never be seen again.
+    if (!queuedMessage.creation && !(yield* queuedMessageThreadExists(queuedMessage))) {
+      return yield* handBackOrphan(queuedMessage);
+    }
     const result = yield* restoreRejectedQueuedMessage(
       queuedMessage,
       message,
@@ -1558,9 +1575,7 @@ export function createThreadOutboxDelivery(): {
             m(msg("Archived threads can't receive messages. Unarchive the thread to send this.")),
           );
         }
-        return yield* removeQueuedMessage(
-          "[thread-outbox] failed to remove message for a missing thread",
-        );
+        return yield* handBackOrphan(nextQueuedMessage);
       }
       if (creation !== undefined) {
         return yield* creationProjectCwd !== null
