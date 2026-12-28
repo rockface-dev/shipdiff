@@ -2491,7 +2491,7 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
   );
 
   it.effect(
-    "defaults Claude in Chrome on only with the extension, browser access, and no opt-out",
+    "defaults Claude in Chrome on only with the extension, browser access, and the user's choice",
     () =>
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
@@ -2531,7 +2531,8 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
               );
               yield* h.startTurn("Open my dashboard.");
               const openedOpts = h.claude.latestOptions();
-              assert.notProperty(openedOpts?.extraArgs ?? {}, "chrome");
+              if (opts?.launchArgs !== "--chrome")
+                assert.notProperty(openedOpts?.extraArgs ?? {}, "chrome");
               return { env: openedOpts?.env, extraArgs: openedOpts?.extraArgs ?? {} };
             }),
           );
@@ -2543,6 +2544,11 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
             ".config/google-chrome/Profile 1/Extensions/fcoeoabgfenejglbffodgkkbkcdhcgfn",
           ),
           { recursive: true },
+        );
+        assert.isUndefined((yield* opened()).env?.CLAUDE_CODE_ENABLE_CFC);
+        yield* fileSystem.writeFileString(
+          path.join(home, ".claude.json"),
+          '{"claudeInChromeDefaultEnabled":true}',
         );
         assert.deepStrictEqual((yield* opened()).env, {
           PATH: "/usr/bin",
@@ -2586,6 +2592,8 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
           '{"claudeInChromeDefaultEnabled":false}',
         );
         assert.isUndefined((yield* opened()).env?.CLAUDE_CODE_ENABLE_CFC);
+        // Asked for in the launch arguments, it starts without the menu's choice.
+        assert.isNull((yield* opened({ launchArgs: "--chrome" })).extraArgs.chrome);
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
