@@ -69,9 +69,9 @@ export async function readKeptPicture(picture: Picture): Promise<File | null> {
   return readVoiceRecording({ name: pictureKey(picture), sizeBytes: picture.sizeBytes });
 }
 
-const emptyDataUrl = (mimeType: string) => `data:${mimeType};base64,`;
+export const emptyDataUrl = (mimeType: string) => `data:${mimeType};base64,`;
 
-const hasBytes = ({ dataUrl, mimeType }: PersistedComposerImageAttachment) =>
+export const hasBytes = ({ dataUrl, mimeType }: PersistedComposerImageAttachment) =>
   dataUrl !== emptyDataUrl(mimeType);
 
 /** A record for every picture of the draft, in its order, also for one whose bytes are not saved. */
@@ -97,13 +97,13 @@ export function recordEveryPicture(
   );
 }
 
-interface DraftsWithPictures {
+export interface DraftsWithPictures {
   readonly draftsByThreadKey: Readonly<
     Record<string, { readonly attachments: ReadonlyArray<PersistedComposerImageAttachment> }>
   >;
 }
 
-function mapPictures<S extends DraftsWithPictures>(
+export function mapPictures<S extends DraftsWithPictures>(
   drafts: S,
   change: (
     record: PersistedComposerImageAttachment,
