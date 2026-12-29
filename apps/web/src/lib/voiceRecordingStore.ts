@@ -1,5 +1,6 @@
 import { readStoredComposerDrafts, useComposerDraftStore } from "../composerDraftStore";
 import { usePromptStashStore } from "../promptStashStore";
+import { pictureKey } from "./keptPictures";
 
 // The server deletes pending uploads after a day, and an in-app recording has no original file
 // to attach again, so its bytes stay here (too large for the localStorage drafts) until
@@ -67,13 +68,16 @@ function referencedRecordingNames(): Set<string> {
   const names = new Set<string>();
   for (const draft of Object.values(useComposerDraftStore.getState().draftsByThreadKey)) {
     for (const file of draft.files) names.add(storedFileKey(file));
+    for (const image of draft.images) names.add(pictureKey(image));
   }
   // Other tabs' drafts reach this tab only through storage.
   for (const draft of readStoredComposerDrafts()) {
     for (const file of draft.files ?? []) names.add(storedFileKey(file));
+    for (const image of draft.attachments) names.add(pictureKey(image));
   }
   for (const entry of usePromptStashStore.getState().entries) {
     for (const file of entry.files ?? []) names.add(storedFileKey(file));
+    for (const image of entry.attachments) names.add(pictureKey(image));
   }
   return names;
 }
