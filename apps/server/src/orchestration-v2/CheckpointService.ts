@@ -37,6 +37,8 @@ import * as Semaphore from "effect/Semaphore";
 import { isGitImport, parseTurnDiffFilesFromNumstat } from "../checkpointing/Diffs.ts";
 import type { CheckpointStoreError } from "../checkpointing/Errors.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
+import type { BeforeTurn } from "../checkpointing/restoreBeforeTurn.ts";
+import { makeCaptureTurnStart } from "../checkpointing/turnStart.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { CHECKPOINT_REFS_PREFIX } from "../vcs/VcsDriver.ts";
 import { GIT_INDEX_LOCKED_DETAIL } from "../vcs/VcsProcess.ts";
@@ -223,6 +225,8 @@ export interface CheckpointServiceV2Shape {
     readonly ordinalWithinScope: number;
     /** An earlier checkpoint that still holds this baseline: no run since it has run. */
     readonly sourceOrdinalWithinScope?: number | undefined;
+    /** The run that starts. With it, the folder is kept as that run finds it as well. */
+    readonly runOrdinal?: number;
     /**
      * Also baselines the tracked repositories this thread reaches, a few at a time and all within
      * one budget, so many repositories delay a turn no longer than one. A repository that misses
@@ -305,6 +309,8 @@ export interface CheckpointServiceV2Shape {
     readonly requestId?: CommandId;
     /** When the request was made. Tells whether an older server already began this rewind. */
     readonly requestedAt?: DateTime.Utc;
+    /** The first turn that goes: edits before it stay. */
+    readonly beforeTurn?: BeforeTurn;
   }) => Effect.Effect<void, CheckpointServiceV2Error>;
   readonly deleteStaleRefs: (input: {
     readonly scope: OrchestrationV2CheckpointScope;
@@ -597,6 +603,8 @@ export const layer: Layer.Layer<
       Effect.ignore({ log: true }),
     );
 
+    const captureTurnStart = makeCaptureTurnStart(checkpointStore);
+
     // What this process knows of each repository scope's folder as of a run ordinal. With
     // `cleanHead` the folder matched that commit exactly, and no snapshot ref need exist until a
     // turn changes it; null means the ordinal's ref holds its state. Unknown after a restart.
@@ -639,10 +647,25 @@ export const layer: Layer.Layer<
       return true;
     });
 
+    // What the person changed since the baseline, so each message needs it, also with an inherited one.
+    const captureStartLocked = Effect.fnUntraced(function* (input: {
+      readonly scope: OrchestrationV2CheckpointScope;
+      readonly checkpointRef: CheckpointRef;
+      readonly runOrdinal?: number;
+      readonly excludePaths: ReadonlyArray<string> | undefined;
+    }) {
+      const { checkpointRef, runOrdinal, excludePaths } = input;
+      if (runOrdinal === undefined || oversizedScopes.has(input.scope.id)) return;
+      const { cwd } = input.scope;
+      if (yield* FiberMap.has(preparations, cwd)) return;
+      yield* captureTurnStart({ cwd, checkpointRef, runOrdinal, excludePaths });
+    });
+
     const captureScopeBaselineLocked = (input: {
       readonly scope: OrchestrationV2CheckpointScope;
       readonly ordinalWithinScope: number;
       readonly sourceOrdinalWithinScope?: number | undefined;
+      readonly runOrdinal?: number;
       readonly excludePaths: ReadonlyArray<string> | undefined;
     }) =>
       withWorkspaceLock(
@@ -660,8 +683,9 @@ export const layer: Layer.Layer<
             cwd: input.scope.cwd,
             checkpointRef,
           });
+          const captureStart = captureStartLocked({ ...input, checkpointRef });
           if (exists) {
-            return;
+            return yield* captureStart;
           }
           const copied =
             input.sourceOrdinalWithinScope !== undefined &&
@@ -678,7 +702,7 @@ export const layer: Layer.Layer<
                 Effect.timeout(BASELINE_CAPTURE_BUDGET),
                 Effect.orElseSucceed(() => false),
               ));
-          if (copied) return;
+          if (copied) return yield* captureStart;
 
           if (yield* skipBaselineAfterRepeatedTimeouts(input)) return;
 
@@ -690,6 +714,7 @@ export const layer: Layer.Layer<
             },
             markRefusedStart(input),
           ).pipe(
+            Effect.andThen(captureStart),
             Effect.catchTags({
               VcsUnsupportedOperationError: () => Effect.void,
             }),
@@ -1314,6 +1339,15 @@ export const layer: Layer.Layer<
                   fallbackToHead: false,
                   ...(kept ? {} : { currentCheckpointRef: preRewindRef }),
                   ...(prepared === undefined ? {} : { prepared }),
+                  ...(input.beforeTurn === undefined
+                    ? {}
+                    : {
+                        beforeTurn: {
+                          ...input.beforeTurn,
+                          // A kept snapshot is of an earlier rewind, not of the folder as it is now.
+                          ...(kept ? {} : { currentCheckpointRef: preRewindRef }),
+                        },
+                      }),
                 });
                 if (!restored) return yield* Effect.fail("Checkpoint ref is unavailable.");
               }),
@@ -1612,20 +1646,29 @@ export const layer: Layer.Layer<
         ],
         { concurrency: 2 },
       );
+      const captureRoot = (excludePaths: ReadonlyArray<string> | undefined) =>
+        inherited
+          ? Effect.flatMap(
+              checkpointRefFor({
+                scopeId: input.scope.id,
+                ordinalWithinScope: input.ordinalWithinScope,
+              }),
+              (checkpointRef) =>
+                withWorkspaceLock(
+                  input.scope.cwd,
+                  captureStartLocked({ ...input, checkpointRef, excludePaths }),
+                ),
+            )
+          : captureScopeBaseline({ ...input, excludePaths });
       if (repositories.length === 0) {
-        if (inherited) return;
-        return yield* captureScopeBaseline({ ...input, excludePaths: undefined });
+        return yield* captureRoot(undefined);
       }
       const nested = yield* resolveNestedScopePaths([input.scope, ...repositories]);
       // Side by side, so the repositories add no wait of their own; the thread folder's failure
       // is still the caller's to report once they have had their turn.
       const [root] = yield* Effect.all(
         [
-          inherited
-            ? Effect.succeed(Exit.void)
-            : Effect.exit(
-                captureScopeBaseline({ ...input, excludePaths: nested.get(input.scope.id) }),
-              ),
+          Effect.exit(captureRoot(nested.get(input.scope.id))),
           captureRepositoryBaselines({
             scopes: repositories,
             ordinalWithinScope: input.ordinalWithinScope,

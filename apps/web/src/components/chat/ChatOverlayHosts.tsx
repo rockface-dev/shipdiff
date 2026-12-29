@@ -272,7 +272,8 @@ export function RevertConfirmHost(props: {
             ) : (
               <T>
                 Rewind chat to before this message. Your prompt and attachments return to the
-                composer. “Revert files too” also undoes your own edits.
+                composer. “Revert files too” also undoes your own edits since this message. Earlier
+                ones usually stay.
               </T>
             )}
           </AlertDialogDescription>
