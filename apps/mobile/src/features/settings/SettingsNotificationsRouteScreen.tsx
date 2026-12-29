@@ -9,6 +9,7 @@ import {
 import {
   PHONE_ALERT_HOLD_DESCRIPTION,
   PHONE_ALERT_HOLD_TITLE,
+  phoneAlertHoldAway,
   phoneAlertHoldTargets,
 } from "@t3tools/client-runtime/phone-alert-hold";
 import { scopedSwitch } from "@t3tools/client-runtime/scoped-switch";
@@ -217,7 +218,8 @@ function PhoneAlertHoldRow() {
       saveEnvironmentSettings(environmentId, { holdPhoneAlertsAtComputer: on }),
     );
     setSaving(null);
-    const failure = environmentWriteFailure(outcome, m);
+    const failed = [...outcome.failed, ...phoneAlertHoldAway(environments)];
+    const failure = environmentWriteFailure({ ...outcome, failed }, m);
     if (failure !== null) Dialog.alert(failure.title, failure.message);
   };
   return (

@@ -119,6 +119,7 @@ const makeServerConfig = (
   scratchWorkspaceRoot?: string,
   peerLinks = false,
   threadWorkspaceMoves = false,
+  capabilities: Record<string, unknown> = {},
 ): ServerConfig => ({
   ...decodeServerConfig({
     environment: {
@@ -128,6 +129,7 @@ const makeServerConfig = (
         issues: supportsIssues,
         peerLinks,
         threadWorkspaceMoves,
+        ...capabilities,
       },
     },
     auth,
@@ -651,6 +653,8 @@ export function installFakeEnvironment(
     readonly peerLinks?: boolean;
     /** Lets threads change their folder or project. */
     readonly threadWorkspaceMoves?: boolean;
+    /** What the server can do, beside the usual. */
+    readonly capabilities?: Record<string, unknown>;
     /** Groups the project with its copy on another machine. */
     readonly repositoryIdentity?: OrchestrationProjectShell["repositoryIdentity"];
   },
@@ -664,6 +668,7 @@ export function installFakeEnvironment(
       options?.scratchWorkspaceRoot,
       options?.peerLinks,
       options?.threadWorkspaceMoves,
+      options?.capabilities,
     ),
     keybindings: options?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS,
     ...(options?.managedPolicy ? { managedPolicy: options.managedPolicy } : {}),

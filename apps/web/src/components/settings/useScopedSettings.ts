@@ -24,6 +24,7 @@ import { persistClientSettingsPatch, useMergedSettings } from "../../hooks/useSe
 
 import { saveScopedSettings } from "../../state/settingsWriter";
 import { toastManager } from "../ui/toast";
+import { awayComputers } from "./awayComputers";
 import { useOptionalSettingsScope, useSettingsScope } from "./SettingsScopeContext";
 import { targetsLackingModel } from "./useScopedModelAvailability";
 
@@ -53,11 +54,19 @@ function useRunScopedPlan() {
   ) => {
     const plan = planner(environments);
     if (plan.hasClientWrite) persistClientSettingsPatch(plan.clientPatch);
+    const away = plan.serverWrites.length > 0 ? awayComputers(environments, m) : [];
     void saveScopedSettings(environments, planner, m).then((result) => {
-      const failure = scopedSettingsSaveFailure(result, m);
+      const refused = result.unavailableReason !== null || result.failedEnvironments.length > 0;
+      const failure = scopedSettingsSaveFailure(
+        { ...result, failedEnvironments: [...result.failedEnvironments, ...away] },
+        m,
+      );
       if (failure === null) return;
-      onFailed?.();
-      toastManager.add(failure);
+      if (refused) onFailed?.();
+      toastManager.add({
+        ...(refused ? {} : { id: "setting-computers-away" }),
+        ...failure,
+      });
     });
   };
 }

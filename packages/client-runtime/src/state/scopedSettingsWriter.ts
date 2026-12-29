@@ -483,7 +483,12 @@ export function scopedSettingsSaveFailure(
     unavailableReason,
     savedEnvironments,
     failedEnvironments,
-  }: Awaited<ReturnType<ScopedSettingsWriter>>,
+  }: Pick<Awaited<ReturnType<ScopedSettingsWriter>>, "unavailableReason" | "savedEnvironments"> & {
+    readonly failedEnvironments: ReadonlyArray<{
+      readonly label: string;
+      readonly message: string;
+    }>;
+  },
   m: M = mSource,
 ): {
   readonly type: "warning" | "error";

@@ -3,8 +3,10 @@ import { type M, msg } from "gt-i18n";
 
 import type {
   EnvironmentConnectionPhase,
+  EnvironmentPresentation,
   EnvironmentServerConfig,
 } from "./connection/presentation.ts";
+import type { EnvironmentWriteOutcome } from "./environmentMatrix.ts";
 import type { SwitchTarget } from "./scopedSwitch.ts";
 import { settingSwitchTargets } from "./settingSwitch.ts";
 
@@ -50,5 +52,28 @@ export function phoneAlertHoldTargets<Environment extends PhoneAlertEnvironment>
       { checkouts: null, canWrite },
       resolve,
     ).map((target) => ({ ...target, environment }));
+  });
+}
+
+/**
+ * The environments a change does not reach because they are away, in the form of failed writes.
+ * Left out: one switched off in the list, and one whose server said that it sends no alerts.
+ */
+export function phoneAlertHoldAway<
+  Environment extends PhoneAlertEnvironment & Pick<EnvironmentPresentation, "entry">,
+>(environments: ReadonlyArray<Environment>): EnvironmentWriteOutcome<Environment>["failed"] {
+  return environments.flatMap((environment) => {
+    const { connection, entry, serverConfig } = environment;
+    if (!entry.enabled || (connection.phase === "connected" && serverConfig !== null)) return [];
+    const capabilities = serverConfig?.environment.capabilities;
+    if (
+      capabilities !== undefined &&
+      !(capabilities.phoneAlertHold && capabilities.agentActivityPublishing)
+    ) {
+      return [];
+    }
+    return [
+      { environment, reason: (resolve) => resolve(msg("The environment is not connected.")) },
+    ];
   });
 }
