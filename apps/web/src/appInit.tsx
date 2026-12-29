@@ -77,10 +77,12 @@ import { startI18n, whenLocaleReady } from "./i18n/runtime";
 import { guardDomAgainstPageTranslation } from "./lib/pageTranslationGuard";
 import { registerOpenFavoriteEditorCommand } from "./components/chat/OpenInPickerShortcut";
 import {
+  environmentThreadDetails,
   environmentThreadShells,
   installIdleThreadPages,
   threadEnvironment,
 } from "./state/threads";
+import { restoreWaitingMessages } from "./state/waitingMessages";
 import { resolveActiveThreadRouteRef, resolveThreadRouteTarget } from "./threadRoutes";
 
 /** Writes appearance settings onto the document, touching only the groups that changed. */
@@ -362,6 +364,7 @@ export function startAppServices(): AppRouter {
     threadRefsAtom: environmentThreadShells.threadRefsAtom,
     catalogValueAtom: environmentCatalog.catalogValueAtom,
   });
+  restoreWaitingMessages(environmentThreadDetails.stateAtom);
   installIdleThreadPages();
   startMainAppLocationTracking(router);
   startWorkspaceFocus(router);
