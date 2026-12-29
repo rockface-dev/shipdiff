@@ -7,6 +7,8 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { useContext } from "react";
 
+import { sayWhenSilent } from "./sayWhenSilent";
+
 export function useAtomCommand<A, E, W>(
   command: AtomCommand<W, A, E>,
   options?: string | Omit<AtomCommandOptions, "signal">,
@@ -16,6 +18,14 @@ export function useAtomCommand<A, E, W>(
   const reportFailure = typeof options === "string" ? true : (options?.reportFailure ?? true);
   const reportDefect = typeof options === "string" ? true : (options?.reportDefect ?? true);
 
-  return (value, call) =>
-    runAtomCommand(registry, command, value, { label, reportFailure, reportDefect, ...call });
+  return (value, call) => {
+    const run = runAtomCommand(registry, command, value, {
+      label,
+      reportFailure,
+      reportDefect,
+      ...call,
+    });
+    if (reportFailure) void run.then((result) => sayWhenSilent(label, result, call?.signal));
+    return run;
+  };
 }
