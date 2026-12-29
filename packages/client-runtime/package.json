@@ -179,6 +179,7 @@
     "./state/revisionedQuery": "./src/state/revisionedQuery.ts",
     "./state/same-data": "./src/state/sameData.ts",
     "./state/auth": "./src/state/auth.ts",
+    "./state/approval-file-change": "./src/state/approvalFileChange.ts",
     "./state/asset-image-cache-key": "./src/state/assetImageCacheKey.ts",
     "./state/assets": "./src/state/assets.ts",
     "./state/attachments": "./src/state/attachments.ts",

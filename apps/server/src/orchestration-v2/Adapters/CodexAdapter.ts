@@ -31,6 +31,9 @@ import {
   type CodexTurnTokenUsageState,
 } from "../../provider/CodexTurnTokenUsage.ts";
 import type { ManagedServerProvider } from "@t3tools/provider-core/server/snapshot";
+import type { ProviderApprovalFileChange } from "@t3tools/contracts/approvalFileChange";
+import { codexApprovalFileChange, codexPatchUpdated } from "../approvalFileChange.ts";
+import { nameOnOneLine } from "@t3tools/provider-acp/server/approvalFileChange";
 import type { CodexEffectiveRuntime } from "../../provider/CodexManagedRuntime.ts";
 import { classifyCodexManagedError } from "../../provider/CodexManagedErrors.ts";
 import {
@@ -321,7 +324,8 @@ function codexFileChangeApprovalPrompt(input: {
     return movePath ? `${change.type} ${path} -> ${movePath}` : `${change.type} ${path}`;
   });
   const grantRoot = input.grantRoot?.trim();
-  return [...described, ...(grantRoot ? [`write ${grantRoot}`] : [])].join("\n") || undefined;
+  const names = [...described, ...(grantRoot ? [`write ${grantRoot}`] : [])];
+  return names.map(nameOnOneLine).join("\n") || undefined;
 }
 
 function codexCommandApprovalPrompt(
@@ -6339,6 +6343,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           readonly reason?: string | null | undefined;
           readonly appName?: string;
           readonly pushHooks?: ProviderApprovalPushHooks | undefined;
+          readonly fileChange?: ProviderApprovalFileChange;
           readonly options?: ReadonlyArray<ProviderApprovalOption>;
         }) {
           const createdAt = yield* DateTime.now;
@@ -6425,6 +6430,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             ...(reason === undefined ? {} : { reason }),
             ...(input.appName === undefined ? {} : { appName: input.appName }),
             ...(input.pushHooks === undefined ? {} : { pushHooks: input.pushHooks }),
+            ...(input.fileChange === undefined ? {} : { fileChange: input.fileChange }),
             ...(input.options === undefined ? {} : { options: input.options }),
           };
           return { node, request, turnItem };
@@ -6646,6 +6652,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               chunk: payload.delta,
             });
           }),
+        );
+
+        yield* client.handleServerNotification("item/fileChange/patchUpdated", (payload) =>
+          Effect.map(Ref.get(activeTurns), (turns) =>
+            codexPatchUpdated(turns.get(payload.turnId), payload),
+          ),
         );
 
         yield* client.handleServerNotification("item/reasoning/summaryTextDelta", (payload) =>
@@ -7884,6 +7896,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   fileChanges: context.fileChangeKindsByItem.get(payload.itemId) ?? {},
                 }) ?? null,
               reason: payload.reason,
+              ...codexApprovalFileChange(
+                context.runningFileChangeItems.get(payload.itemId)?.changes,
+              ),
             });
             const decision = yield* Deferred.make<ProviderApprovalDecision, never>();
             yield* Ref.update(pendingRuntimeRequests, (current) => {

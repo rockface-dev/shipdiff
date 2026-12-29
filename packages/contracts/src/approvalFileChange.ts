@@ -1,0 +1,23 @@
+import * as Schema from "effect/Schema";
+
+import { NonNegativeInt } from "./baseSchemas.ts";
+
+/** What a file change approval would write, its lines marked as in a diff. Sent while it waits. */
+export const ProviderApprovalFileChange = Schema.Struct({
+  /** Empty when no line can be shown. */
+  text: Schema.String,
+  /** Why the card shows no line, or that the agent sent these before it asked. */
+  note: Schema.optional(Schema.Literals(["unshown", "too-long", "earlier"])),
+  /**
+   * Set when `text` is only the beginning: UTF-16 units left out, and the end after them. `writes`
+   * when a file written whole is among what is left out.
+   */
+  cut: Schema.optional(
+    Schema.Struct({
+      hidden: NonNegativeInt,
+      end: Schema.String,
+      writes: Schema.optional(Schema.Boolean),
+    }),
+  ),
+});
+export type ProviderApprovalFileChange = typeof ProviderApprovalFileChange.Type;

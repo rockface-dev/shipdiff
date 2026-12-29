@@ -89,9 +89,14 @@ export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalR
           <ApprovalText
             text={approval.detail || m(presentation.label)}
             label={m(presentation.detailLabel)}
+            change={approval.fileChange}
             {...(approval.requestKind === "command"
               ? {}
-              : { className: "font-sans text-muted-foreground" })}
+              : {
+                  className: approval.fileChange?.text
+                    ? "max-h-64"
+                    : "font-sans text-muted-foreground",
+                })}
           />
         )}
       </div>
