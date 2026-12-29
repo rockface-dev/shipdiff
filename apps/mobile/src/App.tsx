@@ -57,6 +57,7 @@ import { installAgentThreadRowLayout } from "./features/threads/agentThreadRowLa
 import { RootStack, rootPathnameFromState, workspaceLocationFromState } from "./Stack";
 import { I18nProvider } from "./i18n/I18nProvider";
 import { appAtomRegistry } from "./state/atom-registry";
+import { followThreadAccessModes } from "./state/thread-access-mode";
 import {
   moveComposerDraftContent,
   subscribeComposerDraftModelReconciliation,
@@ -284,6 +285,7 @@ const appServiceDisposers = [
     shellStateAtom: environmentShell.stateAtom,
     pendingThreadIdsAtom: threadEnvironment.pendingThreadIdsAtom,
   }),
+  followThreadAccessModes(),
   subscribeMovedThreadDrafts({
     registry: appAtomRegistry,
     draftKeysAtom: unsentComposerDraftKeysAtom,

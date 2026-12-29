@@ -367,6 +367,20 @@ function modelReconciliationHarness(
 }
 
 describe("mobile composer drafts", () => {
+  it("holds a started thread's access mode, and none of a new task or a queued edit", async () => {
+    const { heldAccessModesAtom, threadAccessDraft } = await import("./thread-access-draft");
+    const ref = { environmentId: EnvironmentId.make("mac"), threadId: ThreadId.make("thread") };
+    for (const key of ["new-task:one", "mac:thread~queued-edit~run"]) {
+      updateComposerDraftSettings(key, { runtimeMode: "full-access" });
+    }
+    expect(threadAccessDraft.held(ref)).toBeNull();
+    threadAccessDraft.hold(ref, "approval-required");
+    expect(threadAccessDraft.held(ref)).toBe("approval-required");
+    expect(appAtomRegistry.get(heldAccessModesAtom)).toEqual([["mac:thread", "approval-required"]]);
+    threadAccessDraft.hold(ref, null);
+    expect(appAtomRegistry.get(composerDraftsAtom)).not.toHaveProperty("mac:thread");
+  });
+
   it("restores file chips from visible legacy drafts", async () => {
     const file = {
       type: "file" as const,
