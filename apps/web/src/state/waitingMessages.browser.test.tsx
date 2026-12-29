@@ -1,8 +1,10 @@
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EventId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as Atom from "effect/reactivity/Atom";
 import { expect, it, vi } from "vite-plus/test";
@@ -59,10 +61,57 @@ async function type(text: string) {
   await expect.element(editor).toHaveTextContent(text);
 }
 
-async function send(thread: FakeThread, text: string, typedAfter?: string) {
+const picturesOf = ({ id }: FakeThread) =>
+  useComposerDraftStore
+    .getState()
+    .getComposerDraft(scopeThreadRef(ENVIRONMENT_ID, id))
+    ?.images.map(({ name }) => name) ?? [];
+const PNG =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+
+/** Accepts every upload without sending its bytes. */
+function acceptUploads(): Disposable {
+  const stack = new DisposableStack();
+  stack.use(
+    answerRpc(WS_METHODS.attachmentsCreateUploadUrl, () =>
+      Effect.succeed({ attachmentId: "upload-1", relativeUrl: "/upload", expiresAt: 0 }),
+    ),
+  );
+  stack.use(
+    answerRpc(WS_METHODS.assetsCreateUrl, () =>
+      Effect.succeed({ relativeUrl: "/upload-1", expiresAt: 0 }),
+    ),
+  );
+  stack.use(vi.spyOn(XMLHttpRequest.prototype, "status", "get").mockReturnValue(200));
+  stack.use(
+    vi.spyOn(XMLHttpRequest.prototype, "send").mockImplementation(function (this: XMLHttpRequest) {
+      queueMicrotask(() => this.dispatchEvent(new ProgressEvent("load")));
+    }),
+  );
+  return stack;
+}
+
+async function pastePicture(thread: FakeThread) {
+  const clipboardData = new DataTransfer();
+  const bytes = Uint8Array.from(atob(PNG), (char) => char.charCodeAt(0));
+  clipboardData.items.add(new File([bytes], "shot.png", { type: "image/png" }));
+  editor
+    .element()
+    .dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+  await vi.waitFor(() => expect(picturesOf(thread)).toEqual(["shot.png"]));
+}
+
+async function send(
+  thread: FakeThread,
+  text: string,
+  typedAfter?: string,
+  attach?: () => Promise<void>,
+) {
   await using _app = await openApp(pathOf(thread));
   await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
   const before = sentMessages().length;
+  // First, so that the picture stands beside the text and not in it.
+  await attach?.();
   await type(text);
   await userEvent.keyboard("{Enter}");
   await vi.waitFor(() => expect(sentMessages()).toHaveLength(before + 1));
@@ -204,6 +253,63 @@ it("keeps a newer text in the field and offers the unsent one for copying", asyn
   expect(copy).toHaveBeenCalledWith("sent first");
   await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
   await expect.element(editor).toHaveTextContent("begun since");
+});
+
+/** The thread's state as the server gives it once another device has archived the thread. */
+function archivedState(thread: FakeThread) {
+  const state = appAtomRegistry.get(
+    environmentThreadDetails.stateAtom(scopeThreadRef(ENVIRONMENT_ID, thread.id)),
+  );
+  return Atom.make({
+    ...state,
+    data: Option.map(state.data, (data) => ({
+      ...data,
+      thread: { ...data.thread, archivedAt: data.thread.updatedAt },
+    })),
+  });
+}
+
+it("gives a message whose thread was archived before the reload back whole, and says so", async () => {
+  const thread = threadWithHistory("wait-archived", 1);
+  using _environment = installFakeEnvironment([thread], hangingLine);
+  using _uploads = acceptUploads();
+  await send(thread, "for an archived one", undefined, () => pastePicture(thread));
+  const archived = archivedState(thread);
+  await reloadPage(() => archived);
+  await using _app = await openApp("/");
+  await expect.element(page.getByText("Message not sent")).toBeVisible();
+  await expect.element(page.getByText("for an archived one")).toBeVisible();
+  expect(fieldOf(thread)).toBe("for an archived one");
+  expect(picturesOf(thread)).toEqual(["shot.png"]);
+  // The field has it now: a reload while the notice stands must not put it back a second time.
+  expect(waitingKeys()).toEqual([]);
+
+  using copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  await page.getByText("Copy message", { exact: true }).click();
+  expect(copy).toHaveBeenCalledWith("for an archived one");
+  expect(fieldOf(thread)).toBe("for an archived one");
+});
+
+it("takes the message of an archived thread out of its field when it arrived after all", async () => {
+  const thread = threadWithHistory("wait-archived-late", 1);
+  using _environment = installFakeEnvironment([thread], hangingLine);
+  const messageId = await send(thread, "it was there");
+  const archived = archivedState(thread);
+  await reloadPage(() => archived);
+  await using _app = await openApp("/");
+  await expect.element(page.getByText("Message not sent")).toBeVisible();
+  expect(fieldOf(thread)).toBe("it was there");
+
+  const state = appAtomRegistry.get(archived);
+  appAtomRegistry.set(archived, {
+    ...state,
+    data: Option.map(state.data, (data) => ({
+      ...data,
+      messages: [...data.messages, { ...data.messages[0]!, id: messageId, role: "user" as const }],
+    })),
+  });
+  await expect.element(page.getByText("Message not sent")).not.toBeInTheDocument();
+  await vi.waitFor(() => expect(fieldOf(thread)).toBe(""));
 });
 
 it("withdraws the notice when the message arrives after all", async () => {
