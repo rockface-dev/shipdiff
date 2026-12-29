@@ -97,6 +97,7 @@ interface StubbedDesktop {
   readonly initializeSnapShot?: Effect.Effect<void>;
   readonly backends?: ReadonlyArray<{ readonly stop: () => Effect.Effect<void> }>;
   readonly flushRendererHistory?: Effect.Effect<void>;
+  readonly stopSshServers?: Effect.Effect<void>;
   readonly tokenRequested?: Deferred.Deferred<void>;
   readonly activationStarted?: Deferred.Deferred<void>;
   readonly answerDialog?: (options: Electron.MessageBoxOptions) => number;
@@ -116,6 +117,7 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
           setPath: () => Effect.void,
           whenReady: stub.record("ready"),
           quit: stub.record("quit"),
+          on: () => Effect.void,
         } as unknown as ElectronApp.ElectronApp["Service"]),
         Effect.provideService(ElectronDialog.ElectronDialog, {
           showErrorBox: () => Effect.die("unexpected fatal startup error"),
@@ -191,6 +193,7 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
         }),
         Effect.provideService(DesktopState.DesktopState, {
           quitting,
+          quitClosedWindows: yield* Ref.make(stub.stopSshServers !== undefined),
         } as DesktopState.DesktopState["Service"]),
         Effect.provideService(DesktopWindow.DesktopWindow, {
           ensureMain: stub
@@ -253,7 +256,9 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
           Layer.mock(DesktopManagedPolicy.DesktopManagedPolicy, {}),
           Layer.succeed(DesktopPrimaryPaste.DesktopPrimaryPaste, { enabled: true }),
           Layer.succeed(DesktopClockFormat.DesktopClockFormat, { hourCycle: undefined }),
-          Layer.mock(DesktopSshEnvironment.DesktopSshEnvironment, {}),
+          Layer.mock(DesktopSshEnvironment.DesktopSshEnvironment, {
+            stopAllServers: stub.stopSshServers ?? Effect.void,
+          }),
           Layer.mock(DesktopSshPasswordPrompts.DesktopSshPasswordPrompts, {}),
           Layer.mock(DesktopTelemetryPublisher.DesktopTelemetryPublisher, {}),
           Layer.mock(DesktopThreadNotifications.DesktopThreadNotifications, {}),
@@ -365,6 +370,39 @@ it.effect.each([false])(
       assert.isTrue(yield* shutdown.isComplete);
       assert.isTrue(yield* Deferred.isDone(registrationStopped));
     }).pipe(Effect.provide(DesktopShutdown.layer)),
+);
+
+it.effect("a quit is complete only after the servers started over SSH have stopped", () =>
+  Effect.gen(function* () {
+    const windowStarted = yield* Deferred.make<void>();
+    const stopStarted = yield* Deferred.make<void>();
+    const releaseStop = yield* Deferred.make<void>();
+    const app = yield* runStubbedDesktop({
+      localEnvironmentEnabled: true,
+      environment: {},
+      fileSystem: FileSystem.layerNoop({}),
+      record: () => Effect.void,
+      windowStarted,
+      registerLinuxUrlHandler: Effect.void,
+      stopSshServers: Deferred.succeed(stopStarted, undefined).pipe(
+        Effect.andThen(Deferred.await(releaseStop)),
+      ),
+    });
+    yield* Deferred.await(windowStarted);
+    const shutdown = yield* DesktopShutdown.DesktopShutdown;
+    yield* shutdown.request;
+    // Electron exits on this signal, so it must not come before the stop.
+    const first = yield* Effect.raceFirst(
+      Deferred.await(stopStarted).pipe(Effect.as("stop")),
+      shutdown.awaitComplete.pipe(Effect.as("complete")),
+    );
+    assert.equal(first, "stop");
+    yield* TestClock.adjust("1 second");
+    assert.isFalse(yield* shutdown.isComplete);
+    yield* Deferred.succeed(releaseStop, undefined);
+    yield* Fiber.join(app);
+    assert.isTrue(yield* shutdown.isComplete);
+  }).pipe(Effect.provide(DesktopShutdown.layer)),
 );
 
 it.effect(
