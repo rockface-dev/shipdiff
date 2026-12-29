@@ -255,6 +255,7 @@ describe("scheduled task batched edits", () => {
       schedule: { type: "interval", everyMs: 3_600_000 },
       prompt: live.prompt,
       enabled: false,
+      unedited: ["enabled", "runtimeMode"],
     });
   });
   it("updates the task it created when saved again after another screen covered it", async () => {

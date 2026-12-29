@@ -174,3 +174,13 @@ export function rebaseMobileScheduledTaskDraft<T extends MobileTaskDraft>(
     draft: { ...draft, task: remote.task, schedule: schedule.draft },
   };
 }
+
+type TaskAccess = { readonly enabled: boolean; readonly runtimeMode: unknown };
+
+/**
+ * For the save of an existing task: which of these two the user left as the form showed them. A
+ * form whose connection hangs shows old ones, and they must not undo what another device chose.
+ */
+export const uneditedTaskAccess = (base: TaskAccess, draft: TaskAccess) => ({
+  unedited: (["enabled", "runtimeMode"] as const).filter((key) => base[key] === draft[key]),
+});
