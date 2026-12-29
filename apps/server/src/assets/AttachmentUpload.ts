@@ -260,7 +260,8 @@ export const storeAttachmentUpload = Effect.fn("AttachmentUpload.store")(functio
           return receivedBytes <= claims.sizeBytes;
         }),
       ),
-      fileSystem.sink(partPath),
+      // Read-only, as is each copy of it: an agent's command can reach every thread's files.
+      fileSystem.sink(partPath, { mode: 0o444 }),
     );
     if (receivedBytes !== claims.sizeBytes) {
       return {
