@@ -80,6 +80,7 @@ const state = vi.hoisted(() => ({
   projectScoped: false,
   providers: null as unknown as Atom.Writable<ReadonlyArray<ServerProvider>>,
   settings: null as unknown as UnifiedSettings,
+  projectId: "",
   upsert: vi.fn(),
 }));
 const secondaryId = EnvironmentId.make("secondary");
@@ -105,6 +106,7 @@ function setup() {
   state.projectScoped = false;
   state.providers = Atom.make<ReadonlyArray<ServerProvider>>([]);
   state.settings = DEFAULT_UNIFIED_SETTINGS;
+  state.projectId = projectId;
   state.upsert.mockReset().mockReturnValue(Effect.succeed({ id: task.id }));
   permissions.clear();
   taskLists.clear();
@@ -220,7 +222,7 @@ vi.mock(import("../../state/environments"), async (original) => ({
 vi.mock(import("../../state/entities"), async (original) => ({
   ...(await original()),
   useProjects: (() => [
-    { id: projectId, environmentId, title: "Project" },
+    { id: state.projectId, environmentId, title: "Project" },
     { id: otherProjectId, environmentId, title: "Other project" },
   ]) as never,
 }));
@@ -328,6 +330,56 @@ describe("ScheduledTasksSettings", () => {
         input: expect.objectContaining({ modelSelection: selection }),
       }),
     );
+  });
+
+  it("keeps the form of a new task over Esc until Cancel or its creation", async () => {
+    setupEffortTask();
+    await using screen = await render(<ScheduledTasksSettings />);
+    const open = () => screen.getByRole("button", { name: "New task" }).click();
+    const name = page.getByRole("textbox", { name: "Name" });
+    const prompt = page.getByRole("textbox", { name: "Prompt", exact: true });
+    await open();
+    await page.getByRole("combobox", { name: "Workspace" }).click();
+    await page.getByRole("option", { name: "Use the project checkout" }).click();
+    await fillTitleAndPrompt();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(name).not.toBeInTheDocument();
+
+    // A stored task opens as it is stored, and leaves the kept form alone.
+    await screen.rerender(<ScheduledTasksSettings taskId={task.id} />);
+    await expect.element(name).toHaveValue(task.title);
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    await screen.rerender(<ScheduledTasksSettings />);
+
+    // With another project it opens with name and prompt alone; unedited, that replaces nothing.
+    state.projectId = "other";
+    await open();
+    await expect.element(name).toHaveValue("Effort task");
+    await userEvent.keyboard("{Escape}");
+    await expect.element(name).not.toBeInTheDocument();
+    state.projectId = projectId;
+
+    await open();
+    await expect.element(name).toHaveValue("Effort task");
+    await expect.element(prompt).toHaveValue("Review issues");
+    await page.getByRole("button", { name: "Create task" }).click();
+    await vi.waitFor(() =>
+      expect(state.upsert).toHaveBeenLastCalledWith(expect.anything(), {
+        environmentId,
+        input: expect.objectContaining({
+          title: "Effort task",
+          workspaceStrategy: { type: "root" },
+        }),
+      }),
+    );
+    await expect.element(name).not.toBeInTheDocument();
+
+    await open();
+    await expect.element(name).toHaveValue("");
+    await fillTitleAndPrompt();
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    await open();
+    await expect.element(name).toHaveValue("");
   });
 
   it("saves a changed effort and drops options when switching models", async () => {
