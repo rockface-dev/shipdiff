@@ -545,6 +545,8 @@ const GitActionFailedEvent = Schema.Struct({
   ...GitActionProgressBase.fields,
   kind: Schema.Literal("action_failed"),
   phase: Schema.NullOr(GitActionProgressPhase),
+  /** The commit and push that took effect before it, not one that was skipped. */
+  done: Schema.optional(Schema.Array(GitActionProgressPhase)),
   message: TrimmedNonEmptyStringSchema,
   createdBranch: Schema.optional(GitRefName),
 });

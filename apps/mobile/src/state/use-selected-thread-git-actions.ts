@@ -5,6 +5,7 @@ import { EnvironmentProject, EnvironmentThreadShell } from "@t3tools/client-runt
 import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
 import {
   createVcsStatusRevalidationAtomFamily,
+  gitActionDoneTitle,
   type GitActionRequestInput,
   type RunVcsStackedActionInput,
   type VcsActionOperation,
@@ -241,7 +242,7 @@ export function useSelectedThreadGitActions(repository?: GitRepositoryTarget) {
       setPendingConnectionError(message);
       reportGitActionResult({
         type: "error",
-        title: m(msg("Git action failed")),
+        title: gitActionDoneTitle(result, m) ?? m(msg("Git action failed")),
         description: message,
       });
       return null;
