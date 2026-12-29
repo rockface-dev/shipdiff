@@ -134,6 +134,7 @@ import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import { TURN_FOLD_CLASSIFICATION_TEXT_MAX_CHARS } from "@t3tools/shared/turnFoldReplies";
 import { threadHtmlRenderAttachmentIds } from "../attachmentStore.ts";
 import { DELEGATED_TASK_MESSAGE_CONDITION } from "./delegatedTaskMessage.ts";
+import { deletedThreadsAtWorkSince } from "./deletedThreadWork.ts";
 import {
   DEFERRED_COMMAND_MESSAGE_CONDITION,
   JAVASCRIPT_TRIM_WHITESPACE,
@@ -1346,6 +1347,8 @@ export interface ProjectionStoreV2Shape {
   readonly getRestoreIsolationThreads: (
     threadId: ThreadId,
     worktreePath: string,
+    /** Deleted threads that worked after this time are listed too. */
+    restoredTo?: DateTime.Utc,
   ) => Effect.Effect<
     {
       readonly threads: ReadonlyArray<RestoreIsolationThread>;
@@ -15609,7 +15612,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       );
 
     const getRestoreIsolationThreads = Effect.fn("ProjectionStore.getRestoreIsolationThreads")(
-      function* (threadId: ThreadId, worktreePath: string) {
+      function* (threadId: ThreadId, worktreePath: string, restoredTo?: DateTime.Utc) {
         const { rows, peerRows } = yield* sql.withTransaction(
           Effect.gen(function* () {
             const rows = yield* sql<{
@@ -15622,6 +15625,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 json_extract(t.payload_json, '$.lineage.relationshipToParent') AS relationship_to_parent
               FROM orchestration_v2_projection_threads t
               WHERE t.deleted_at IS NULL
+                OR t.thread_id IN (${deletedThreadsAtWorkSince(sql, threadId, restoredTo)})
               ORDER BY t.archived_at IS NOT NULL, t.updated_at ASC, t.thread_id ASC
             `;
             const peerIds = rows
