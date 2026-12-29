@@ -3,7 +3,6 @@ import { toServerClock } from "@t3tools/client-runtime/clock";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   isAtomCommandInterrupted,
-  runAtomCommand,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
@@ -116,6 +115,7 @@ import { HomeWidgetCard } from "./HomeWidgetCard.tsx";
 import { TimelineHtmlRender } from "./HtmlRender.tsx";
 import { TimelineMcpApp } from "./McpApp.tsx";
 import { useMcpSignIn } from "./McpSignInSheet.tsx";
+import { savePlan } from "./savePlan.ts";
 import { ThreadGuestPendingMessage } from "./ThreadGuestShareBar.tsx";
 import {
   ContextDividerLabel,
@@ -1864,18 +1864,12 @@ function ProposedPlan(props: { readonly planId: string; readonly markdown: strin
     inFlight.current = true;
     setSaving(true);
     setLastPath(relativePath);
-    const result = await runAtomCommand(
-      appAtomRegistry,
-      projectEnvironment.writeFile,
-      {
-        environmentId: threadRef.environmentId,
-        input: { cwd: workspaceRoot, relativePath, contents },
-      },
-      { reportFailure: false },
-    ).finally(() => {
+    const input = { cwd: workspaceRoot, relativePath, contents };
+    const result = await savePlan({ environmentId: threadRef.environmentId, input }).finally(() => {
       inFlight.current = false;
       setSaving(false);
     });
+    if (result === null) return;
     if (result._tag === "Success") {
       alert(mNow(msg("Plan saved to workspace")), result.value.relativePath);
     } else if (!isAtomCommandInterrupted(result)) {
