@@ -21,6 +21,7 @@ import { subagentHoldsCompletion } from "@t3tools/provider-core/server/subagentP
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
 import { latestRootProviderFailure, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
+import { asksAgainAfterRestart } from "./asksAgainAfterRestart.ts";
 
 import { originalTaskId } from "./captain.ts";
 
@@ -815,6 +816,7 @@ export function restartContinuationBlockReason(
     (request) =>
       request.kind !== "dynamic_tool_call" &&
       request.kind !== "auth_refresh" &&
+      !asksAgainAfterRestart(request, settled ? null : turn?.id) &&
       request.responseCapability.type !== "message" &&
       (request.status === "pending" ||
         ((request.status === "expired" || request.status === "cancelled") &&
