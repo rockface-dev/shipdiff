@@ -15,8 +15,8 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
 import { projectEnvironment } from "../../state/projects";
-import { useAtomCommand } from "../../state/use-atom-command";
 import { CopyTextButton } from "./CopyTextButton";
+import { savePlan } from "./save-plan";
 
 export function ProposedPlanCard(props: {
   readonly environmentId: EnvironmentId;
@@ -27,7 +27,6 @@ export function ProposedPlanCard(props: {
   const m = useMessages();
   const gt = useGT();
   const canWrite = useAtomValue(projectEnvironment.writeFile.permissionAtom(props.environmentId));
-  const writeFile = useAtomCommand(projectEnvironment.writeFile, { reportFailure: false });
   const inFlight = useRef(false);
   const [saving, setSaving] = useState(false);
   const [lastPath, setLastPath] = useState("plan.md");
@@ -43,13 +42,12 @@ export function ProposedPlanCard(props: {
     inFlight.current = true;
     setSaving(true);
     setLastPath(relativePath);
-    const result = await writeFile({
-      environmentId: props.environmentId,
-      input: { cwd: props.workspaceRoot, relativePath, contents },
-    }).finally(() => {
+    const input = { cwd: props.workspaceRoot, relativePath, contents };
+    const result = await savePlan({ environmentId: props.environmentId, input }, m).finally(() => {
       inFlight.current = false;
       setSaving(false);
     });
+    if (result === null) return;
     if (result._tag === "Success") {
       Dialog.alert(gt`Plan saved to workspace`, result.value.relativePath);
     } else if (!isAtomCommandInterrupted(result)) {
@@ -75,8 +73,7 @@ export function ProposedPlanCard(props: {
           onPress={() =>
             Dialog.prompt({
               title: gt`Save plan to workspace`,
-              // The write replaces an existing file, and the RPC has no create-only mode.
-              message: gt`Enter a path relative to the thread's workspace. A file already at that path is replaced.`,
+              message: gt`Enter a path relative to the thread's workspace.`,
               initialValue: lastPath,
               confirmText: gt({ context: "verb, confirm button" })`Save`,
               onConfirm: (path) => void save(path),
