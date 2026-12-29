@@ -4,6 +4,8 @@ import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { memo, useState, useId, type ComponentProps } from "react";
 import { AssistantCitationSource } from "./AssistantCitationSource";
 import { findRevealRef } from "./markdownFindContext";
+import { type ExistingPlanFile, savePlanFile } from "@t3tools/client-runtime/state/save-plan-file";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -76,6 +78,7 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
   const [isSaveDialogOpen, setIsSaveDialogOpen] = useState(false);
   const [lastSavePath, setLastSavePath] = useState("");
   const [isSavingToWorkspace, setIsSavingToWorkspace] = useState(false);
+  const [existingFile, setExistingFile] = useState<ExistingPlanFile | null>(null);
   const writeProjectFile = useAtomCommand(projectEnvironment.writeFile, {
     reportFailure: false,
   });
@@ -131,10 +134,11 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
       );
       return;
     }
+    setExistingFile(null);
     setIsSaveDialogOpen(true);
   };
 
-  const handleSaveToWorkspace = (savePath: string) => {
+  const handleSaveToWorkspace = (savePath: string, replaces?: ExistingPlanFile) => {
     const relativePath = savePath.trim();
     if (!workspaceRoot || !readEnvironmentScope(environmentId, AuthFilesystemWriteScope)) {
       return;
@@ -150,15 +154,13 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
     setLastSavePath(savePath);
     setIsSavingToWorkspace(true);
     void (async () => {
-      const result = await writeProjectFile({
-        environmentId,
-        input: {
-          cwd: workspaceRoot,
-          relativePath,
-          contents: saveContents,
-        },
-      });
+      const input = { cwd: workspaceRoot, relativePath, contents: saveContents };
+      const { readFile } = projectEnvironment;
+      const access = { registry: appAtomRegistry, readFile, writeFile: writeProjectFile };
+      const result = await savePlanFile(access, { environmentId, input }, replaces);
       setIsSavingToWorkspace(false);
+      setExistingFile(result._tag === "FileExists" ? result : null);
+      if (result._tag === "FileExists") return;
       if (result._tag === "Success") {
         setIsSaveDialogOpen(false);
         toastManager.add({
@@ -288,6 +290,7 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
             workspaceRoot={workspaceRoot}
             canWriteFiles={canWriteFiles}
             saving={isSavingToWorkspace}
+            existingFile={existingFile}
             onCancel={() => setIsSaveDialogOpen(false)}
             onSave={handleSaveToWorkspace}
           />
@@ -303,6 +306,7 @@ function SavePlanToWorkspaceForm({
   workspaceRoot,
   canWriteFiles,
   saving,
+  existingFile,
   onCancel,
   onSave,
 }: {
@@ -311,8 +315,9 @@ function SavePlanToWorkspaceForm({
   workspaceRoot: string | undefined;
   canWriteFiles: boolean;
   saving: boolean;
+  existingFile: ExistingPlanFile | null;
   onCancel: () => void;
-  onSave: (path: string) => void;
+  onSave: (path: string, replaces?: ExistingPlanFile) => void;
 }) {
   const gt = useGT();
   const [savePath, setSavePath] = useState(initialPath);
@@ -360,6 +365,19 @@ function SavePlanToWorkspaceForm({
             disabled={saving}
           />
         </label>
+        {existingFile?.relativePath === savePath.trim() ? (
+          <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-destructive">
+            <T>A file already exists at this path.</T>
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={!canWriteFiles || saving}
+              onClick={() => onSave(savePath, existingFile)}
+            >
+              <T>Replace file</T>
+            </Button>
+          </div>
+        ) : null}
       </DialogPanel>
       <DialogFooter>
         <Button variant="outline" size="sm" onClick={onCancel} disabled={saving}>
