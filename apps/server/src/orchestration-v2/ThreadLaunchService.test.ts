@@ -1442,6 +1442,31 @@ it.live("the project folder chosen for a thread without its worktree takes every
   }),
 );
 
+it.live("a worktree launch in a repository without a commit says to make the first one", () =>
+  withGitRepo("launch-no-commit-", ({ tmp, git }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const repo = (yield* Path.Path).join(tmp, "empty");
+      yield* fs.makeDirectory(repo);
+      yield* git.execute({ operation: "launch-test", cwd: repo, args: ["init", "-b", "main"] });
+      const fixture = makeLaunchFixture({ workspaceRoot: repo });
+      yield* Effect.gen(function* () {
+        const launches = yield* ThreadLaunch.ThreadLaunchService;
+        const { threadId } = yield* launches.launch(
+          launchInput({
+            command: "launch:no-commit",
+            thread: "thread:no-commit",
+            workspace: { type: "worktree", baseRef: "main" },
+          }),
+        );
+        const error = yield* Effect.flip(sendMessage(threadId, "message:no-commit"));
+        assert(error._tag === "OrchestratorCommandRejectedError");
+        assert.include(String(error.cause), "make a first commit, then retry.");
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  ),
+);
+
 it.live("a thread archived during worktree setup holds the next message until Retry", () =>
   withGitRepo("launch-archive-setup-", ({ repo }) =>
     Effect.gen(function* () {
