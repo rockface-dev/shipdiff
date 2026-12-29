@@ -4,6 +4,7 @@ import {
 } from "@t3tools/client-runtime/environment-matrix";
 import {
   PHONE_ALERT_HOLD_DESCRIPTION,
+  phoneAlertHoldAway,
   phoneAlertHoldTargets,
 } from "@t3tools/client-runtime/phone-alert-hold";
 import { scopedSwitch } from "@t3tools/client-runtime/scoped-switch";
@@ -44,7 +45,8 @@ export function PhoneAlertHoldSetting() {
       updateSettings({ environmentId, input: { patch: { holdPhoneAlertsAtComputer: on } } }),
     );
     setSaving(null);
-    const failure = environmentWriteFailure(outcome, m);
+    const failed = [...outcome.failed, ...phoneAlertHoldAway(environments)];
+    const failure = environmentWriteFailure({ ...outcome, failed }, m);
     if (failure !== null) {
       toastManager.add({ type: "error", title: failure.title, description: failure.message });
     }
