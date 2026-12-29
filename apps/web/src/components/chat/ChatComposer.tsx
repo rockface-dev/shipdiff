@@ -100,7 +100,11 @@ import {
   type PastedSecretSource,
 } from "@t3tools/client-runtime/secret-request";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { isTriggerAtPromptStart, serializeComposerFileLink } from "@t3tools/shared/composerTrigger";
+import {
+  clearComposerCommandRest,
+  isTriggerAtPromptStart,
+  serializeComposerFileLink,
+} from "@t3tools/shared/composerTrigger";
 import {
   canFallbackLocalFileToPath,
   type FolderDropTarget,
@@ -1611,6 +1615,26 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       activePendingProgress ? activePendingProgress.customAnswer : prompt,
       composerTrigger,
     );
+  const replyTo = composerDraft?.replyTo ?? null;
+  // A send waits for compressing images, so they count as attached.
+  const holdsNoAttachedContext =
+    composerImages.length + composerFiles.length + allPreparingComposerImages.length === 0 &&
+    composerSendState.sendableTerminalContexts.length === 0 &&
+    composerPreviewAnnotations.length === 0 &&
+    composerReviewComments.length === 0 &&
+    composerThreadContexts.length === 0 &&
+    composerEnvironmentContexts.length === 0;
+  // What the send asks before it clears: only then may the menu leave its first row to Enter. Where
+  // plain Enter makes a new line it takes the row. A touch keyboard is not always seen to be open.
+  const enterClears =
+    slashCommandAtPromptStart &&
+    !composerRequiresModifier(settings.sendShortcut, prompt) &&
+    !isSoftwareKeyboardOpen &&
+    !hasSoftwareKeyboard &&
+    props.onFreshSession !== undefined &&
+    holdsNoAttachedContext &&
+    replyTo === null &&
+    clearComposerCommandRest(composerSendState.trimmedPrompt, selectedProvider) !== null;
   const compactSlashCommandAvailable =
     composerTrigger?.kind === "slash-command" &&
     !compactThreadUnavailable &&
@@ -1670,7 +1694,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     highlightedItemId: composerHighlightedItemId,
     currentSearchKey: composerMenuSearchKey,
     highlightedSearchKey: composerHighlightedSearchKey,
-    marksFirst: !isSlashDescriptionHit(composerTrigger, composerMenuItems[0]),
+    marksFirst: !isSlashDescriptionHit(composerTrigger, composerMenuItems[0], enterClears),
   });
   const activeComposerMenuItem =
     composerMenuItems.find((item) => item.id === activeComposerMenuItemId) ?? null;
@@ -3449,6 +3473,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       composerEditorRef,
       composerMenuItemsRef,
       activeComposerMenuItemRef,
+      enterClears,
       setComposerDraftPrompt,
       setComposerDraftThreadContexts,
       setComposerDraftEnvironmentContexts,
@@ -3615,15 +3640,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   );
   // An open question owns the space above the composer. Only a machine problem,
   // which is why an answer could not go through, stays beside it.
-  const replyTo = composerDraft?.replyTo ?? null;
-  // A send waits for compressing images, so they count as attached.
-  const holdsNoAttachedContext =
-    composerImages.length + composerFiles.length + allPreparingComposerImages.length === 0 &&
-    composerSendState.sendableTerminalContexts.length === 0 &&
-    composerPreviewAnnotations.length === 0 &&
-    composerReviewComments.length === 0 &&
-    composerThreadContexts.length === 0 &&
-    composerEnvironmentContexts.length === 0;
   const codexFeedbackOffered = selectedProvider === "codex" && multipleModelSelections === null;
   const commandRunsLocally = composerRunsDraftLocally({
     text: prompt,
@@ -3639,6 +3655,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       incomingPendingUserInputs.length === 0 &&
       !composerDraftHasNonPromptContent(composerDraft),
     freshSession: props.onFreshSession !== undefined,
+    driver: selectedProvider,
   });
   // `/feedback` runs with a pending reply too, which then stays in the bar.
   const feedbackRunsLocally =
