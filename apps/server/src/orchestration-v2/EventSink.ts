@@ -45,6 +45,7 @@ import * as SqlError from "effect/sql/SqlError";
 import { replayAndBufferProjectedLiveEvents } from "./LiveStreamBudget.ts";
 import type { UnsequencedProjectEvent } from "../persistence/OrchestrationEventStore.ts";
 import { projectStoredEventForWire } from "./WireProjection.ts";
+import { approvalItemForStorage } from "./approvalFileChange.ts";
 import { makeRunOutcomeRecorder, type RunOutcome } from "./RunMetrics.ts";
 
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
@@ -755,7 +756,7 @@ const layerBase: Layer.Layer<
             );
             if (event.type !== "turn-item.updated") return event;
             const payload = yield* turnItemPositions.normalize(
-              event.payload,
+              approvalItemForStorage(event.payload),
               event.payload.runId === null ? undefined : runOrdinals.get(event.payload.runId),
               event.payload.id === moveTurnItemToEnd,
             );

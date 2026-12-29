@@ -1,12 +1,14 @@
 import {
   type ApprovalTextPart,
-  approvalTextParts,
+  approvalCardParts,
 } from "@t3tools/client-runtime/state/thread-requests";
+import type { ProviderApprovalFileChange } from "@t3tools/contracts/providerPolicy";
 import { T, useGT, plural, part as gtPart } from "gt-react";
 import { useState } from "react";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
+import { ApprovalChangeLines } from "./ApprovalChangeLines";
 
 /**
  * What an approval asks to run, as it will run: characters a screen would not draw are shown by
@@ -17,8 +19,10 @@ export function ApprovalText({
   text,
   label,
   className,
+  change,
 }: {
   text: string;
+  change?: ProviderApprovalFileChange | undefined;
   label?: string;
   className?: string;
 }) {
@@ -26,12 +30,13 @@ export function ApprovalText({
   const locale = useFormattingLocale();
   const [clipped, setClipped] = useState(false);
   const [endClipped, setEndClipped] = useState(false);
-  const { parts, tail, hiddenLength } = approvalTextParts(text);
+  const { parts, tail, hiddenLength } = approvalCardParts(text, change);
   const cut = hiddenLength > 0;
   return (
     <>
       <ApprovalTextBox
         parts={parts}
+        lined={change !== undefined}
         label={label}
         className={className}
         detail={cut ? "cut" : "complete"}
@@ -50,6 +55,7 @@ export function ApprovalText({
           </span>
           <ApprovalTextBox
             parts={tail}
+            lined={change !== undefined}
             className={className}
             detail="end"
             fromEnd
@@ -72,6 +78,7 @@ export function ApprovalText({
 
 function ApprovalTextBox({
   parts,
+  lined,
   label,
   className,
   detail,
@@ -79,6 +86,7 @@ function ApprovalTextBox({
   onClipped,
 }: {
   parts: ReadonlyArray<ApprovalTextPart>;
+  lined: boolean;
   label?: string | undefined;
   className?: string | undefined;
   detail: "complete" | "cut" | "end";
@@ -105,7 +113,8 @@ function ApprovalTextBox({
       aria-keyshortcuts="Space Shift+Space"
       tabIndex={0}
     >
-      {parts.map((part, index) =>
+      {lined ? <ApprovalChangeLines parts={parts} /> : null}
+      {(lined ? [] : parts).map((part, index) =>
         part.named ? (
           // oxlint-disable-next-line react/no-array-index-key -- parts never reorder and two may read alike
           <span key={index} className="rounded-xs bg-warning-surface text-warning-foreground">

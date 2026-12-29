@@ -7,7 +7,7 @@ import type {
 } from "@t3tools/contracts/providerPolicy";
 import {
   type ApprovalTextPart,
-  approvalTextParts,
+  approvalCardParts,
   FULL_ACCESS_OVERRIDE_QUESTION,
   fullAccessOverrideExplanation,
   PROJECT_APPROVAL_LABEL,
@@ -22,6 +22,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
 import type { PendingApproval } from "@t3tools/client-runtime/work-log/thread-feed";
 import { useEnvironmentScope } from "../../state/session";
+import { ApprovalChangeLines } from "./ApprovalChangeLines";
 
 export interface PendingApprovalCardProps {
   readonly environmentId: EnvironmentId;
@@ -54,7 +55,10 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
   // T3 Code's own question reads as the app asking: a plain sentence, then what it names.
   const { pushHooks } = props.approval;
   const detail =
-    !pushHooks && props.approval.detail ? approvalTextParts(props.approval.detail) : null;
+    !pushHooks && props.approval.detail
+      ? approvalCardParts(props.approval.detail, props.approval.fileChange)
+      : null;
+  const lined = props.approval.fileChange !== undefined;
   return (
     <View className="gap-2.5 rounded-[20px] border border-border bg-card-alt p-4">
       <Text className="font-t3-bold text-2xs tracking-[1.1px] text-foreground-secondary">
@@ -80,7 +84,7 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
         </View>
       ) : detail ? (
         <>
-          <ApprovalTextScroll parts={detail.parts} />
+          <ApprovalTextScroll parts={detail.parts} lined={lined} />
           {detail.hiddenLength > 0 ? (
             <>
               <Text className="font-sans text-xs leading-normal text-warning-foreground">
@@ -92,7 +96,7 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
                   },
                 )} The text ends with:`}
               </Text>
-              <ApprovalTextScroll parts={detail.tail} fromEnd />
+              <ApprovalTextScroll parts={detail.tail} lined={lined} fromEnd />
             </>
           ) : null}
         </>
@@ -164,6 +168,7 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
  */
 function ApprovalTextScroll(props: {
   readonly parts: ReadonlyArray<ApprovalTextPart>;
+  readonly lined: boolean;
   readonly fromEnd?: boolean;
 }) {
   const box = useRef<ComponentRef<typeof ScrollView>>(null);
@@ -177,7 +182,11 @@ function ApprovalTextScroll(props: {
         props.fromEnd ? () => box.current?.scrollToEnd({ animated: false }) : undefined
       }
     >
-      <ApprovalTextParts parts={props.parts} />
+      {props.lined ? (
+        <ApprovalChangeLines parts={props.parts} />
+      ) : (
+        <ApprovalTextParts parts={props.parts} />
+      )}
     </ScrollView>
   );
 }
