@@ -140,6 +140,12 @@ import { TURN_FOLD_CLASSIFICATION_TEXT_MAX_CHARS } from "@t3tools/shared/turnFol
 import { threadHtmlRenderAttachmentIds } from "../attachmentStore.ts";
 import { DELEGATED_TASK_MESSAGE_CONDITION } from "./delegatedTaskMessage.ts";
 import {
+  deletedThreadsAtWorkSince,
+  leftFoldersAtWorkSince,
+  scopePayloadWithLeftFolders,
+  startedLineage,
+} from "./deletedThreadWork.ts";
+import {
   DEFERRED_COMMAND_MESSAGE_CONDITION,
   JAVASCRIPT_TRIM_WHITESPACE,
 } from "./deferredCommandMessage.ts";
@@ -1419,8 +1425,13 @@ export interface ProjectionStoreV2Shape {
   readonly getCheckpointContext: (
     threadId: ThreadId,
   ) => Effect.Effect<ProjectionCheckpointContext, ProjectionStoreV2Error>;
-  /** Every thread's checkpoint scope folders, unordered, read at once for restore checks. */
-  readonly getCheckpointScopeCwds: () => Effect.Effect<
+  /**
+   * Every thread's checkpoint scope folders, unordered, read at once for restore checks. With them
+   * the folders it has left since, where it still worked after `restoredTo`.
+   */
+  readonly getCheckpointScopeCwds: (
+    restoredTo?: DateTime.Utc,
+  ) => Effect.Effect<
     ReadonlyMap<ThreadId, ReadonlyArray<{ readonly cwd: string }>>,
     ProjectionStoreV2Error
   >;
@@ -1431,6 +1442,8 @@ export interface ProjectionStoreV2Shape {
   readonly getRestoreIsolationThreads: (
     threadId: ThreadId,
     worktreePath: string,
+    /** Deleted threads that worked after this time are listed too. */
+    restoredTo?: DateTime.Utc,
   ) => Effect.Effect<
     {
       readonly threads: ReadonlyArray<RestoreIsolationThread>;
@@ -4672,7 +4685,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ordinal_within_parent = excluded.ordinal_within_parent,
                 advances_app_run_count = excluded.advances_app_run_count,
                 created_at = excluded.created_at,
-                payload_json = excluded.payload_json
+                payload_json = ${scopePayloadWithLeftFolders(sql)}
             `);
               break;
             }
@@ -16349,17 +16362,18 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
       );
 
-    const getCheckpointScopeCwds: ProjectionStoreV2Shape["getCheckpointScopeCwds"] = () =>
+    const getCheckpointScopeCwds: ProjectionStoreV2Shape["getCheckpointScopeCwds"] = (restoredTo) =>
       sql<{ readonly thread_id: ThreadId; readonly cwd: string }>`
         SELECT thread_id, json_extract(payload_json, '$.cwd') AS cwd
         FROM orchestration_v2_projection_checkpoint_scopes
+        UNION ALL ${leftFoldersAtWorkSince(sql, restoredTo)}
       `.pipe(
         Effect.map((rows) => Map.groupBy(rows, (row) => row.thread_id)),
         Effect.mapError(shellSnapshotReadError),
       );
 
     const getRestoreIsolationThreads = Effect.fn("ProjectionStore.getRestoreIsolationThreads")(
-      function* (threadId: ThreadId, worktreePath: string) {
+      function* (threadId: ThreadId, worktreePath: string, restoredTo?: DateTime.Utc) {
         const { rows, peerRows } = yield* sql.withTransaction(
           Effect.gen(function* () {
             const rows = yield* sql<{
@@ -16368,10 +16382,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             }>`
               SELECT t.thread_id, t.project_id,
                 json_extract(t.payload_json, '$.worktreePath') AS worktree_path,
-                json_extract(t.payload_json, '$.lineage.parentThreadId') AS parent_thread_id,
-                json_extract(t.payload_json, '$.lineage.relationshipToParent') AS relationship_to_parent
+                ${startedLineage(sql, "t", "parentThreadId")} AS parent_thread_id,
+                ${startedLineage(sql, "t", "relationshipToParent")} AS relationship_to_parent
               FROM orchestration_v2_projection_threads t
               WHERE t.deleted_at IS NULL
+                OR t.thread_id IN (${deletedThreadsAtWorkSince(sql, threadId, restoredTo)})
               ORDER BY t.archived_at IS NOT NULL, t.updated_at ASC, t.thread_id ASC
             `;
             const peerIds = rows
