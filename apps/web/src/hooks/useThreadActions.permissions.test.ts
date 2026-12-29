@@ -671,6 +671,16 @@ describe("thread action permissions", () => {
     expect(state.requests.map((request) => request.action)).toEqual(["stopSession", "delete"]);
   });
 
+  it("names the thread in the worktree question when it is one of several", async () => {
+    seedWorktreeThread();
+    const title = state.threads.find(({ id }) => id === target.threadId)!.title;
+    state.confirm.mockResolvedValue(false);
+    await useThreadActions().deleteThread(target);
+    await useThreadActions().deleteThread(target, { deletedThreadKeys: new Set() });
+    const [alone, ofSeveral] = state.confirm.mock.calls.map(([question]) => question.split("\n"));
+    expect(ofSeveral).toEqual([`“${title}”`, ...alone!]);
+  });
+
   it("names the uncommitted and ignored files a worktree takes along", async () => {
     seedWorktreeThread();
     state.uncommittedFiles = [{ path: "app.txt" }];
