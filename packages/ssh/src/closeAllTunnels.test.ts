@@ -98,6 +98,15 @@ it.effect("closing every tunnel leaves the remote servers running; ending the ap
       // An install that fails keeps this app, and its windows connect again.
       yield* connect;
       assert.deepEqual(taken(), ["one launch", "one open", "two launch", "two open"]);
+
+      // A quit stops them before the scope ends, and only once.
+      yield* manager.stopAllServers;
+      assert.deepEqual(taken(), ["one close", "one stop", "two close", "two stop"]);
+      yield* manager.stopAllServers;
+      assert.deepEqual(taken(), []);
+
+      yield* connect;
+      assert.deepEqual(taken(), ["one launch", "one open", "two launch", "two open"]);
     }).pipe(Effect.provide(layer), Effect.scoped);
 
     assert.deepEqual(taken(), ["one close", "one stop", "two close", "two stop"]);
