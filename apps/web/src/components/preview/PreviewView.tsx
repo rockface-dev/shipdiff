@@ -588,6 +588,12 @@ export function PreviewView({
   const desktopCall = (op: ((tabId: string) => Promise<void>) | undefined) => () => {
     if (op && runtimeTabId) void op(runtimeTabId).catch(() => undefined);
   };
+  const sayNotCleared = () => {
+    toastManager.add({
+      type: "error",
+      title: gt`Could not clear ${{ name: activeProfileName }}'s data`,
+    });
+  };
   const moreMenuActions: PreviewMoreMenuActions | null = serverOwnsRendering
     ? {
         // The desktop asks before leaving a page that blocks unload; the server asks only viewers.
@@ -622,11 +628,11 @@ export function PreviewView({
           clearCookies: () =>
             void previewBridge
               ?.clearCookies(threadRef.environmentId, activeProfileId)
-              .catch(() => undefined),
+              .catch(sayNotCleared),
           clearCache: () =>
             void previewBridge
               ?.clearCache(threadRef.environmentId, activeProfileId)
-              .catch(() => undefined),
+              .catch(sayNotCleared),
           openDevTools: desktopCall((id) => toggleDesktopTabDevTools(threadRef, id)),
           toggleNativePictureInPicture: () => handleNativePictureInPicture(),
           ...(canFindInPage ? { find: handleFind } : {}),
