@@ -73,6 +73,7 @@ import {
   inspectIndex,
 } from "./gitIndexStat.ts";
 import * as CheckpointTargetedRestore from "./checkpointTargetedRestore.ts";
+import { KEEP_ENV_FILES } from "./restoreKeepsEnv.ts";
 import { releaseIndexLock } from "./gitIndexLock.ts";
 import { indexRefreshCreatedAt } from "./gitIndexRefreshCopy.ts";
 import { EXCLUDE_NUL_FILES, isNulFileFailure } from "./gitNulFiles.ts";
@@ -4225,10 +4226,12 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           }
         }
       }
+      // No checkpoint holds an ignored .env, and restoring .gitignore can make one look like any
+      // new file, now or at the next restore. So env files stay, even one that the turn made.
       const clean = execute({
         operation,
         cwd: input.cwd,
-        args: [...longPaths, "clean", "-fd", ...keepDeviceFiles, "--", ...scope],
+        args: [...longPaths, "clean", "-fd", ...keepDeviceFiles, ...KEEP_ENV_FILES, "--", ...scope],
         env: { LC_ALL: "C" },
         allowNonZeroExit: true,
         onSpawn,
@@ -4247,7 +4250,15 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         const remaining = yield* execute({
           operation,
           cwd: input.cwd,
-          args: [...longPaths, "clean", "-dn", ...keepDeviceFiles, "--", ...scope],
+          args: [
+            ...longPaths,
+            "clean",
+            "-dn",
+            ...keepDeviceFiles,
+            ...KEEP_ENV_FILES,
+            "--",
+            ...scope,
+          ],
           env: { LC_ALL: "C" },
         });
         if (/^Would remove /m.test(remaining.stdout)) {
