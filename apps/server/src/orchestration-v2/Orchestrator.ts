@@ -18384,6 +18384,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             path,
             fileSystem,
             projections: projectionStore,
+            restoredTo: targetCheckpoint.capturedAt,
           },
         ).pipe(
           Effect.mapError(
