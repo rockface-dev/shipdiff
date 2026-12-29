@@ -124,6 +124,12 @@ import { persist, type PersistStorage, type StorageValue } from "zustand/middlew
 import { useShallow } from "zustand/react/shallow";
 import { draftModelSelectionApplies } from "./lib/chatThreadActions";
 import { createComposerDraftImageStorage } from "./lib/composerDraftImageStorage";
+import {
+  keepPicturesWithoutBytes,
+  mergeWithPictures,
+  pictureWithoutBytes,
+  recordEveryPicture,
+} from "./lib/keptPictures";
 import { createDeferredStorage, createMemoryStorage, mergeTabRecord } from "./lib/storage";
 import { getDefaultServerModel } from "./providerModels";
 import {
@@ -261,7 +267,11 @@ function serializeComposerDraftState(value: StorageValue<ComposerPersistState>):
     ),
   );
   const merged =
-    stored && baseline ? mergeComposerDraftStates(stored, local, baseline, cleared) : local;
+    stored && baseline
+      ? mergeWithPictures(stored, local, baseline, (saved, before) =>
+          mergeComposerDraftStates(saved, local, before, cleared),
+        )
+      : local;
   const { state, images } = composerDraftImages.extract(merged);
   const text = JSON.stringify({ state, version: value.version });
   composerDraftPendingWrite = { text, local, merged, images, cleared };
@@ -2607,6 +2617,8 @@ export function partializeComposerDraftStoreState(
         attachments = draft.images.flatMap(({ id }) => byId.get(id) ?? []);
       }
     }
+    attachments = recordEveryPicture(draft, attachments);
+    if (baseline) keepPicturesWithoutBytes(draft.images, attachments, true);
     const hasModelData =
       Object.keys(draft.modelSelectionByProvider).length > 0 || draft.activeProvider !== null;
     if (
@@ -2846,6 +2858,7 @@ function verifyPersistedAttachments(
         nonPersistedImageIds.push(image.id);
       }
     }
+    keepPicturesWithoutBytes(current.images, confirmedAttachments);
     const nextDraft: ComposerThreadDraftState = {
       ...current,
       persistedAttachments,
@@ -2894,7 +2907,7 @@ function hydratePersistedComposerImageAttachment(
   const header = commaIndex === -1 ? attachment.dataUrl : attachment.dataUrl.slice(0, commaIndex);
   const payload = commaIndex === -1 ? "" : attachment.dataUrl.slice(commaIndex + 1);
   if (payload.length === 0) {
-    return null;
+    return pictureWithoutBytes(attachment);
   }
   try {
     const isBase64 = header.includes(";base64");
@@ -4815,6 +4828,9 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             return;
           }
           composerDraftClearedKeys.add(threadKey);
+          if (options?.keepSavedUntil) {
+            keepPicturesWithoutBytes(current.images, current.persistedAttachments);
+          }
           const nextDraft: ComposerThreadDraftState = {
             ...current,
             ...composerDraftContent(createEmptyThreadDraft()),
