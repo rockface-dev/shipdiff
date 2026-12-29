@@ -1368,19 +1368,18 @@ function delegatedTaskTerminalStatus(
 
 /**
  * Failed worktree setup keeps the queue held so queued messages cannot start in the project checkout.
- * A run that started had its worktree, so ending it later is not a failed setup.
+ * A run that started had its worktree, so ending it later is not a failed setup. New messages stop
+ * waiting for a setup once later work has run past it, so the queue does too.
  */
 function worktreeSetupPending(
   projection: Pick<OrchestrationV2ThreadProjection, "thread" | "runs">,
 ): boolean {
+  const latest = latestExecutedRun(projection.runs);
   return (
     projection.thread.worktreePath === null &&
-    projection.runs.some(
-      (run) =>
-        (run.status === "failed" || run.status === "interrupted") &&
-        run.startedAt === null &&
-        run.workspacePreparation?.type === "worktree",
-    )
+    (latest?.status === "failed" || latest?.status === "interrupted") &&
+    latest.startedAt === null &&
+    latest.workspacePreparation?.type === "worktree"
   );
 }
 
@@ -20580,15 +20579,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ? projection.thread.providerInstanceId
             : queuedRunModelSelection(projection, nextRun).instanceId;
         yield* ensureQueueProviderAvailable(command, projection, nextInstanceId);
-        // A later run can finish while an older worktree setup still blocks the queue.
-        if (
-          thread.worktreePath === null &&
-          worktreeSetupPending(
-            yield* loadProjectionForCommand(command, ["runs"], {
-              runStatuses: ["failed", "interrupted"],
-            }),
-          )
-        ) {
+        if (worktreeSetupPending(projection)) {
           return yield* new OrchestratorDispatchError({
             commandId: command.commandId,
             commandType: command.type,

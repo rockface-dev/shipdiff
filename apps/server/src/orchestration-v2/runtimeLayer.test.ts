@@ -4669,7 +4669,6 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const eventSink = yield* EventSink.EventSinkV2;
       const dispatcherId = ThreadId.make("runtime-layer-held-queue-worktree");
       const dispatcher = yield* queueTestThread(dispatcherId);
-      const witness = yield* queueTestThread(ThreadId.make("runtime-layer-held-queue-witness"));
       yield* dispatcher.send("setup", "agent", true);
       yield* dispatcher.send("/compact", "agent", false);
       yield* dispatcher.end("setup", "failed", "", {
@@ -4678,10 +4677,6 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       });
       yield* dispatcher.awaitHeld("/compact");
       assert.isTrue((yield* dispatcher.runFor("/compact")).queueHeld);
-      yield* dispatcher.send("tick", "agent", true);
-      assert.equal((yield* dispatcher.runFor("tick")).status, "starting");
-      yield* witness.send("active", "agent", true);
-      yield* witness.send("queued", "agent", false);
       // The failed setup never produced the thread's worktree.
       const { thread } = yield* orchestrator.getThreadProjection(dispatcherId);
       yield* eventSink.write({
@@ -4695,12 +4690,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           },
         ],
       });
-      yield* dispatcher.end("tick", "completed");
-      // One listener handles every thread's completions in order, so the witness starting
-      // means the tick's completion was handled too.
-      yield* witness.end("active", "completed");
-      assert.equal(yield* Queue.take(witness.startedRunIds), (yield* witness.runFor("queued")).id);
-      assert.isTrue((yield* dispatcher.runFor("/compact")).queueHeld);
+      yield* dispatcher.send("tick", "agent", true);
+      assert.include(yield* dispatcher.runFor("tick"), { status: "queued", queueHeld: true });
       const resume = yield* orchestrator
         .dispatch({
           type: "queue.resume",
@@ -4715,11 +4706,152 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           commandId: CommandId.make(`${dispatcherId}:send-now`),
           threadId: dispatcherId,
           queuedRunId: (yield* dispatcher.runFor("/compact")).id,
-          targetRunId: (yield* dispatcher.runFor("tick")).id,
+          targetRunId: (yield* dispatcher.runFor("setup")).id,
         })
         .pipe(Effect.flip);
       assert.include(String(sendNow.cause), "Retry worktree setup");
       assert.isTrue((yield* dispatcher.runFor("/compact")).queueHeld);
+    }),
+  );
+
+  // The setup fails and holds two messages. The person binds a worktree by hand, a turn works
+  // there and fails, and the person switches the thread to the project checkout.
+  const heldPastFailedSetup = Effect.fnUntraced(function* (name: string) {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threadId = ThreadId.make(`runtime-layer-held-past-setup:${name}`);
+    const checkoutRoot = `${process.cwd()}/src`;
+    yield* seedProject({
+      projectId: ProjectId.make(`${threadId}:project`),
+      title: "Checkout",
+      workspaceRoot: checkoutRoot,
+      defaultModelSelection: null,
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
+    const queue = yield* queueTestThread(threadId);
+    const bind = (step: string, worktreePath: string | null) =>
+      orchestrator.dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make(`${threadId}:${step}`),
+        threadId,
+        worktreePath,
+      });
+    const failSetup = (step: string) =>
+      Effect.gen(function* () {
+        yield* orchestrator.dispatch({
+          type: "prepared-run.fail",
+          commandId: CommandId.make(`${threadId}:${step}`),
+          threadId,
+          runId: (yield* queue.runFor("first")).id,
+          failure: {
+            class: "validation_error",
+            message: "git worktree add failed (ref_not_found)",
+            code: null,
+            retryable: false,
+          },
+        });
+        yield* TestClock.adjust("1 second");
+      });
+    const resume = (step: string) =>
+      orchestrator.dispatch({
+        type: "queue.resume",
+        commandId: CommandId.make(`${threadId}:${step}`),
+        threadId,
+      });
+    yield* bind("unbound", null);
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      createdBy: "user",
+      creationSource: "web",
+      commandId: CommandId.make(`${threadId}:message:first`),
+      threadId,
+      messageId: MessageId.make(`${threadId}:message:first`),
+      text: "first",
+      attachments: [],
+      modelSelection,
+      dispatchMode: {
+        type: "defer_start",
+        workspaceStrategy: { type: "worktree", baseRef: "main" },
+      },
+    });
+    yield* failSetup("setup-failed");
+    yield* queue.send("agent", "agent", true);
+    yield* queue.send("user", "user", true);
+    for (const key of ["agent", "user"]) {
+      assert.include(yield* queue.runFor(key), { status: "queued", queueHeld: true });
+    }
+    assert.include(String((yield* Effect.flip(resume("refused"))).cause), "Retry worktree setup");
+
+    yield* bind("bound", process.cwd());
+    yield* queue.send("work", "agent", true);
+    yield* queue.end("work", "failed");
+    yield* TestClock.adjust("1 second");
+    yield* bind("checkout", null);
+    return { ...queue, orchestrator, threadId, checkoutRoot, failSetup, resume };
+  });
+
+  it.effect.each([
+    { release: "a completed turn", order: ["later", "agent"], held: ["user"] },
+    { release: "a new message", order: ["later", "agent", "user"], held: [] },
+    { release: "Resume", order: ["agent", "user"], held: [] },
+    { release: "Send now", order: ["user", "agent"], held: [] },
+  ])("$release sends messages held since a worktree setup that later work ran past", (scenario) =>
+    Effect.gen(function* () {
+      const { release, order, held } = scenario;
+      const thread = yield* heldPastFailedSetup(release);
+      const { orchestrator, threadId } = thread;
+      if (release === "Resume") yield* thread.resume("resume");
+      else if (release === "Send now") {
+        yield* orchestrator.dispatch({
+          type: "queued-run.start",
+          commandId: CommandId.make(`${threadId}:send-now`),
+          threadId,
+          runId: (yield* thread.runFor("user")).id,
+        });
+      } else yield* thread.send("later", release === "a new message" ? "user" : "agent", true);
+      for (const key of order) {
+        // Only a start from the queue is an update; "later" started as it was sent.
+        if (key !== "later") {
+          assert.equal(yield* Queue.take(thread.startedRunIds), (yield* thread.runFor(key)).id);
+        }
+        assert.equal((yield* thread.runFor(key)).status, "starting");
+        yield* thread.end(key, "completed");
+        yield* TestClock.adjust("1 second");
+      }
+      yield* orchestrator.resumeQueuedRuns;
+      assert.equal(yield* Queue.size(thread.startedRunIds), 0, "nothing starts a second time");
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      assert.lengthOf(projection.runs, 4 + (order.includes("later") ? 1 : 0));
+      for (const key of ["agent", "user"]) {
+        const run = yield* thread.runFor(key);
+        if (held.includes(key)) {
+          assert.include(run, { status: "queued", queueHeld: true });
+          continue;
+        }
+        const node = projection.nodes.find((candidate) => candidate.id === run.rootNodeId);
+        const scope = projection.checkpointScopes.find(({ id }) => id === node?.checkpointScopeId);
+        assert.equal(scope?.cwd, thread.checkoutRoot);
+      }
+    }),
+  );
+
+  it.effect("a worktree setup retried after later work holds the queue when it fails again", () =>
+    Effect.gen(function* () {
+      const thread = yield* heldPastFailedSetup("retry");
+      const { orchestrator, threadId } = thread;
+      yield* orchestrator.dispatch({
+        type: "prepared-run.retry",
+        commandId: CommandId.make(`${threadId}:retry`),
+        threadId,
+        runId: (yield* thread.runFor("first")).id,
+      });
+      yield* thread.failSetup("setup-failed-again");
+      yield* thread.send("later", "user", true);
+      const refused = yield* Effect.flip(thread.resume("refused-again"));
+      assert.include(String(refused.cause), "Retry worktree setup");
+      for (const key of ["agent", "user", "later"]) {
+        assert.include(yield* thread.runFor(key), { status: "queued", queueHeld: true });
+      }
+      assert.equal(yield* Queue.size(thread.startedRunIds), 0);
     }),
   );
 
