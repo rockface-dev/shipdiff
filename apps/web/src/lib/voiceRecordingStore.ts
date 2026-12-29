@@ -14,6 +14,16 @@ interface StoredRecording {
   readonly savedAt: number;
 }
 
+/** A pasted text shares its name (`pasted-text.txt`) with those of other drafts, so its id is the key. */
+interface StoredFileOwner {
+  readonly id?: string;
+  readonly name: string;
+  readonly source?: object | undefined;
+}
+
+const storedFileKey = ({ id, name, source }: StoredFileOwner): string =>
+  id && source && "_tag" in source && source._tag === "pasted-text" ? id : name;
+
 let database: Promise<IDBDatabase> | undefined;
 
 function openDatabase() {
@@ -56,14 +66,14 @@ async function withStore<A>(
 function referencedRecordingNames(): Set<string> {
   const names = new Set<string>();
   for (const draft of Object.values(useComposerDraftStore.getState().draftsByThreadKey)) {
-    for (const file of draft.files) names.add(file.name);
+    for (const file of draft.files) names.add(storedFileKey(file));
   }
   // Other tabs' drafts reach this tab only through storage.
   for (const draft of readStoredComposerDrafts()) {
-    for (const file of draft.files ?? []) names.add(file.name);
+    for (const file of draft.files ?? []) names.add(storedFileKey(file));
   }
   for (const entry of usePromptStashStore.getState().entries) {
-    for (const file of entry.files ?? []) names.add(file.name);
+    for (const file of entry.files ?? []) names.add(storedFileKey(file));
   }
   return names;
 }
@@ -85,22 +95,21 @@ async function pruneRecordings(now: number): Promise<void> {
 }
 
 /** Recording names are unique (`recording-<ms>.wav`), so the name keys the bytes. */
-export function saveVoiceRecording(file: File): void {
+export function saveVoiceRecording(file: File, key = file.name): void {
   if (typeof indexedDB === "undefined") return;
   const now = Date.now();
   const entry: StoredRecording = { file, savedAt: now };
-  void withStore("readwrite", (store) => store.put(entry, file.name))
+  void withStore("readwrite", (store) => store.put(entry, key))
     .then(() => pruneRecordings(now))
     .catch(() => undefined);
 }
 
-export async function readVoiceRecording(file: {
-  readonly name: string;
-  readonly sizeBytes: number;
-}): Promise<File | null> {
+export async function readVoiceRecording(
+  file: StoredFileOwner & { readonly sizeBytes: number },
+): Promise<File | null> {
   if (typeof indexedDB === "undefined") return null;
   try {
-    const entry = (await withStore("readonly", (store) => store.get(file.name))) as
+    const entry = (await withStore("readonly", (store) => store.get(storedFileKey(file)))) as
       | StoredRecording
       | undefined;
     return entry?.file instanceof File && entry.file.size === file.sizeBytes ? entry.file : null;
