@@ -445,7 +445,7 @@ export async function prepareQueuedEditAttachments(input: {
   readonly readImage: (file: File) => Promise<string>;
 }) {
   const files = input.files.length === 0 ? [] : await input.uploadFiles(input.files);
-  if (files.length !== input.files.length)
+  if (files.length !== input.files.length || input.images.some(({ file }) => file.size === 0))
     throw new Error((await getMessages())(msg("Retry or remove failed uploads before saving.")));
   const images = await Promise.all(
     input.images.map(async (image) => ({
