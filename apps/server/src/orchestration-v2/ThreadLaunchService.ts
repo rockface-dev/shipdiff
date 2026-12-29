@@ -221,11 +221,15 @@ export class ThreadLaunchBaseRefError extends Schema.TaggedError<ThreadLaunchBas
     projectTitle: Schema.String,
     workspaceRoot: Schema.String,
     baseRef: Schema.String,
+    noCommitYet: Schema.optional(Schema.Boolean),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
   override get message(): string {
-    return `Base ref "${this.baseRef}" does not resolve to a commit in project "${this.projectTitle}" (${this.workspaceRoot}).`;
+    const next = this.noCommitYet
+      ? " The checked-out branch has no commit yet: make a first commit, then retry."
+      : "";
+    return `Base ref "${this.baseRef}" does not resolve to a commit in project "${this.projectTitle}" (${this.workspaceRoot}).${next}`;
   }
 }
 
@@ -1028,14 +1032,20 @@ const make = Effect.gen(function* () {
                   Effect.catchIf(
                     (error) => error.reason === "ref_not_found",
                     (cause) =>
-                      Effect.fail(
-                        new ThreadLaunchBaseRefError({
-                          projectId: project.id,
-                          projectTitle: project.title,
-                          workspaceRoot: project.workspaceRoot,
-                          baseRef: requestedBaseRef,
-                          cause,
-                        }),
+                      git.hasCommit({ cwd: project.workspaceRoot, refName: "HEAD" }).pipe(
+                        Effect.orElseSucceed(() => true),
+                        Effect.flatMap((hasCommit) =>
+                          Effect.fail(
+                            new ThreadLaunchBaseRefError({
+                              projectId: project.id,
+                              projectTitle: project.title,
+                              workspaceRoot: project.workspaceRoot,
+                              baseRef: requestedBaseRef,
+                              noCommitYet: !hasCommit,
+                              cause,
+                            }),
+                          ),
+                        ),
                       ),
                   ),
                   Effect.mapError(mapError(input, "provision-worktree", threadId)),
