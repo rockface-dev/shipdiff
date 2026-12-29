@@ -21,6 +21,7 @@ import {
   createProjectHasThreadsAtom,
   createThreadEnvironmentAtoms,
   createThreadFamilyAtoms,
+  goalReachesTurn,
   resolveListedAncestorThreadRef,
   unloadedOlderSettledCount,
 } from "@t3tools/client-runtime/state/threads";
@@ -435,7 +436,8 @@ export function sendMessage(
           running,
           alternateModifier: false,
           activeTurnDefault: readPreferences().followUpBehavior,
-          ...(input.canSteer === undefined ? {} : { canSteer: input.canSteer }),
+          canSteer:
+            input.canSteer !== false || goalReachesTurn(thread.projection.thread, input.text),
         });
   const runtimeMode = settings.runtimeMode ?? thread.projection.thread.runtimeMode;
   const interactionMode = thread.projection.thread.interactionMode;
