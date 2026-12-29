@@ -264,6 +264,8 @@ export interface FakeThread {
   readonly runs: ReadonlyArray<OrchestrationV2Run>;
   readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
   readonly runtimeRequests?: OrchestrationV2ThreadProjection["runtimeRequests"];
+  /** A stricter mode the server keeps for the next message. */
+  readonly nextRuntimeMode?: OrchestrationV2ThreadShell["nextRuntimeMode"];
 }
 
 /** A thread of `turns` user prompts, each answered in markdown with a list and inline code. */
@@ -305,6 +307,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     providerInstanceId: modelSelection.instanceId,
     modelSelection,
     runtimeMode: "full-access",
+    ...(thread.nextRuntimeMode ? { nextRuntimeMode: thread.nextRuntimeMode } : {}),
     interactionMode: "default",
     branch: "main",
     worktreePath: null,

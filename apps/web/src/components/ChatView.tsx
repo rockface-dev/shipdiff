@@ -75,7 +75,11 @@ import {
   deriveProactiveSubagentsKey,
   hasActiveFamilySubagents,
 } from "./chat/threadSubagentsPanel.logic";
-import { subagentRequest } from "@t3tools/client-runtime/state/threads";
+import {
+  changesRuntimeMode,
+  chosenRuntimeMode,
+  subagentRequest,
+} from "@t3tools/client-runtime/state/threads";
 import { usePendingThreadRequests } from "./chat/usePendingThreadRequests";
 import { createWorktreeWhileTyping } from "@t3tools/client-runtime/state/vcs";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
@@ -1221,7 +1225,7 @@ export default function ChatView(props: ChatViewProps) {
     .settings.defaultRuntimeMode;
   const runtimeMode =
     composerRuntimeMode ??
-    (isServerThread ? activeThread?.runtimeMode : undefined) ??
+    (isServerThread && activeThread ? chosenRuntimeMode(activeThread) : undefined) ??
     defaultRuntimeMode;
   const isLocalDraftThread = !isServerThread && localDraftThread !== undefined;
   const canCheckoutPullRequestIntoThread = canWriteSourceControl && isLocalDraftThread;
@@ -2561,7 +2565,7 @@ export default function ChatView(props: ChatViewProps) {
       }
     }
 
-    if (input.runtimeMode !== serverThread.runtimeMode) {
+    if (changesRuntimeMode(serverThread, input.runtimeMode)) {
       result = mapAtomCommandResult(
         await setThreadRuntimeMode({
           environmentId,

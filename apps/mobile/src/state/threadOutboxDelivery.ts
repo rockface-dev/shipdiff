@@ -15,7 +15,11 @@ import {
   awaitAtomResult,
   reportAtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
-import { threadFamilyRead, type ThreadFamilyRead } from "@t3tools/client-runtime/state/threads";
+import {
+  changesRuntimeMode,
+  threadFamilyRead,
+  type ThreadFamilyRead,
+} from "@t3tools/client-runtime/state/threads";
 import { currentThreadGroup } from "@t3tools/client-runtime/state/thread-groups";
 import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
 import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
@@ -952,7 +956,7 @@ export function createThreadOutboxDelivery(): {
       return yield* restoreQueuedMessage(queuedMessage, runtimeModeDenial);
     }
 
-    if (settings.runtimeMode !== thread.runtimeMode) {
+    if (changesRuntimeMode(thread, settings.runtimeMode)) {
       if (!hasAccess()) return;
       const runtimeResult = yield* deliveryCommand(threadEnvironment.setRuntimeMode, {
         environmentId: queuedMessage.environmentId,
@@ -1551,11 +1555,12 @@ export function createThreadOutboxDelivery(): {
       if (!(yield* confirmQueued(nextQueuedMessage))) return;
       // An editor that took the message after confirmation owns it; that is not a failure.
       if (isEditingQueuedMessage(messageId)) return;
+      // Read again: another device can have chosen a stricter mode during the confirmation.
+      const liveThread = findThread(
+        appAtomRegistry.get(environmentThreadShells.threadShellsAtom),
+        nextQueuedMessage,
+      );
       if (deliveryAction === "send") {
-        const liveThread = findThread(
-          appAtomRegistry.get(environmentThreadShells.threadShellsAtom),
-          nextQueuedMessage,
-        );
         const liveDeliveryAction = resolveThreadOutboxDeliveryAction({
           isCreation: creation !== undefined,
           threadExists: liveThread !== undefined && !resendLaunch,
@@ -1582,8 +1587,8 @@ export function createThreadOutboxDelivery(): {
           ? sendQueuedCreation(nextQueuedMessage, creation, creationProjectCwd)
           : removeQueuedMessage("[thread-outbox] dropped pending task for a missing project");
       }
-      return yield* thread !== undefined
-        ? sendQueuedMessage(nextQueuedMessage, thread)
+      return yield* liveThread !== undefined
+        ? sendQueuedMessage(nextQueuedMessage, liveThread)
         : retryDelivery;
     });
     return { _tag: "Dispatch", messageId, run };

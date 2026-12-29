@@ -236,6 +236,11 @@ import {
   isUnreadSteer,
   isUndeliveredMailboxSteer,
 } from "./NotificationMailbox.ts";
+import {
+  makeKeptRuntimeModes,
+  turnLacksChosenMode,
+  withoutKeptRuntimeMode,
+} from "./keptRuntimeMode.ts";
 import { EventSinkV2, type ReactorEventStream } from "./EventSink.ts";
 import {
   decideGuestMessageSend,
@@ -3358,6 +3363,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const queuedMessage = projection.messages.find(
         (candidate) => candidate.id === storedQueuedRun.userMessageId,
       );
+      // The last run ended after its kept mode was looked at; its end starts the queue again.
+      if (
+        projection.thread.nextRuntimeMode !== undefined &&
+        !(queuedMessage && isBufferedProviderNotification(queuedMessage))
+      ) {
+        return;
+      }
       const modelSelection = queuedRunModelSelection(projection, storedQueuedRun);
       const queuedRun = {
         ...storedQueuedRun,
@@ -4305,9 +4317,28 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
   );
 
+  const keptRuntimeModes = makeKeptRuntimeModes({
+    projections: projectionStore,
+    write: writeSystemEvents,
+    set: (threadId, runtimeMode) =>
+      idAllocator.allocate.command({ fixtureName: "kept-runtime-mode", commandName: "apply" }).pipe(
+        Effect.flatMap((commandId) =>
+          dispatchCommandWithReceipt({
+            type: "thread.runtime-mode.set",
+            commandId,
+            threadId,
+            runtimeMode,
+          }),
+        ),
+      ),
+  });
+
   // A second pass starts the first run exempt from the provider failure hold.
   const startNextQueuedRun = (...args: Parameters<typeof startNextQueuedRunOnce>) =>
-    startNextQueuedRunOnce(...args).pipe(
+    keptRuntimeModes.apply(args[0]).pipe(
+      Effect.flatMap((applied) =>
+        applied ? startNextQueuedRunOnce(...args) : keptRuntimeModes.hold(args[0]),
+      ),
       Effect.flatMap((runLeftUnheld) =>
         runLeftUnheld === true ? startNextQueuedRunOnce(args[0]) : Effect.void,
       ),
@@ -7266,7 +7297,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               }
             : thread;
         case "thread.runtime-mode.set":
-          return { ...thread, runtimeMode: command.runtimeMode, updatedAt: now };
+          return {
+            ...withoutKeptRuntimeMode(thread),
+            runtimeMode: command.runtimeMode,
+            updatedAt: now,
+          };
         case "thread.interaction-mode.set":
           return { ...thread, interactionMode: command.interactionMode, updatedAt: now };
         case "thread.model-selection.set":
@@ -9917,6 +9952,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         modelSelection,
         command.attachments.length > 0,
       )
+    ) {
+      dispatchMode = { type: "queue_after_active" };
+    }
+    // A turn keeps the mode it started in, so what is sent after a stricter choice waits for its own.
+    // The goal handling below queues a goal command itself, and still finds the run to stop here.
+    if (
+      goalCommand === null &&
+      (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active") &&
+      turnLacksChosenMode(projection, dispatchMode)
     ) {
       dispatchMode = { type: "queue_after_active" };
     }
@@ -15242,7 +15286,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             Effect.orElseSucceed(() => false),
           )
         : false;
-    if (isCommand || needsOwnTurn || answerForAnotherSession) {
+    const lacksChosenMode = turnLacksChosenMode(projection, {
+      type: "steer_active",
+      targetRunId: command.targetRunId,
+    });
+    if (isCommand || needsOwnTurn || answerForAnotherSession || lacksChosenMode) {
       if (command.unattended === true) return yield* unattendedRefusal;
       if (goalCommand !== null) {
         yield* ensureGoalCommandSupported(command, queuedMessage, modelSelection.instanceId);
@@ -15262,6 +15310,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           (run) => !isAutomaticCompletionRun(projection, run),
         )?.id === queuedRun.id;
       if (!stops && alreadyFirst && queuedRun.queueHeld !== true) {
+        if (lacksChosenMode) return yield* unattendedRefusal;
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
@@ -20322,11 +20371,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.pull-request.sync":
       case "thread.title.regeneration.complete":
       case "thread.workspace.move":
-      case "thread.runtime-mode.set":
       case "thread.interaction-mode.set":
       case "thread.model-selection.set":
       case "provider.switch":
         yield* dispatchThreadMutation(command, events, effects);
+        break;
+      case "thread.runtime-mode.set":
+        yield* dispatchThreadMutation(command, events, effects).pipe(
+          Effect.catchTags({
+            OrchestratorDispatchError: (refusal) =>
+              keptRuntimeModes.keep(command, refusal, emit(events, command)),
+          }),
+        );
         break;
       case "thread.metadata.update": {
         let continuation = metadataUpdateContinuation(command);
@@ -20825,7 +20881,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
     }
 
-    const plan = yield* dispatchOnce(command, cascadeIds, pendingRestartStop, launcher).pipe(
+    const planOnce = dispatchOnce(command, cascadeIds, pendingRestartStop, launcher).pipe(
       Effect.tap((planned) => refuseAboveRuntimeModeCeiling(command, planned.events)),
       Effect.filterOrFail(
         (planned) =>
@@ -20938,6 +20994,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }),
       ),
     );
+    // Background work can keep a stricter mode chosen earlier from the thread: start nothing then.
+    const plan = yield* keptRuntimeModes.plan(command, {
+      planOnce,
+      // The computer is linked or declined already, so its card says so and only the wake is lost.
+      startless:
+        command.type === "link_request.record"
+          ? dispatchOnce({ ...command, wake: undefined }, cascadeIds, pendingRestartStop, launcher)
+          : undefined,
+      refusal: new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: BACKGROUND_WORK_REFUSALS.sessionChange,
+      }),
+    });
 
     if (plan.events.length === 0 && plan.effects.length === 0 && cancelledTask === undefined) {
       // A settle that ended nothing still records its receipt: a replayed Stop
@@ -21787,17 +21857,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             if (checkedSteers.get(threadId) === turn.runAttemptId) return;
             // A thread with no projection, like a nested subagent's, has no queued messages.
             const projection = yield* projectionStore
-              .getThreadRecords(threadId, ["runs"], { runStatuses: ["queued", "running"] })
+              .getThreadRecords(threadId, ["runs", "attempts"], {
+                runStatuses: ["queued", "running"],
+                attemptIds: turn.runAttemptId === null ? [] : [turn.runAttemptId],
+              })
               .pipe(
                 Effect.catchTags({
-                  ProjectionStoreThreadNotFoundError: () => Effect.succeed({ runs: [] }),
+                  ProjectionStoreThreadNotFoundError: () => Effect.undefined,
                 }),
               );
-            const run = projection.runs.find(
+            const run = projection?.runs.find(
               (candidate) =>
                 candidate.activeAttemptId === turn.runAttemptId && candidate.status === "running",
             );
-            if (run === undefined) return;
+            if (projection === undefined || run === undefined) return;
             const pending = projection.runs
               .filter(
                 (queued) => queued.status === "queued" && queued.steerWhenReadyRunId === run.id,
@@ -21808,6 +21881,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               );
             if (pending.length === 0 && turn.runAttemptId !== null)
               checkedSteers.set(threadId, turn.runAttemptId);
+            if (turnLacksChosenMode(projection, { type: "steer_active", targetRunId: run.id }))
+              return yield* keptRuntimeModes.stopWaiting(threadId, pending);
             for (const queued of pending) {
               yield* dispatchWithReceiptEffect({
                 type: "queued-message.promote-to-steer",

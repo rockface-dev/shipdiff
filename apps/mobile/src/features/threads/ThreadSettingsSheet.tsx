@@ -70,6 +70,11 @@ import {
   withStoredThreadModelOptions,
 } from "../../lib/modelOptions";
 import { textGenerationConfig } from "@t3tools/client-runtime/settings-models";
+import {
+  chosenRuntimeMode,
+  isRuntimeModeAhead,
+  labelRuntimeModeAhead,
+} from "@t3tools/client-runtime/state/threads";
 import { groupModelsBySubProvider } from "@t3tools/client-runtime/providerSubProviders";
 import { applyProviderOptionSelection } from "../../lib/providerOptions";
 import { resolveProviderOptionDescriptors } from "../../lib/providerOptions";
@@ -313,6 +318,8 @@ type ThreadSettingsSessionProps = {
   readonly onUpdateOptionSelections: (selections: ReadonlyArray<ProviderOptionSelection>) => void;
   /** Left out where only a model is chosen. */
   readonly runtimeMode?: RuntimeMode;
+  /** The started thread the mode is for. */
+  readonly thread?: { readonly runtimeMode: RuntimeMode };
   readonly onUpdateRuntimeMode?: (mode: RuntimeMode) => void;
   /** Lists only models that can write text such as titles. */
   readonly textGeneration?: boolean;
@@ -543,6 +550,8 @@ function ThreadSettingsSessionProvider(
   );
   const compatibleRuntimeMode =
     props.runtimeMode && compatibleRuntimeModeForChoices(props.runtimeMode, runtimeModeChoices);
+  const runtimeModeAhead =
+    props.runtimeMode !== undefined && isRuntimeModeAhead(props.thread, props.runtimeMode);
 
   const applyOptionChange = (id: string, value: string | boolean) => {
     const descriptor = displayedDescriptors.find((entry) => entry.id === id);
@@ -615,7 +624,10 @@ function ThreadSettingsSessionProvider(
     ...(providerInstanceId ? { providerInstanceId } : {}),
     providerGroups,
     runtimeMode: compatibleRuntimeMode,
-    runtimeModeChoices,
+    runtimeModeChoices:
+      runtimeModeAhead && compatibleRuntimeMode
+        ? labelRuntimeModeAhead(runtimeModeChoices, compatibleRuntimeMode, messages)
+        : runtimeModeChoices,
     onUpdateRuntimeMode: props.onUpdateRuntimeMode,
     noModel: props.noModel && {
       ...props.noModel,
@@ -1433,7 +1445,8 @@ export function ExistingThreadSettingsRouteScreen({
         rememberModelOptions(selection);
         updateModelSelection(selection);
       }}
-      runtimeMode={threadDraftSettings.runtimeMode ?? selectedThread.runtimeMode}
+      runtimeMode={threadDraftSettings.runtimeMode ?? chosenRuntimeMode(selectedThread)}
+      thread={selectedThread}
       onUpdateRuntimeMode={(mode) => void pickThreadAccessMode(route.params, mode)}
       onClose={() => navigation.goBack()}
     />

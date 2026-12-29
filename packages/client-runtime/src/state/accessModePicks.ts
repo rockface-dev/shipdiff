@@ -8,12 +8,14 @@ import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { parseScopedThreadKey, scopedThreadKey } from "../environment/scoped.ts";
 import { isLostTransportCause } from "../rpc/client.ts";
 import { type EnvironmentShellState, shellSnapshotSequence } from "./environmentShells.ts";
+import { chosenRuntimeMode } from "./keptAccessMode.ts";
 import type { AtomCommandResult } from "./runtime.ts";
 
 const SHOWN_WITHIN_MS = 3_000;
 
 interface ThreadAccess {
   readonly runtimeMode: RuntimeMode;
+  readonly nextRuntimeMode?: RuntimeMode | undefined;
   readonly pendingBackgroundTasks: ReadonlyArray<unknown>;
   readonly source: { readonly activeRunId: string | null };
 }
@@ -65,13 +67,13 @@ export function createAccessModePicks<E>(input: AccessModePicksInput<E>) {
     const inDoubt = lostIn.has(key) && lostIn.get(key) === session;
     return {
       session,
-      wider: thread !== null && isRuntimeModeAbove(held, thread.runtimeMode),
-      settled: thread?.runtimeMode === held && live && !inDoubt,
+      wider: thread !== null && isRuntimeModeAbove(held, chosenRuntimeMode(thread)),
+      settled: thread !== null && chosenRuntimeMode(thread) === held && live && !inDoubt,
       // Only the strictest mode: any other could widen what another device chose a moment before.
       ready:
         held === "approval-required" &&
         thread !== null &&
-        isRuntimeModeAbove(thread.runtimeMode, held) &&
+        isRuntimeModeAbove(chosenRuntimeMode(thread), held) &&
         live &&
         thread.source.activeRunId === null &&
         thread.pendingBackgroundTasks.length === 0,

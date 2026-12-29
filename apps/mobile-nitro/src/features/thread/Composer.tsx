@@ -1467,7 +1467,6 @@ export const Composer = memo(function Composer(props: {
         draftAttachments: sending,
         context: sideRecords.length > 0 ? { version: 1, records: sideRecords } : undefined,
         modelSelection: picks.selection,
-        runtimeMode: picks.runtimeMode,
       });
       if (started._tag === "Failed") {
         settle(started.message ?? "Could not start a side chat.", reviewComments.restore);

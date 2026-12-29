@@ -37,8 +37,13 @@ function device(thread: RuntimeMode, draft: RuntimeMode | null = null) {
       return () => {};
     },
   });
-  const row = (runtimeMode: RuntimeMode, activeRunId: string | null = null) => ({
+  const row = (
+    runtimeMode: RuntimeMode,
+    activeRunId: string | null = null,
+    nextRuntimeMode?: RuntimeMode,
+  ) => ({
     runtimeMode,
+    nextRuntimeMode,
     pendingBackgroundTasks: [],
     source: { activeRunId },
   });
@@ -85,7 +90,12 @@ function device(thread: RuntimeMode, draft: RuntimeMode | null = null) {
     /** What the screen shows and the next message is sent with. */
     mode: () => registry.get(draftAtom) ?? registry.get(threadAtom).runtimeMode,
     turn: (activeRunId: string | null) =>
-      registry.update(threadAtom, ({ runtimeMode }) => row(runtimeMode, activeRunId)),
+      registry.update(threadAtom, (now) => row(now.runtimeMode, activeRunId, now.nextRuntimeMode)),
+    /** The server keeps `kept` for the message after the running turn. */
+    keeps: (kept: RuntimeMode, snapshotSequence: number) => {
+      registry.set(threadAtom, row("full-access", "run", kept));
+      registry.set(shellAtom, shell("live", session, snapshotSequence));
+    },
     /** The server's row arrives: `mode` is what any device saved last. */
     arrive: (mode: RuntimeMode, snapshotSequence = 1) => {
       registry.set(threadAtom, row(mode));
@@ -328,4 +338,38 @@ it("sends nothing for the mode the thread has, which would end its idle session"
   await phone.pick("full-access");
   expect(phone.saves).toEqual([]);
   expect(phone.mode()).toBe("full-access");
+});
+
+it("lets go of a stricter pick that the server keeps for the next message", async () => {
+  const phone = device("full-access");
+  phone.follow();
+  phone.turn("run");
+  const picked = phone.pick("approval-required");
+  phone.saves[0]!.reply(AsyncResult.success({ sequence: 5 }));
+  phone.keeps("approval-required", 5);
+  await picked;
+  expect(phone.held()).toBeNull();
+  // It is the server's now: this device sends nothing more when the turn ends.
+  phone.turn(null);
+  expect(phone.saves).toHaveLength(1);
+  expect(phone.said).toEqual([]);
+});
+
+it("sends the thread's own mode to take back a stricter one the server keeps", async () => {
+  const phone = device("full-access");
+  phone.follow();
+  phone.keeps("approval-required", 1);
+  const picked = phone.pick("full-access");
+  expect(phone.saves.map(({ mode }) => mode)).toEqual(["full-access"]);
+  phone.saves[0]!.reply(AsyncResult.success({ sequence: 2 }));
+  phone.arrive("full-access", 2);
+  await picked;
+  expect(phone.held()).toBeNull();
+});
+
+it("lets go of a wider mode than the one the server keeps", () => {
+  const phone = device("full-access", "auto");
+  phone.follow();
+  phone.keeps("approval-required", 1);
+  expect(phone.held()).toBeNull();
 });

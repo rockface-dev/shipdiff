@@ -352,7 +352,11 @@ import {
   type ForkLatest,
 } from "@t3tools/client-runtime/state/composer-dispatch";
 import type { AttachmentAddition } from "@t3tools/client-runtime/state/attachments";
-import { parseCodexFeedbackCommand } from "@t3tools/client-runtime/state/threads";
+import {
+  isRuntimeModeAhead,
+  labelRuntimeModeAhead,
+  parseCodexFeedbackCommand,
+} from "@t3tools/client-runtime/state/threads";
 import {
   providerSkillHasFile,
   providerSkillInstructions,
@@ -1370,12 +1374,16 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     );
   // Modes above an administrator's ceiling, or that the provider cannot run in this folder,
   // stay listed, disabled with the reason.
-  const compatibleRuntimeModeOptions = resolveRuntimeModeOptions(
+  const resolvedRuntimeModeOptions = resolveRuntimeModeOptions(
     compatibleRuntimeModes,
     managedPolicy,
     m,
     runtimeModeLimits,
   );
+  const runtimeModeAhead = routeKind === "server" && isRuntimeModeAhead(activeThread, runtimeMode);
+  const compatibleRuntimeModeOptions = runtimeModeAhead
+    ? labelRuntimeModeAhead(resolvedRuntimeModeOptions, compatibleRuntimeMode, m)
+    : resolvedRuntimeModeOptions;
   // A thread or draft already above the ceiling would be refused; offer the broadest mode left.
   const runtimeModeCeilingDenial = runtimeModeDenial(managedPolicy, compatibleRuntimeMode, m);
   const runtimeModeCeilingFallback =
@@ -3544,7 +3552,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         promptUltrathink={promptUltrathink}
         onPromptEdit={editPromptFromTraitsStable}
         compatibleRuntimeMode={compatibleRuntimeMode}
-        defaultRuntimeMode={props.defaultRuntimeMode}
+        defaultRuntimeMode={runtimeModeAhead ? undefined : props.defaultRuntimeMode}
         compatibleRuntimeModeOptions={compatibleRuntimeModeOptions}
         handleRuntimeModeChange={handleRuntimeModeChange}
         composerControlsCollapsed={composerControlsCollapsed}
