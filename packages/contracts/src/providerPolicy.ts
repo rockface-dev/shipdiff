@@ -5,7 +5,7 @@ import {
 } from "./chatAttachment.ts";
 import * as Schema from "effect/Schema";
 
-import { TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { NonNegativeInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
 
 export const ProviderApprovalPolicy = Schema.Literals([
   "untrusted",
@@ -89,6 +89,14 @@ export const ProviderApprovalPushHooks = Schema.Struct({
   commands: Schema.Array(Schema.Struct({ name: Schema.String, command: Schema.String })),
 });
 export type ProviderApprovalPushHooks = typeof ProviderApprovalPushHooks.Type;
+
+/** What a file change approval would write, its lines marked as in a diff. Sent while it waits. */
+export const ProviderApprovalFileChange = Schema.Struct({
+  text: Schema.String,
+  /** Set when `text` is only the beginning: UTF-16 units left out, and the end after them. */
+  cut: Schema.optional(Schema.Struct({ hidden: NonNegativeInt, end: Schema.String })),
+});
+export type ProviderApprovalFileChange = typeof ProviderApprovalFileChange.Type;
 
 export const ProviderUserInputAnswers = Schema.Record(Schema.String, Schema.Unknown);
 export type ProviderUserInputAnswers = typeof ProviderUserInputAnswers.Type;

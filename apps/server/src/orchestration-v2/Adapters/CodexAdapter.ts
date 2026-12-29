@@ -31,6 +31,7 @@ import {
   type CodexTurnTokenUsageState,
 } from "../../provider/CodexTurnTokenUsage.ts";
 import type { ManagedServerProvider } from "@t3tools/provider-core/server/snapshot";
+import { codexApprovalFileChange } from "../approvalFileChange.ts";
 import type { CodexEffectiveRuntime } from "../../provider/CodexManagedRuntime.ts";
 import { classifyCodexManagedError } from "../../provider/CodexManagedErrors.ts";
 import {
@@ -84,6 +85,7 @@ import type {
   ProviderUserInputAnswers,
   ProviderApprovalDecision,
   ProviderApprovalOption,
+  ProviderApprovalFileChange,
   ProviderApprovalPushHooks,
   ProviderRequestKind,
   RuntimeMode,
@@ -6220,6 +6222,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           readonly reason?: string | null | undefined;
           readonly appName?: string;
           readonly pushHooks?: ProviderApprovalPushHooks | undefined;
+          readonly fileChange?: ProviderApprovalFileChange;
           readonly options?: ReadonlyArray<ProviderApprovalOption>;
         }) {
           const createdAt = yield* DateTime.now;
@@ -6306,6 +6309,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             ...(reason === undefined ? {} : { reason }),
             ...(input.appName === undefined ? {} : { appName: input.appName }),
             ...(input.pushHooks === undefined ? {} : { pushHooks: input.pushHooks }),
+            ...(input.fileChange === undefined ? {} : { fileChange: input.fileChange }),
             ...(input.options === undefined ? {} : { options: input.options }),
           };
           return { node, request, turnItem };
@@ -7677,6 +7681,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   fileChanges: context.fileChangeKindsByItem.get(payload.itemId) ?? {},
                 }) ?? null,
               reason: payload.reason,
+              ...codexApprovalFileChange(
+                context.runningFileChangeItems.get(payload.itemId)?.changes,
+              ),
             });
             const decision = yield* Deferred.make<ProviderApprovalDecision, never>();
             yield* Ref.update(pendingRuntimeRequests, (current) => {

@@ -104,6 +104,7 @@ import {
   canSuggestPrompt,
   offerablePromptSuggestion,
 } from "@t3tools/provider-core/server/promptSuggestion";
+import { acpApprovalFileChange } from "./approvalFileChange.ts";
 import { makeAcpMcpOverAcpBridge, type AcpMcpOverAcpBridge } from "./mcpOverAcpBridge.ts";
 import { mcpToolPresentation } from "@t3tools/provider-core/server/mcpToolPresentation";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -8865,6 +8866,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           params: EffectAcpSchema.RequestPermissionRequest,
           generation: number,
           transportRequestId: string,
+          fileChangeOf: (
+            tracked: AcpToolCallState | undefined,
+          ) => ReturnType<typeof acpApprovalFileChange>,
         ) {
           yield* closeTextStreams(context);
           const parsed = parsePermissionRequest(params);
@@ -8950,6 +8954,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             requestKind,
             ...(prompt === undefined ? {} : { prompt }),
             ...(approvalOptions === undefined ? {} : { options: approvalOptions }),
+            ...(requestKind === "file-change" ? fileChangeOf(tracked) : {}),
           };
           yield* Ref.update(pendingRuntimeRequests, (current) => {
             const updated = new Map(current);
@@ -9944,6 +9949,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                       params,
                       handlerGeneration,
                       transportRequestId,
+                      (tracked) =>
+                        acpApprovalFileChange(
+                          nativeParams.toolCall.content,
+                          policyRequest(tracked).toolCall,
+                          approvalContext.input.runtimePolicy.cwd,
+                        ),
                     ),
                   };
                 }),
