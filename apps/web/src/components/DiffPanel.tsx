@@ -140,6 +140,7 @@ import { observeIntersection } from "~/lib/observeIntersection";
 import { useReviewFilePatches } from "./diffs/useReviewFilePatches";
 import { DiffFileLoadingBoundary } from "./diffs/DiffFileLoadingBoundary";
 import { DiffFileStatus } from "./diffs/DiffFileStatus";
+import { DiffCommentWithoutRow } from "./diffs/keptDiffComment";
 import { RelativeTime } from "./RelativeTime";
 import { projectCommitUrl } from "@t3tools/client-runtime/change-request-links";
 import {
@@ -1032,6 +1033,8 @@ export default function DiffPanel({
     return !hideTestFiles || path === selectedFilePath || !isTestChangedFile(path);
   };
   const shownFileEntries = renderableFileEntries.filter(({ fileDiff }) => isFileShown(fileDiff));
+  const showsNoFiles = shownFileEntries.length === 0 && testFileCount > 0;
+  const showsCodeView = lazySource !== null || renderablePatch?.kind === "files";
   const shownFileKeys = shownFileEntries.map((file) => file.fileKey);
   const defaultCollapsedDiffFileKeys =
     !toolCallSelection && settings.diffFilesCollapsed
@@ -2074,6 +2077,13 @@ export default function DiffPanel({
                 <p className="mb-2 text-2xs text-error/80">{selectedPatchError}</p>
               </div>
             )}
+            {!isLoadingSelectedPatch && (showsNoFiles || !showsCodeView) && (
+              <DiffCommentWithoutRow
+                key={codeViewMountKey}
+                scopeKey={codeViewMountKey}
+                composerDraftTarget={composerDraftTarget}
+              />
+            )}
             {!renderablePatch && toolCallPreview && toolCallPreview.content.length > 0 ? (
               <div className="min-h-0 flex-1 space-y-3 overflow-auto p-3 text-xs">
                 <p className="text-muted-foreground">
@@ -2105,7 +2115,7 @@ export default function DiffPanel({
                   </p>
                 </div>
               )
-            ) : shownFileEntries.length === 0 && testFileCount > 0 ? (
+            ) : showsNoFiles ? (
               <div className="flex h-full flex-wrap items-center justify-center gap-2 px-3 py-2 text-xs text-muted-foreground/70">
                 <p>
                   {gt`${plural(
@@ -2125,7 +2135,7 @@ export default function DiffPanel({
             ) : lazySource || renderablePatch?.kind === "files" ? (
               <div className="flex min-h-0 flex-1 overflow-hidden">
                 <div
-                  className="min-h-0 min-w-0 flex-1"
+                  className="min-h-0 min-w-0 flex-1 has-data-comment-without-row:flex has-data-comment-without-row:flex-col"
                   aria-keyshortcuts="Space Shift+Space"
                   onWheelCapture={cancelCodeViewReveal}
                   onTouchStartCapture={cancelCodeViewReveal}
