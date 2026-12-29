@@ -203,7 +203,7 @@ export interface SshEnvironmentManagerShape {
   readonly disconnectEnvironment: (
     target: DesktopSshEnvironmentTarget,
   ) => Effect.Effect<void, SshEnvironmentEffectError, SshEnvironmentEffectContext>;
-  /** Closes every tunnel, as the manager's scope finalizer does. */
+  /** Closes every tunnel; the manager's scope finalizer also stops the remote servers. */
   readonly closeAllTunnels: Effect.Effect<void>;
   /**
    * After a system sleep, an open tunnel's ssh may hold a dead connection it has not noticed
@@ -2158,6 +2158,14 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
 
   yield* Scope.addFinalizer(managerScope, closeAllTunnels);
 
+  // For an update, whose next app replaces the remote servers itself: a stop here would cut their
+  // turns twice. An entry's finalizer stops its server only while the entry is still listed.
+  const closeTunnelsOnly = Effect.suspend(() => {
+    const entries = [...tunnels.values()];
+    tunnels.clear();
+    return Effect.forEach(entries, closeTunnelEntry, { concurrency: "unbounded", discard: true });
+  });
+
   const unverifiedTunnels = new WeakSet<SshTunnelEntry>();
   const markTunnelsUnverified = Effect.sync(() => {
     for (const entry of tunnels.values()) unverifiedTunnels.add(entry);
@@ -2645,7 +2653,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
     ensureEnvironment,
     finishTunnelClaim,
     disconnectEnvironment,
-    closeAllTunnels,
+    closeAllTunnels: closeTunnelsOnly,
     markTunnelsUnverified,
   });
 });
