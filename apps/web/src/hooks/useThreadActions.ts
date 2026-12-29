@@ -70,6 +70,7 @@ import { useTerminalUiStateStore } from "../terminalUiStateStore";
 import { removeThreadDetailsExpanded } from "../threadDetailsExpandedStore";
 import { buildThreadRouteParams, resolveThreadRouteRef } from "../threadRoutes";
 import { formatWorktreePathForDisplay, getOrphanedWorktreePathForThread } from "../worktreeCleanup";
+import { quotedTitle } from "../components/sidebar/bulkDelete";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { useClientSettings } from "./useSettings";
 import { askAboutWorktree, useWorktreeContents } from "./useWorktreeContents";
@@ -760,6 +761,8 @@ export function useThreadActions() {
         askAboutWorktree(
           localApi,
           [
+            // Only one of several: which one is asked about is not plain then.
+            ...(opts.deletedThreadKeys ? [quotedTitle(thread.title)] : []),
             m(msg("This thread is the only one linked to this worktree:")),
             displayWorktreePath ?? orphanedWorktreePath,
             "",
