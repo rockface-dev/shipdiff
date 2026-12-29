@@ -16,6 +16,7 @@ import ChatView from "./ChatView";
 import { PoppedOutThreadState } from "./ThreadPopoutHost";
 import { WorkspacePageHeader } from "./WorkspacePageHeader";
 import { BackgroundThreadContext, HiddenThreadContext } from "./chat/backgroundThread";
+import { useLeaveGoneThread } from "./leaveGoneThread";
 import { Button } from "./ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
 import { SidebarInset } from "./ui/sidebar";
@@ -102,6 +103,7 @@ export function ThreadRouteView({
   );
   const serverThreadRef = target.kind === "server" ? target.threadRef : null;
   const serverThreadShell = useQuietThreadShell(serverThreadRef);
+  const leaveGoneThread = useLeaveGoneThread(serverThreadShell);
   // One view per thread: its own window has the chat, so this one offers the way back.
   const poppedOut = useThreadPopout(serverThreadRef) !== undefined;
   const shellStatus = useEnvironmentShellStatus(serverThreadRef?.environmentId ?? null);
@@ -190,10 +192,10 @@ export function ThreadRouteView({
       clearPendingFileDropsForThread(target.threadRef);
       // A navigation under way, such as archive opening the project's draft, is not replaced.
       if (!background && !navigating) {
-        void navigate({ to: "/", replace: true });
+        void leaveGoneThread(target.threadRef, () => navigate({ to: "/", replace: true }));
       }
     }
-  }, [background, bootstrapComplete, navigate, navigating, renderState, target]);
+  }, [background, bootstrapComplete, leaveGoneThread, navigate, navigating, renderState, target]);
 
   let view: React.ReactNode = null;
   let redirect: React.ReactNode = null;
