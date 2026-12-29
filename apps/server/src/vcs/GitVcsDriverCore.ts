@@ -71,6 +71,7 @@ import { indexRefreshCopyPath, removeIndexRefreshCopy } from "./gitIndexRefreshC
 import { EXCLUDE_NUL_FILES, isNulFile, isNulFileFailure } from "./gitNulFiles.ts";
 import { branchNameFromHeadRef } from "./gitRefs.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
+import { replacesIgnoredFiles } from "./ignoredFilesInTheWay.ts";
 import { removeEmptyDirectory, type RemoveEmptyDirectoryError } from "./removeEmptyDirectory.ts";
 import { settleCheckout, startedOnlyGit } from "./settleCheckout.ts";
 import { decodeUtf16, utf16ReviewDiff } from "./utf16ReviewDiff.ts";
@@ -12469,7 +12470,15 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         });
         if (
           lockedHead !== headCommit ||
-          (input.branch !== undefined && headRef !== `refs/heads/${input.branch}`)
+          (input.branch !== undefined && headRef !== `refs/heads/${input.branch}`) ||
+          (yield* replacesIgnoredFiles(
+            (args) =>
+              executeGit("GitVcsDriver.refreshCheckedOutBranch.ignoredFiles", input.cwd, args, {
+                maxOutputBytes: Number.POSITIVE_INFINITY,
+              }),
+            headCommit,
+            input.targetCommit,
+          ))
         ) {
           return { headCommit: lockedHead, moved: false, onTarget: false };
         }
