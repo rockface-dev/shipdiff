@@ -389,6 +389,11 @@ export function CaptainRequests(props: {
       data-captain-requests
       aria-label={gt`${{ title }} needs you`}
       className="mb-2 flex max-h-96 flex-col overflow-y-auto rounded-xl border border-warning/40 bg-card"
+      // As in `ChildThreadApprovals`: the message field must not fold under the press.
+      onMouseDown={(event) => {
+        if (event.target instanceof Element && event.target.closest("button"))
+          event.preventDefault();
+      }}
     >
       <header className="flex min-h-9 items-center gap-1 ps-3.5 pe-2 py-1 text-xs">
         <CircleHelpFilledIcon aria-hidden className="size-3.5 shrink-0 text-warning" />

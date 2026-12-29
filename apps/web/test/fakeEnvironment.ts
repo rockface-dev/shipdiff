@@ -254,6 +254,8 @@ export interface FakeThread {
   readonly captain?: true;
   /** Makes this a thread with a turn under way, until `finishThread`. */
   readonly working?: true;
+  /** Makes this a person's own thread that that captain took over. */
+  readonly takenOverBy?: ThreadId;
   /** Makes this an older settled thread the shell leaves out; only its family read returns it. */
   readonly olderSettled?: true;
   /** Makes this a thread whose snooze has ended, which the sidebar marks Woke until it is visited. */
@@ -262,6 +264,8 @@ export interface FakeThread {
   readonly deleted?: true;
   readonly id: ThreadId;
   readonly title: string;
+  /** The request of `runtimeRequests` that the sidebar and a parent thread hear about. */
+  readonly pendingRuntimeRequest?: OrchestrationV2ThreadShell["pendingRuntimeRequest"];
   /** Defaults to GPT-5.4 on Codex. */
   readonly modelSelection?: ModelSelection;
   /** The first is the thread's active provider thread. */
@@ -305,7 +309,8 @@ export function threadWithHistory(
   return { id, title: `Thread ${name}`, modelSelection, runs, items };
 }
 
-const parentOf = (thread: FakeThread) => thread.sideChatOf ?? thread.providerSubagentOf;
+const parentOf = (thread: FakeThread) =>
+  thread.sideChatOf ?? thread.providerSubagentOf ?? thread.takenOverBy;
 
 function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
   const latest = thread.runs.at(-1);
@@ -331,7 +336,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     lineage: {
       rootThreadId: parentOf(thread) ?? thread.id,
       parentThreadId: parentOf(thread) ?? null,
-      relationshipToParent: thread.providerSubagentOf ? "subagent" : null,
+      relationshipToParent: thread.providerSubagentOf || thread.takenOverBy ? "subagent" : null,
       ...(thread.sideChatOf ? { sideChat: true } : {}),
     },
     ...(thread.captain ? { captain: { promotedAt: DateTime.formatIso(AT) } } : {}),
@@ -342,7 +347,11 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     activeRunId: null,
     // Idle reads as waiting on the user, which shows a per-second duration in the sidebar.
     status: thread.working ? "running" : latest ? "completed" : "idle",
-    pendingRuntimeRequest: null,
+    pendingRuntimeRequest: thread.pendingRuntimeRequest ?? null,
+    // A captain's thread counts as asking only while its run waits.
+    ...(thread.takenOverBy && thread.pendingRuntimeRequest
+      ? { activityRunStatus: "waiting" as const }
+      : {}),
     latestVisibleMessage: null,
     latestUserMessageAt: AT,
     hasActionableProposedPlan: false,
