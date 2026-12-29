@@ -1,0 +1,279 @@
+import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { EventId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
+import type * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
+import * as Atom from "effect/reactivity/Atom";
+import { expect, it, vi } from "vite-plus/test";
+import { cdp, page, userEvent } from "vite-plus/test/browser";
+
+// Loads the lazy chat route before the test's own time starts.
+import "~/components/ChatView";
+import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
+import {
+  ENVIRONMENT_ID,
+  PROJECT_ID,
+  answerRpc,
+  dispatchedCommands,
+  installFakeEnvironment,
+  pushThreadEvent,
+  threadWithHistory,
+  type FakeDriver,
+  type FakeThread,
+} from "../../test/fakeEnvironment";
+import { openApp } from "../../test/openApp";
+import { environmentThreadDetails } from "./threads";
+import { restoreWaitingMessages } from "./waitingMessages";
+
+// The socket is the only fake layer, as in upstream's own tests of the whole app.
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- the fake environment is reached only so.
+vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (importOriginal) => {
+  const [actual, { fakeDriver }, Layer] = await Promise.all([
+    importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
+    import("../../test/fakeEnvironment"),
+    import("effect/Layer"),
+  ]);
+  return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
+});
+
+const editor = page.getByTestId("composer-editor");
+const pathOf = ({ id }: FakeThread) => `/${ENVIRONMENT_ID}/${id}`;
+const fieldOf = ({ id }: FakeThread) =>
+  useComposerDraftStore.getState().getComposerDraft(scopeThreadRef(ENVIRONMENT_ID, id))?.prompt ??
+  "";
+const sentMessages = () =>
+  dispatchedCommands().flatMap((command) => (command.type === "message.dispatch" ? [command] : []));
+const waitingKeys = () =>
+  Object.keys(localStorage).filter((key) => key.startsWith("t3code:waiting-message:"));
+/** The line hangs: the server gets the message and nobody hears of it. */
+const hangingLine = {
+  acceptCommands: true,
+  holdCommand: ({ type }: { readonly type: string }) => type === "message.dispatch",
+};
+
+async function type(text: string) {
+  await userEvent.click(editor);
+  await cdp().send("Input.insertText", { text });
+  await expect.element(editor).toHaveTextContent(text);
+}
+
+async function send(thread: FakeThread, text: string, typedAfter?: string) {
+  await using _app = await openApp(pathOf(thread));
+  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+  const before = sentMessages().length;
+  await type(text);
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(sentMessages()).toHaveLength(before + 1));
+  if (typedAfter !== undefined) await type(typedAfter);
+  return sentMessages().at(-1)!.messageId;
+}
+
+/** A new page knows only what the browser stored, and its locks went with the closed one. */
+async function reloadPage(threadStateAtom = environmentThreadDetails.stateAtom) {
+  window.dispatchEvent(new Event("beforeunload"));
+  await useComposerDraftStore.persist.rehydrate();
+  const locks = vi.spyOn(Navigator.prototype, "locks", "get").mockReturnValue(undefined as never);
+  restoreWaitingMessages(threadStateAtom);
+  locks.mockRestore();
+}
+
+/** The server has the message after all. */
+function pushMessage(thread: FakeThread, messageId: string, text: string) {
+  const item = thread.items[0]!;
+  pushThreadEvent({
+    id: EventId.make(`event-${messageId}`),
+    type: "turn-item.updated",
+    threadId: thread.id,
+    occurredAt: item.updatedAt,
+    payload: { ...item, id: TurnItemId.make(`item-${messageId}`), messageId, text, ordinal: 9 },
+  } as never);
+}
+
+it("gives each unconfirmed message back to its own thread, and none that did arrive", async () => {
+  const [first, second, arrived] = ["wait-first", "wait-second", "wait-arrived"].map((name) =>
+    threadWithHistory(name, 1),
+  ) as [FakeThread, FakeThread, FakeThread];
+  let firstId: string;
+  {
+    using _environment = installFakeEnvironment([first, second, arrived], hangingLine);
+    firstId = await send(first, "for the first");
+    await send(second, "for the second");
+    const arrivedId = await send(arrived, "did arrive");
+    pushMessage(arrived, arrivedId, "did arrive");
+    expect(waitingKeys()).toHaveLength(3);
+    // A second tab must leave them alone while this page can still deliver them.
+    expect((await navigator.locks.query()).held?.map(({ name }) => name)).toEqual(
+      expect.arrayContaining(waitingKeys()),
+    );
+  }
+
+  using _environment = installFakeEnvironment([first, second, arrived], hangingLine);
+  await reloadPage();
+  await using _app = await openApp(pathOf(first));
+  await expect.element(editor).toHaveTextContent("for the first");
+  await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
+  expect([first, second, arrived].map(fieldOf)).toEqual(["for the first", "for the second", ""]);
+  expect(sentMessages()).toEqual([]);
+
+  // What the closed page had handed to the network can still come through.
+  pushMessage(first, firstId, "for the first");
+  await expect.element(editor).toHaveTextContent("");
+
+  // Only that one is taken out, not the same words typed again.
+  await type("for the first");
+  pushMessage(first, "message-later", "another device goes on");
+  await expect.element(page.getByText("another device goes on")).toBeVisible();
+  await expect.element(editor).toHaveTextContent("for the first");
+});
+
+it("asks when the loaded end of the thread starts after the send", async () => {
+  const [covered, cutOff] = ["wait-covered", "wait-cut-off"].map((name) =>
+    threadWithHistory(name, 1),
+  ) as [FakeThread, FakeThread];
+  using _environment = installFakeEnvironment([covered, cutOff], hangingLine);
+  await send(covered, "surely not there");
+  await send(cutOff, "maybe there");
+
+  // The run from before the send is loaded in both, as the one with the latest to-do list always is.
+  await reloadPage((ref) => {
+    const state = appAtomRegistry.get(environmentThreadDetails.stateAtom(ref));
+    const lastBefore = covered.items.at(-1)!.ordinal;
+    const ordinal = ref.threadId === cutOff.id ? lastBefore + 1 : lastBefore;
+    return Atom.make({
+      ...state,
+      history: {
+        ...state.history,
+        hasMoreHistory: true,
+        historyCursor: "older",
+        topSeam: { seamItemId: "seam", ordinal },
+      },
+    });
+  });
+  await using _app = await openApp(pathOf(covered));
+  await expect.element(editor).toHaveTextContent("surely not there");
+  await expect.element(page.getByText("Message may not have been sent")).toBeVisible();
+  expect(fieldOf(cutOff)).toBe("");
+
+  using _copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  await page.getByText("Copy message", { exact: true }).click();
+  await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
+});
+
+it("leaves a given back text alone that got a picture before the message arrived", async () => {
+  const thread = threadWithHistory("wait-picture", 1);
+  using _environment = installFakeEnvironment([thread], hangingLine);
+  const messageId = await send(thread, "look at this");
+  await reloadPage();
+  await using _app = await openApp(pathOf(thread));
+  await expect.element(editor).toHaveTextContent("look at this");
+  const threadRef = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  useComposerDraftStore.getState().addImage(threadRef, {
+    type: "image",
+    id: "picture",
+    name: "picture.png",
+    mimeType: "image/png",
+    sizeBytes: 1,
+    previewUrl: "data:image/png;base64,AAAA",
+    file: new File(["x"], "picture.png", { type: "image/png" }),
+  });
+
+  pushMessage(thread, messageId, "it arrived after all");
+  await expect.element(page.getByText("it arrived after all")).toBeVisible();
+  await expect.element(editor).toHaveTextContent("look at this");
+  expect(useComposerDraftStore.getState().getComposerDraft(threadRef)?.images).toHaveLength(1);
+});
+
+it("keeps a newer text in the field and offers the unsent one for copying", async () => {
+  const thread = threadWithHistory("wait-newer", 1);
+  {
+    using _environment = installFakeEnvironment([thread], hangingLine);
+    await send(thread, "sent first", "begun since");
+  }
+
+  using _environment = installFakeEnvironment([thread], hangingLine);
+  await reloadPage();
+  await using _app = await openApp(pathOf(thread));
+  await expect.element(page.getByText("Message not sent")).toBeVisible();
+  await expect.element(editor).toHaveTextContent("begun since");
+  expect(waitingKeys()).toHaveLength(1);
+
+  using copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  await page.getByText("Copy message", { exact: true }).click();
+  expect(copy).toHaveBeenCalledWith("sent first");
+  await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
+  await expect.element(editor).toHaveTextContent("begun since");
+});
+
+it("withdraws the notice when the message arrives after all", async () => {
+  const thread = threadWithHistory("wait-withdrawn", 1);
+  using _environment = installFakeEnvironment([thread], hangingLine);
+  const messageId = await send(thread, "sent first", "begun since");
+  await reloadPage();
+  await using _app = await openApp(pathOf(thread));
+  await expect.element(page.getByText("Message not sent")).toBeVisible();
+
+  pushMessage(thread, messageId, "it arrived after all");
+  await expect.element(page.getByText("Message not sent")).not.toBeInTheDocument();
+  await expect.element(editor).toHaveTextContent("begun since");
+  expect(waitingKeys()).toEqual([]);
+});
+
+it("gives the first message of a new thread back until the thread turns up", async () => {
+  const draftId = DraftId.make("draft-wait");
+  const threadId = ThreadId.make("thread-wait-new");
+  useComposerDraftStore
+    .getState()
+    .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, { threadId });
+  const launch = vi.fn(() => Effect.never);
+  using _launch = answerRpc(ORCHESTRATION_V2_WS_METHODS.launchThread, launch);
+  const unknownThread = answerRpc(ORCHESTRATION_V2_WS_METHODS.subscribeThread, () =>
+    Stream.fail(new Error("No such thread.")),
+  );
+  using _environment = installFakeEnvironment([]);
+  const environmentFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) =>
+    (input instanceof Request ? input.url : String(input)).includes(`/threads/${threadId}/`)
+      ? Response.json(
+          {
+            _tag: "EnvironmentResourceNotFoundError",
+            code: "not_found",
+            reason: "thread_not_found",
+            traceId: "trace",
+          },
+          { status: 404 },
+        )
+      : environmentFetch(input, init);
+  {
+    await using _app = await openApp(`/draft/${draftId}`);
+    await expect.element(page.getByText("render", { exact: true }).first()).toBeVisible();
+    await type("start something new");
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(launch).toHaveBeenCalledOnce());
+  }
+  const messageId = waitingKeys()[0]!.split(":").at(-1)!;
+
+  await reloadPage();
+  await using _app = await openApp(`/draft/${draftId}`);
+  await expect.element(editor).toHaveTextContent("start something new");
+  expect(useComposerDraftStore.getState().getDraftSession(draftId)?.promotedTo).toBeNull();
+  expect(launch).toHaveBeenCalledOnce();
+
+  // The launch comes through after all, and the draft becomes its thread.
+  unknownThread[Symbol.dispose]();
+  const launched = threadWithHistory(threadId, 1);
+  const [prompt, ...answer] = launched.items;
+  using _launched = installFakeEnvironment([
+    {
+      ...launched,
+      items: [
+        { ...prompt!, messageId, text: "start something new" } as FakeThread["items"][number],
+        ...answer,
+      ],
+    },
+  ]);
+  await expect.element(page.getByText(`Answer 0 for ${threadId}.`)).toBeVisible();
+  await expect.element(editor).toHaveTextContent("");
+  expect(fieldOf(launched)).toBe("");
+});
