@@ -367,8 +367,10 @@ describe("Spec: Run Execution", () => {
     });
     const t1 = Thread.ref("runtime-mode-mid-turn");
     return fixedMode(
-      Story.runningTurn(t1, "long answer"),
-      Story.when(Thread.setRuntimeMode(t1, "approval-required")),
+      Story.when(Thread.create(t1, { runtimeMode: "approval-required" })),
+      Story.when(Thread.send(t1, "long answer")),
+      Story.turnStarts(t1, "long answer"),
+      Story.when(Thread.setRuntimeMode(t1, "full-access")),
       Story.rejected(
         "OrchestratorDispatchError",
         /Stop the current turn to change the runtime mode/,

@@ -53,6 +53,7 @@ import {
   useQueuedRunEdit,
 } from "../../state/threadRun.ts";
 import {
+  composerSettingsAtom,
   environmentThreadDetails,
   environmentThreadShells,
   threadEnvironment,
@@ -152,6 +153,7 @@ export function useComposerLocalCommands(
     startsAsCaptain,
     /** What `/captain` does here; undefined where it is unavailable. False if it was refused. */
     becomeCaptain: offersCaptain ? becomeCaptain : undefined,
+    shell,
     provider,
     modelSelection: picks.selection,
     runtimeMode: picks.runtimeMode,
@@ -220,9 +222,12 @@ export async function startSideChat(
     readonly draftAttachments: ReadonlyArray<{ readonly id: string }>;
     readonly context: OrchestrationMessageContext | undefined;
     readonly modelSelection: ModelSelection | null;
-    readonly runtimeMode: RuntimeMode;
   },
   reuseUnconfirmed = true,
+  // The composer's pick as the question is sent: one made while the fork loads is not for it.
+  // Null is no pick, so that a second pass does not read again.
+  picked: RuntimeMode | null = appAtomRegistry.get(composerSettingsAtom(input.source))
+    .runtimeMode ?? null,
 ): Promise<
   | { readonly _tag: "Started"; readonly ref: ScopedThreadRef }
   | { readonly _tag: "Failed"; readonly message: string | null }
@@ -310,7 +315,7 @@ export async function startSideChat(
   }
   // A reused fork-only side chat not yet loaded at the retry may turn out to have its own run.
   if (reused !== null && sideChatHasStarted(sideChat)) {
-    return startSideChat(input, false);
+    return startSideChat(input, false, picked);
   }
   // A recovered fork may belong to another client even if it still has no messages.
   const discard = () => {
@@ -322,7 +327,9 @@ export async function startSideChat(
       { reportFailure: false },
     );
   };
-  const { runtimeMode } = input;
+  // Without a pick of the composer's own, the side chat keeps the mode the server gave it: the
+  // source's is wider while a stricter one is kept for its next message.
+  const runtimeMode = picked ?? sideChat.runtimeMode;
   if (runtimeMode !== sideChat.runtimeMode) {
     const mode = await runAtomCommand(
       appAtomRegistry,

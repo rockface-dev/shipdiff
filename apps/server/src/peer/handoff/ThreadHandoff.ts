@@ -1053,7 +1053,10 @@ const make = Effect.gen(function* () {
         ...(scratch === undefined ? { projectId } : {}),
         title: importTitle(thread.title),
         modelSelection: thread.modelSelection,
-        runtimeMode: yield* modeWithinLink(handoff.environmentId, thread.runtimeMode),
+        runtimeMode: yield* modeWithinLink(
+          handoff.environmentId,
+          thread.nextRuntimeMode ?? thread.runtimeMode,
+        ),
         interactionMode: thread.interactionMode,
         messages: messagesToMove(true),
         continuationPrompt: promptWith(lfsNotice),

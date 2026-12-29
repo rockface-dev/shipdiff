@@ -45,6 +45,8 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import {
+  chosenRuntimeMode,
+  goalReachesTurn,
   parseCodexFeedbackCommand,
   submitCodexFeedback,
   type CodexFeedbackSubmission,
@@ -395,7 +397,8 @@ export function useThreadComposerState(input: {
     : null;
   const modelSelection = selectedDraft.modelSelection ?? threadModelSelection;
   const providers = serverConfig?.providers;
-  const runtimeMode = threadDraftSettings.runtimeMode ?? selectedThread?.runtimeMode ?? null;
+  const runtimeMode =
+    threadDraftSettings.runtimeMode ?? (selectedThread ? chosenRuntimeMode(selectedThread) : null);
   // Plan mode is not offered to users; every send runs in build mode.
   const interactionMode = selectedThread ? DEFAULT_PROVIDER_INTERACTION_MODE : null;
   const canSwitchThreadProvider = threadAllowsProviderSwitch({
@@ -838,7 +841,7 @@ export function useThreadComposerState(input: {
               ),
             },
             {
-              runtimeMode: draft.runtimeMode ?? thread.runtimeMode,
+              runtimeMode: draft.runtimeMode ?? chosenRuntimeMode(thread),
               modelSelection,
             },
           );
@@ -969,7 +972,7 @@ export function useThreadComposerState(input: {
     const activeTurnDefault = beforeDispatch !== undefined ? "steer" : followUpBehavior;
     const followUpAction = resolveComposerDispatchMode({
       running: activeThreadBusy,
-      canSteer: canSteerActiveTurn,
+      canSteer: canSteerActiveTurn || goalReachesTurn(selectedThread, draft.text),
       alternateModifier: followUpOverride !== undefined && followUpOverride !== activeTurnDefault,
       activeTurnDefault,
     });

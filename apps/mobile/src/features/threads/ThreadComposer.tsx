@@ -146,6 +146,7 @@ import { ComposerPopoverAnchor } from "./ComposerPopoverAnchor";
 import { ComposerQueuedEditAttachments } from "./ComposerQueuedEdit";
 import { watchShownPage } from "./threadForkNavigation";
 import { useComposerCommandMenu } from "./use-composer-command-menu";
+import { goalReachesTurn } from "@t3tools/client-runtime/state/threads";
 import type { ComposerEnvironmentCandidate } from "@t3tools/client-runtime/composerThreadItems";
 import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
 import {
@@ -443,7 +444,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     {
       editingQueuedMessage: queuedEdit !== null,
       running: props.activeThreadBusy && !draftRunsLocally,
-      canSteer: props.canSteerActiveTurn,
+      canSteer: props.canSteerActiveTurn || goalReachesTurn(props.selectedThread, draftMessage),
       followUpBehavior: props.followUpBehavior,
       deliveryDeferred:
         !draftRunsLocally &&

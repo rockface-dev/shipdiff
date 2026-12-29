@@ -27,6 +27,7 @@ import {
   createProjectHasThreadsAtom,
   createThreadEnvironmentAtoms,
   createThreadFamilyAtoms,
+  goalReachesTurn,
   resolveListedAncestorThreadRef,
   unloadedOlderSettledCount,
 } from "@t3tools/client-runtime/state/threads";
@@ -413,6 +414,8 @@ export const threadSendsInFlightAtom = Atom.family((_key: string) =>
 );
 
 interface ThreadSend extends ThreadRef {
+  /** The message: a goal command can reach a turn that takes no other text. */
+  readonly text?: string;
   /** The send-mode menu's pick while a turn runs; else the follow-up setting. */
   readonly followUp?: ActiveTurnComposerAction;
   readonly canSteer?: boolean;
@@ -444,7 +447,7 @@ export function resolveThreadSend(input: ThreadSend) {
             running,
             alternateModifier: false,
             activeTurnDefault: readPreferences().followUpBehavior,
-            ...(input.canSteer === undefined ? {} : { canSteer: input.canSteer }),
+            canSteer: input.canSteer !== false || goalReachesTurn(thread, input.text ?? ""),
           }),
   };
 }

@@ -32,7 +32,7 @@ import {
   type ThreadPendingApproval,
   type ThreadPendingUserInput,
 } from "@t3tools/client-runtime/state/thread-requests";
-import { parseCodexFeedbackCommand } from "@t3tools/client-runtime/state/threads";
+import { goalReachesTurn, parseCodexFeedbackCommand } from "@t3tools/client-runtime/state/threads";
 import {
   pastedTextDisposition,
   replaceTextSelection,
@@ -1322,7 +1322,7 @@ export const Composer = memo(function Composer(props: {
     {
       editingQueuedMessage: queuedEdit !== null,
       running: controls?.busy === true && !draftRunsLocally,
-      canSteer: controls?.canSteer === true,
+      canSteer: controls?.canSteer === true || goalReachesTurn(local.shell, draft),
       followUpBehavior: redirectsApproval ? "steer" : followUpBehavior,
       deliveryDeferred:
         !draftRunsLocally && (!connected || (controls?.queuedCount ?? 0) > 0 || unsentCount > 0),
@@ -1554,7 +1554,6 @@ export const Composer = memo(function Composer(props: {
         draftAttachments: sending,
         context: sideRecords.length > 0 ? { version: 1, records: sideRecords } : undefined,
         modelSelection: picks.selection,
-        runtimeMode: picks.runtimeMode,
       });
       if (started._tag === "Failed") {
         settle(started.message ?? "Could not start a side chat.", reviewComments.restore);
@@ -1610,6 +1609,7 @@ export const Composer = memo(function Composer(props: {
       compaction.compactsOnSend(reviewComments.text, keptFullHistory);
     const resolved = resolveThreadSend({
       ...props.threadRef,
+      text: reviewComments.text,
       ...(approvals.length > 0 ? { followUp: "steer" as const } : followUp ? { followUp } : {}),
       ...(controls ? { canSteer: controls.canSteer } : {}),
       modelSelection: picks.selection,
