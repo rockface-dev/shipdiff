@@ -126,6 +126,7 @@ import { useShallow } from "zustand/react/shallow";
 import { getMessages, msg } from "gt-react";
 import { draftModelSelectionApplies } from "./lib/chatThreadActions";
 import { createComposerDraftImageStorage } from "./lib/composerDraftImageStorage";
+import { makeRoomForText, withoutMovedPictures } from "./lib/draftStorageRoom";
 import {
   keepPicturesWithoutBytes,
   mergeWithPictures,
@@ -290,7 +291,7 @@ function serializeComposerDraftState(value: StorageValue<ComposerPersistState>):
           mergeComposerDraftStates(saved, local, before, cleared),
         )
       : local;
-  const { state, images } = composerDraftImages.extract(merged);
+  const { state, images } = composerDraftImages.extract(withoutMovedPictures(merged));
   const text = JSON.stringify({ state, version: value.version });
   composerDraftPendingWrite = { text, local, merged, images, cleared };
   return text;
@@ -338,7 +339,13 @@ const composerDebouncedStorage = createDeferredStorage<StorageValue<ComposerPers
         return true;
       } catch {
         // Leave composerDraftLastWrite unchanged so attachment verification detects failed writes.
-        if (!tryingNewPicture) reportDraftSave(false);
+        // Pictures that take the room are moved first, and then the drafts are saved once more.
+        const triesAgain =
+          composerDraftPendingWrite !== null &&
+          makeRoomForText(composerDraftPendingWrite.merged, () =>
+            composerDraftStore.setState((state) => state),
+          );
+        if (!triesAgain && !tryingNewPicture) reportDraftSave(false);
         return false;
       }
     },
