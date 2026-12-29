@@ -205,10 +205,9 @@ describe("durable snapshot delivery", () => {
       acknowledgeSnapShot,
     } as unknown as DesktopBridge;
     const read = storage.getItem;
-    let failNextDraftRead = true;
+    let draftReadsFail = true;
     vi.spyOn(storage, "getItem").mockImplementation((key) => {
-      if (key === COMPOSER_DRAFT_STORAGE_KEY && failNextDraftRead) {
-        failNextDraftRead = false;
+      if (key === COMPOSER_DRAFT_STORAGE_KEY && draftReadsFail) {
         throw new Error("Storage temporarily unavailable");
       }
       return read(key);
@@ -217,6 +216,7 @@ describe("durable snapshot delivery", () => {
     await expect(deliverSnapShot(bridge, capture, () => target)).rejects.toThrow(
       "could not be saved",
     );
+    draftReadsFail = false;
     expect(acknowledgeSnapShot).not.toHaveBeenCalled();
     await deliverSnapShot(bridge, capture, () => target);
     expect(acknowledgeSnapShot).toHaveBeenCalledExactlyOnceWith(capture.id);
