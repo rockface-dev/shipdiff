@@ -1960,8 +1960,18 @@ function CheckoutGitActionsControl({
 
       <Dialog
         open={isCommitDialogOpen}
-        onOpenChange={(open) => {
-          if (!open) closeCommitDialog();
+        onOpenChange={(open, { reason }) => {
+          if (open) return;
+          closeCommitDialog();
+          // Esc and a click outside keep message and left-out files for the next time; Cancel and the X do not.
+          if (reason === "close-press") return;
+          if (!dialogCommitMessage.trim() && excludedFiles.size === 0) return;
+          failedCommits.set(failedCommitKey, {
+            message: dialogCommitMessage,
+            excludedFiles,
+            selectionBranch,
+            createdBranch: featureCommitSelection?.createdBranch ?? undefined,
+          });
         }}
       >
         <DialogPopup>

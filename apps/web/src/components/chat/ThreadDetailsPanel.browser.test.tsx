@@ -13,7 +13,7 @@ import * as Schema from "effect/Schema";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 const decodeIssueLink = Schema.decodeUnknownSync(ThreadIssueLink);
 const SCRATCH_ROOT = "/home/user/.t3/scratch";
@@ -566,6 +566,51 @@ it("keeps the message and left-out files of a commit that fails after you left t
   await expect.element(message).not.toBeInTheDocument();
   await openCommitDialog();
   await expect.element(message).toHaveValue("");
+});
+
+it("keeps the message and left-out files of a commit closed with Esc, not with Cancel", async () => {
+  const folder = "/work/escaped-commit";
+  using _fixture = setup({
+    workspaceRoot: folder,
+    folder,
+    repo: { currentBranch: "feature", refs: [] },
+    workingTree: { insertions: 2, deletions: 0, files: ["now.txt", "later.txt"] },
+  });
+  await using _screen = await render(
+    <RegistryContext.Provider value={appAtomRegistry}>
+      <GitActionsControl
+        target={{ key: folder, cwd: folder, name: "repo" }}
+        threadRef={threadRef}
+      />
+    </RegistryContext.Provider>,
+  );
+  const openCommitDialog = async () => {
+    await page.getByRole("button", { name: "Git action options" }).click();
+    await page.getByRole("menuitem", { name: "Commit", exact: true }).click();
+  };
+  const message = page.getByPlaceholder("Leave empty to auto-generate");
+  await openCommitDialog();
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await page.getByRole("checkbox", { name: "Include later.txt" }).click();
+  await message.fill("Explain the change");
+  await userEvent.keyboard("{Escape}");
+  await expect.element(message).not.toBeInTheDocument();
+
+  await openCommitDialog();
+  await expect.element(message).toHaveValue("Explain the change");
+  await expect.element(page.getByText("Excluded", { exact: true })).toBeInTheDocument();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect.element(message).not.toBeInTheDocument();
+  await openCommitDialog();
+  await expect.element(message).toHaveValue("");
+
+  // An empty message is written for the user, so the files left out count without one.
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await page.getByRole("checkbox", { name: "Include later.txt" }).click();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(message).not.toBeInTheDocument();
+  await openCommitDialog();
+  await expect.element(page.getByText("Excluded", { exact: true })).toBeInTheDocument();
 });
 
 it("lists a linked issue when the project root is not a repository", async () => {
