@@ -167,7 +167,13 @@ vi.mock("./thread-outbox", async () => {
   };
 });
 
+import {
+  clearIssueCommentDraftsEnvironment,
+  issueCommentDraftAtom,
+} from "@t3tools/client-runtime/state/issues";
+import { getMessages } from "gt-react-native";
 import * as Option from "effect/Option";
+import { unsentWorkNote } from "./unsent-work";
 import { scopedThreadKey } from "../lib/scopedEntities";
 import { appAtomRegistry } from "./atom-registry";
 import { buildPendingNewTasks } from "./pending-new-tasks-model";
@@ -583,4 +589,73 @@ describe("thread outbox recovery rollback", () => {
       expect(appAtomRegistry.get(threadComposerErrorsAtom)[draftKey]?.message).toBe("too large");
     }),
   );
+});
+
+describe("the question before a computer is removed", () => {
+  const computer = EnvironmentId.make("environment-1");
+  const other = EnvironmentId.make("environment-2");
+  const note = async (environmentId = computer) =>
+    unsentWorkNote(environmentId, await getMessages());
+  const sentence = "\n\nMessages and drafts not yet sent to it are deleted too.";
+  const read = async (document: unknown) => {
+    appAtomRegistry.set(composerDrafts.composerDraftsAtom, {});
+    composerDrafts.resetComposerDraftsLoadState();
+    harness.draftFile.setDocument(document);
+    await composerDrafts.waitForComposerDraftsLoaded().catch(() => undefined);
+  };
+  const text = { text: "typed", attachments: [] };
+  const waiting = queuedMessage({ messageId: "waiting", text: "", fileUri: "file:///a.pdf" });
+  const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.6-sol" };
+  const project = { environmentId: computer, projectId: "project-1", createdAt: waiting.createdAt };
+
+  it("does not mention unsent work when there is none for that computer", async () => {
+    await read({
+      schemaVersion: 1,
+      drafts: {
+        "environment-1:thread-1": { text: " ", attachments: [], modelSelection },
+        "environment-2:thread-1": text,
+        "new-task:1": { ...text, project: { ...project, environmentId: other } },
+      },
+      unreadableDrafts: [{ key: "environment-2:thread-2", draft: { text: 1 } }],
+    });
+    await harness.manager.enqueue({ ...waiting, environmentId: other });
+    const comment = issueCommentDraftAtom(other, "https://example.test/1");
+    appAtomRegistry.set(comment, { body: "typed", audience: "internal", posting: false });
+    expect(await note()).toBe("");
+    expect(await note(other)).toBe(sentence);
+    clearIssueCommentDraftsEnvironment(appAtomRegistry, other);
+  });
+
+  it.each([
+    ["an unsent text", { "environment-1:thread-1": text }],
+    ["an unsent picture", { "environment-1:thread-1": { ...waiting, text: "" } }],
+    ["a new task's draft", { "new-task:1": { ...text, project } }],
+    ["a draft of another version", { "environment-1:thread-1": { ...text, runtimeMode: "new" } }],
+  ])("mentions %s", async (_kind, drafts) => {
+    await read({ schemaVersion: 1, drafts });
+    expect(await note()).toBe(sentence);
+    expect(await note(other)).toBe("");
+  });
+
+  it("mentions a waiting message and an unsent issue comment", async () => {
+    await read({ schemaVersion: 1, drafts: {} });
+    await harness.manager.enqueue(waiting);
+    expect(await note()).toBe(sentence);
+    await harness.manager.remove(waiting);
+    expect(await note()).toBe("");
+    const comment = issueCommentDraftAtom(computer, "https://example.test/1");
+    appAtomRegistry.set(comment, { body: "typed", audience: "internal", posting: false });
+    expect(await note()).toBe(sentence);
+    clearIssueCommentDraftsEnvironment(appAtomRegistry, computer);
+  });
+
+  it("says it when the drafts or the queue cannot be read", async () => {
+    await read("damaged");
+    expect(await note()).toBe(sentence);
+    await read({ schemaVersion: 1, drafts: {} });
+    const load = vi.spyOn(harness.manager, "load").mockResolvedValueOnce(false);
+    expect(await note()).toBe(sentence);
+    load.mockRestore();
+    expect(await note()).toBe("");
+  });
 });
