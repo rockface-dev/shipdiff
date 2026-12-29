@@ -21,6 +21,7 @@ import { readEnvironment } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { toastManager } from "../ui/toast";
+import { awayComputers } from "./awayComputers";
 import { useOptionalSettingsScope, useSettingsScope } from "./SettingsScopeContext";
 import {
   createScopedSettingsWriter,
@@ -77,6 +78,7 @@ function useRunScopedPlan() {
       onFailed?.();
       return;
     }
+    const away = plan.serverWrites.length > 0 ? awayComputers(environments, m) : [];
     const save = {};
     const settle = (environmentId: EnvironmentId, saved?: ServerSettings) =>
       appAtomRegistry.update(pendingScopedWritesAtom, (writes) =>
@@ -122,10 +124,12 @@ function useRunScopedPlan() {
         return result;
       },
       persistClientSettingsPatch,
-    ).then(({ failedEnvironments, savedEnvironments, savedEnvironmentCount }) => {
+    ).then(({ failedEnvironments: refused, savedEnvironments, savedEnvironmentCount }) => {
+      const failedEnvironments = [...refused, ...away];
       if (failedEnvironments.length === 0) return;
-      onFailed?.();
+      if (refused.length > 0) onFailed?.();
       toastManager.add({
+        ...(refused.length === 0 ? { id: "setting-computers-away" } : {}),
         type: "error",
         title:
           savedEnvironmentCount > 0
