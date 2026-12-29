@@ -8,12 +8,14 @@ import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { parseScopedThreadKey, scopedThreadKey } from "../environment/scoped.ts";
 import { isLostTransportCause } from "../rpc/client.ts";
 import { type EnvironmentShellState, shellSnapshotSequence } from "./environmentShells.ts";
+import { chosenRuntimeMode } from "./keptAccessMode.ts";
 import type { AtomCommandResult } from "./runtime.ts";
 
 const SHOWN_WITHIN_MS = 3_000;
 
 interface ThreadAccess {
   readonly runtimeMode: RuntimeMode;
+  readonly nextRuntimeMode?: RuntimeMode | undefined;
   readonly pendingBackgroundTasks: ReadonlyArray<unknown>;
   readonly source: { readonly activeRunId: string | null };
 }
@@ -52,8 +54,8 @@ export function createAccessModePicks<E>(input: AccessModePicksInput<E>) {
     );
   // The session a save was lost in: the server may have it, and only a later session's rows tell.
   const lostIn = new Map<string, unknown>();
-  // Threads with a save since they became ready for one; cleared when they are not ready.
-  const tried = new Set<string>();
+  // Threads with a save since they became ready for one, and whether a turn's end asks for another.
+  const tried = new Map<string, "during-turn" | "idle">();
   const told = new Set<string>();
 
   const look = (get: Get, ref: ScopedThreadRef, held: RuntimeMode) => {
@@ -65,16 +67,15 @@ export function createAccessModePicks<E>(input: AccessModePicksInput<E>) {
     const inDoubt = lostIn.has(key) && lostIn.get(key) === session;
     return {
       session,
-      wider: thread !== null && isRuntimeModeAbove(held, thread.runtimeMode),
-      settled: thread?.runtimeMode === held && live && !inDoubt,
+      wider: thread !== null && isRuntimeModeAbove(held, chosenRuntimeMode(thread)),
+      settled: thread !== null && chosenRuntimeMode(thread) === held && live && !inDoubt,
       // Only the strictest mode: any other could widen what another device chose a moment before.
       ready:
         held === "approval-required" &&
         thread !== null &&
-        isRuntimeModeAbove(thread.runtimeMode, held) &&
-        live &&
-        thread.source.activeRunId === null &&
-        thread.pendingBackgroundTasks.length === 0,
+        isRuntimeModeAbove(chosenRuntimeMode(thread), held) &&
+        live,
+      idle: thread?.source.activeRunId === null && thread.pendingBackgroundTasks.length === 0,
     };
   };
   const lookNow = (ref: ScopedThreadRef, held: RuntimeMode) =>
@@ -108,7 +109,7 @@ export function createAccessModePicks<E>(input: AccessModePicksInput<E>) {
     const key = scopedThreadKey(ref);
     const started = {};
     newest.set(key, started);
-    tried.add(key);
+    tried.set(key, lookNow(ref, mode).idle ? "idle" : "during-turn");
     countUnderWay(key, 1);
     input.hold(ref, mode);
     const result = await input.save(ref, mode);
@@ -140,7 +141,8 @@ export function createAccessModePicks<E>(input: AccessModePicksInput<E>) {
     },
     /**
      * Lets go of picks from before a restart, or that another device has overtaken since, and
-     * saves a held strictest mode each time its thread becomes ready for it.
+     * saves a held strictest mode as soon as the server can have it: a message that waits there
+     * starts when the turn ends. An older server refuses it during a turn, so the end is one more try.
      */
     follow: (
       heldAtom: Atom.Atom<ReadonlyArray<readonly [threadKey: string, held: RuntimeMode]>>,
@@ -149,19 +151,21 @@ export function createAccessModePicks<E>(input: AccessModePicksInput<E>) {
         get(heldAtom).flatMap(([key, held]) => {
           const ref = parseScopedThreadKey(key);
           if (!ref) return [];
-          const { wider, settled, ready } = look(get, ref, held);
+          const { wider, settled, ready, idle } = look(get, ref, held);
           const underWay = (get(underWayAtom).get(key) ?? 0) > 0;
-          return [{ key, ref, held, over: wider || settled, ready, underWay }];
+          return [{ key, ref, held, over: wider || settled, ready, idle, underWay }];
         }),
       );
       return registry.subscribe(
         heldNowAtom,
         (all) => {
-          for (const { key, ref, held, over, ready, underWay } of all) {
+          for (const { key, ref, held, over, ready, idle, underWay } of all) {
+            const due = ready && (idle ? tried.get(key) !== "idle" : !tried.has(key));
             if (!ready) tried.delete(key);
+            else if (!idle && tried.has(key)) tried.set(key, "during-turn");
             if (underWay || input.held(ref) !== held) continue;
             if (over) input.hold(ref, null);
-            else if (ready && !tried.has(key)) void save(ref, held);
+            else if (due) void save(ref, held);
           }
         },
         { immediate: true },
