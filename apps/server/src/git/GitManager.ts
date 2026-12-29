@@ -105,6 +105,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isAliasOfUpstreamHead, isNonRepositoryGitStderr } from "../vcs/GitVcsDriverCore.ts";
+import { refuseToLeaveCommitBehind } from "../vcs/leftBehindCommit.ts";
 import * as SourceControlProvider from "@t3tools/source-control-core/server/SourceControlProvider";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
@@ -4507,6 +4508,10 @@ export const make = Effect.gen(function* () {
 
       if (input.mode === "local") {
         yield* ensureNoTrackedChanges(input.cwd, pullRequest.number);
+        // Here too: a host's own program switches past `switchRef`, or hides why it refused.
+        yield* refuseToLeaveCommitBehind(input.cwd, (operation, cwd, args, options) =>
+          gitCore.execute({ operation, cwd, args, ...options }),
+        );
         yield* provider.checkoutChangeRequest({
           cwd: input.cwd,
           reference: normalizedReference,
