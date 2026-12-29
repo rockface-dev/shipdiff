@@ -205,6 +205,8 @@ export interface SshEnvironmentManagerShape {
   ) => Effect.Effect<void, SshEnvironmentEffectError, SshEnvironmentEffectContext>;
   /** Closes every tunnel; the manager's scope finalizer also stops the remote servers. */
   readonly closeAllTunnels: Effect.Effect<void>;
+  /** What the manager's scope finalizer does, for a quit that would outrun it. */
+  readonly stopAllServers: Effect.Effect<void>;
   /**
    * After a system sleep, an open tunnel's ssh may hold a dead connection it has not noticed
    * yet. Until each open tunnel answers a probe again, one that does not is replaced.
@@ -2654,6 +2656,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
     finishTunnelClaim,
     disconnectEnvironment,
     closeAllTunnels: closeTunnelsOnly,
+    stopAllServers: closeAllTunnels,
     markTunnelsUnverified,
   });
 });
