@@ -9,6 +9,7 @@ import {
   textDirection,
   type TextDirection,
 } from "@t3tools/shared/textDirection";
+import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
 import { T, useGT, plural, part } from "gt-react-native";
 import { useRef, type ReactNode } from "react";
@@ -39,6 +40,7 @@ import {
 import { appAtomRegistry } from "../../state/atom-registry";
 import { useLiveThreadLinkLabels } from "./useLiveThreadLinkLabels";
 import { serverEnvironment } from "../../state/server";
+import { composerDraftsLoadedAtom } from "../../state/use-composer-drafts";
 import {
   isPendingUserInputOptionSelected,
   type PendingUserInputDraftAnswer,
@@ -188,6 +190,8 @@ export function PendingUserInputBody(
 ) {
   const gt = useGT();
   const footerHeight = useSharedValue(0);
+  // An input owns its text, so one shown before the saved answers are read starts again with them.
+  const draftsLoaded = useAtomValue(composerDraftsLoadedAtom);
   const canRespond = props.pendingUserInput.responseCapability !== "not_resumable";
   const isResponding = props.respondingUserInputId === props.pendingUserInput.requestId;
   const responseDisabled = !canRespond || isResponding;
@@ -328,7 +332,7 @@ export function PendingUserInputBody(
               </ListSection>
               {question.allowCustomAnswer !== false ? (
                 <QuestionAttachments
-                  key={`${props.pendingUserInput.requestId}:${question.id}`}
+                  key={`${props.pendingUserInput.requestId}:${question.id}:${draftsLoaded}`}
                   environmentId={props.environmentId}
                   threadId={props.threadId}
                   requestId={props.pendingUserInput.requestId}

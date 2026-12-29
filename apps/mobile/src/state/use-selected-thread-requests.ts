@@ -3,6 +3,11 @@ import { useMessages, msg } from "gt-react-native";
 
 import { useEnvironmentServerConfig } from "./entities";
 import {
+  onQuestionsResolved,
+  savedAnswersReadAtom,
+  userInputDraftsByRequestKeyAtom,
+} from "./question-answer-drafts";
+import {
   questionAttachmentDraftKey,
   questionAttachmentDraftPrefix,
   questionAttachmentPreparationAtom,
@@ -36,7 +41,6 @@ import {
   type ThreadUserInputQuestion,
   appendUnsentAnswers,
   displacedCustomAnswer,
-  onThreadRequestsResolved,
   pruneResolvedUserInputDrafts,
   questionAnswerModel,
   resolvedQuestionDraftKeys,
@@ -46,7 +50,6 @@ import {
 } from "@t3tools/client-runtime/state/thread-requests";
 import { composerQuestions } from "@t3tools/client-runtime/state/captain";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import * as Atom from "effect/reactivity/Atom";
 
 import { environmentThreadDetails, threadEnvironment } from "./threads";
 import {
@@ -63,10 +66,6 @@ import { readEnvironmentScope } from "./session";
 import { sayWhenNotReached } from "./say-when-not-reached";
 
 const EMPTY_PENDING_REQUESTS: PendingThreadRequests = { approvals: [], userInputs: [] };
-
-const userInputDraftsByRequestKeyAtom = Atom.make<
-  Record<string, Record<string, PendingUserInputDraftAnswer>>
->({}).pipe(Atom.keepAlive, Atom.withLabel("mobile:user-input-drafts"));
 
 // Writes start from the suggested answer the user was looking at.
 function seededDraft(
@@ -187,7 +186,7 @@ function returnUnsentAnswersToThreadDraft(
 
 // Resolution can come from anywhere: another device, an interrupt, the turn
 // ending, or a reload over drafts for requests that resolved meanwhile.
-onThreadRequestsResolved(({ environmentId, threadId, pendingRequestIds, unansweredRequestIds }) => {
+onQuestionsResolved(({ environmentId, threadId, pendingRequestIds, unansweredRequestIds }) => {
   returnUnsentAnswersToThreadDraft(environmentId, threadId, unansweredRequestIds);
   pruneResolvedRequestDrafts(environmentId, threadId, pendingRequestIds, unansweredRequestIds);
 });
@@ -245,6 +244,7 @@ export function useThreadRequests(
     "thread user input dismissal",
   );
   const userInputDraftsByRequestKey = useAtomValue(userInputDraftsByRequestKeyAtom);
+  const savedAnswersRead = useAtomValue(savedAnswersReadAtom);
   const userInputResponsesInFlight = useRef(new Set<string>());
   const [respondingApprovalId, setRespondingApprovalId] = useState<RuntimeRequestId | null>(null);
   const [respondingUserInputId, setRespondingUserInputId] = useState<RuntimeRequestId | null>(null);
@@ -516,7 +516,10 @@ export function useThreadRequests(
     activePendingUserInputDrafts,
     activePendingUserInputAnswers,
     respondingApprovalId,
-    respondingUserInputId,
+    // Disables the whole question.
+    respondingUserInputId: savedAnswersRead
+      ? respondingUserInputId
+      : (activePendingUserInput?.requestId ?? null),
     onRespondToApproval,
     onSelectUserInputOption,
     onChangeUserInputCustomAnswer,
