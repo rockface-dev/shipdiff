@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 16:01:05 -0600
+Subject: [PATCH] web: the window that sets up Connect opens after a sign-in
+
+Intent: the window never opened since upstream's change of 26 December that loads it ahead of time (#65991). React Compiler puts the variable's own name into the JSX in place of the copy with a capital letter, and a name with a small first letter is an HTML element: the page got an empty <loadedConnectOnboardingDialog>, without an error. The variable now has a capital letter.
+
+Kind: temporary. Drop it when upstream's host puts the window on the page in a finished build: no jsx(`loadedConnectOnboardingDialog` in the web app's files.
+
+Check: apps/web/src/components/cloud/ConnectOnboardingDialog.approval.browser.test.tsx opens the window through this host.
+Fork-Patch: connect-set-up-window-opens.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/components/cloud/ConnectOnboardingDialogHost.tsx b/apps/web/src/components/cloud/ConnectOnboardingDialogHost.tsx
+index b67de431ad39b0047cd83296a2154b0e96120367..09c0b7f67716d4cec6e9922ce3c35e4e429d3f5e 100644
+--- a/apps/web/src/components/cloud/ConnectOnboardingDialogHost.tsx
++++ b/apps/web/src/components/cloud/ConnectOnboardingDialogHost.tsx
+@@ -4,3 +4,4 @@ import { hasCloudPublicConfig } from "~/cloud/publicConfig";
+ 
+-let loadedConnectOnboardingDialog: ComponentType | null = null;
++// Capital letter: React Compiler puts this name into the JSX below, where a small one is an HTML element.
++let LoadedConnectOnboardingDialog: ComponentType | null = null;
+ let loadPromise: Promise<{ default: ComponentType }> | null = null;
+@@ -10,3 +11,3 @@ function loadConnectOnboardingDialog(): Promise<{ default: ComponentType }> {
+     (module) => {
+-      loadedConnectOnboardingDialog = module.ConnectOnboardingDialog;
++      LoadedConnectOnboardingDialog = module.ConnectOnboardingDialog;
+       return { default: module.ConnectOnboardingDialog };
+@@ -31,5 +32,4 @@ export function ConnectOnboardingDialogHost() {
+ 
+-  if (loadedConnectOnboardingDialog !== null) {
+-    const Loaded = loadedConnectOnboardingDialog;
+-    return <Loaded />;
++  if (LoadedConnectOnboardingDialog !== null) {
++    return <LoadedConnectOnboardingDialog />;
+   }

@@ -1,0 +1,270 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 02:22:21 +0000
+Subject: [PATCH] web: a long pasted text in an unsent message survives a
+ reload
+
+Intent: a paste of 32 KB or more becomes an attached file. The browser kept its bytes only while the page was open, and the server deletes an upload that belongs to no message after a day. A message left unsent over a reload then asked the person to attach a text again that existed nowhere else; the same for a stashed prompt. The bytes now stay in the store that already keeps voice recordings for this reason, under the file's id, because every draft's first paste has the same name. Nothing deletes them at once, because another tab's draft or a stashed prompt can still name the text. They go at a later save of a pasted text or a recording, an hour or more after they were last saved, once no draft of any tab and no stashed prompt names them; this holds after sending too. So after a reload, undo cannot bring back a text that was taken out of the message and cleaned up since. When the browser refuses to store the bytes, everything is as before.
+
+Kind: temporary. Goes when upstream keeps the bytes of pasted texts itself.
+
+Check: apps/web/src/lib/pastedTextStore.browser.test.tsx, in a real browser with its real store.
+
+Fork-Patch: pasted-text-survives-reload.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/components/chat/ChatComposer.tsx b/apps/web/src/components/chat/ChatComposer.tsx
+index 7386eca600bffc9d4543dafb1e9d7a92d2027c51..06ce300cd138ae3858f3e4222fb16e25a0494bc5 100644
+--- a/apps/web/src/components/chat/ChatComposer.tsx
++++ b/apps/web/src/components/chat/ChatComposer.tsx
+@@ -6,2 +6,3 @@ import { attachStoredVoiceRecording } from "./attachStoredVoiceRecording";
+ import { readVoiceRecording, saveVoiceRecording } from "../../lib/voiceRecordingStore";
++import { savePastedTexts } from "../../lib/pastedTextStore";
+ import { VoiceInputSetup } from "./VoiceInputSetup";
+@@ -1252,2 +1253,3 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+     }
++    savePastedTexts(composerFiles);
+     if (!attachmentUploadsCapabilityKnown) {
+diff --git a/apps/web/src/lib/pastedTextStore.browser.test.tsx b/apps/web/src/lib/pastedTextStore.browser.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..5e5c0e94165a8cde26c089dd8c437111c25ee199
+--- /dev/null
++++ b/apps/web/src/lib/pastedTextStore.browser.test.tsx
+@@ -0,0 +1,163 @@
++import { scopeThreadRef } from "@t3tools/client-runtime/environment";
++import { PASTED_TEXT_ATTACHMENT_THRESHOLD_BYTES } from "@t3tools/client-runtime/text-paste";
++import { AssetAttachmentNotFoundError, type AssetCreateUrlInput } from "@t3tools/contracts/assets";
++import { WS_METHODS } from "@t3tools/contracts/rpc";
++import type * as Context from "effect/Context";
++import * as Effect from "effect/Effect";
++import { expect, it, vi } from "vite-plus/test";
++import { page, userEvent } from "vite-plus/test/browser";
++
++// Loads the lazy chat route before the test's own time starts.
++import "~/components/ChatView";
++import { useComposerDraftStore } from "~/composerDraftStore";
++import { usePromptStashStore } from "~/promptStashStore";
++import {
++  ENVIRONMENT_ID,
++  answerRpc,
++  dispatchedCommands,
++  installFakeEnvironment,
++  threadWithHistory,
++  type FakeDriver,
++} from "../../test/fakeEnvironment";
++import { openApp } from "../../test/openApp";
++import { useAttachmentUploadStore } from "./attachmentUploadQueue";
++import { discardComposerDraftContent } from "./discardComposerDraft";
++import { readVoiceRecording, saveVoiceRecording } from "./voiceRecordingStore";
++
++// The socket is the only fake layer, as in upstream's own tests of the whole app.
++// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- the fake environment is reached only so.
++vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (importOriginal) => {
++  const [actual, { fakeDriver }, Layer] = await Promise.all([
++    importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
++    import("../../test/fakeEnvironment"),
++    import("effect/Layer"),
++  ]);
++  return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
++});
++
++interface Opened {
++  readonly path: string;
++  readonly thread: ReturnType<typeof scopeThreadRef>;
++  readonly answer: ReturnType<typeof page.getByText>;
++  readonly text: string;
++  readonly file: () =>
++    | ReturnType<
++        typeof useComposerDraftStore.getState
++      >["draftsByThreadKey"][string]["files"][number]
++    | undefined;
++}
++
++it("uploads an unsent pasted text again after a reload when the server has deleted its copy", async () => {
++  const threads = [threadWithHistory("paste-first", 1), threadWithHistory("paste-second", 1)];
++  const [first, second] = threads.map(({ id }) => ({
++    path: `/${ENVIRONMENT_ID}/${id}`,
++    thread: scopeThreadRef(ENVIRONMENT_ID, id),
++    answer: page.getByText(`Answer 0 for ${id}.`),
++    // Both are named pasted-text.txt and have the same size.
++    text: id.at(-1)!.repeat(PASTED_TEXT_ATTACHMENT_THRESHOLD_BYTES),
++    file: () =>
++      useComposerDraftStore.getState().getComposerDraft(scopeThreadRef(ENVIRONMENT_ID, id))
++        ?.files[0],
++  })) as [Opened, Opened];
++  using _environment = installFakeEnvironment(threads, { acceptCommands: true });
++  const uploaded: File[] = [];
++  using _mint = answerRpc(WS_METHODS.attachmentsCreateUploadUrl, () =>
++    Effect.succeed({
++      attachmentId: `upload-${uploaded.length + 1}`,
++      relativeUrl: "/upload",
++      expiresAt: 0,
++    }),
++  );
++  using _status = vi.spyOn(XMLHttpRequest.prototype, "status", "get").mockReturnValue(200);
++  using _send = vi.spyOn(XMLHttpRequest.prototype, "send").mockImplementation(function (
++    this: XMLHttpRequest,
++    body,
++  ) {
++    uploaded.push(body as File);
++    queueMicrotask(() => this.dispatchEvent(new ProgressEvent("load")));
++  });
++
++  for (const { path, answer, text, file } of [first, second]) {
++    await using _app = await openApp(path);
++    await expect.element(answer).toBeVisible();
++    const editor = page.getByTestId("composer-editor");
++    await userEvent.click(editor);
++    const clipboardData = new DataTransfer();
++    clipboardData.setData("text/plain", text);
++    editor
++      .element()
++      .dispatchEvent(
++        new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
++      );
++    await vi.waitFor(() => expect(file()?.uploadedAttachmentId).toBeDefined());
++  }
++  expect([first.file()?.name, second.file()?.name]).toEqual(["pasted-text.txt", "pasted-text.txt"]);
++
++  // A new page knows only what the browser stored, and a day later the server's copies are gone.
++  window.dispatchEvent(new Event("beforeunload"));
++  await useComposerDraftStore.persist.rehydrate();
++  useAttachmentUploadStore.setState({ uploadsByImageId: {} });
++  expect(first.file()?.file).toBeNull();
++  using _swept = answerRpc(WS_METHODS.assetsCreateUrl, ({ resource }: AssetCreateUrlInput) =>
++    resource._tag === "attachment" && ["upload-1", "upload-2"].includes(resource.attachmentId)
++      ? Effect.fail(new AssetAttachmentNotFoundError({ resource }))
++      : Effect.succeed({ relativeUrl: "/upload", expiresAt: 0 }),
++  );
++
++  await using _app = await openApp(first.path);
++  await expect.element(first.answer).toBeVisible();
++  await vi.waitFor(() => expect(uploaded).toHaveLength(3));
++  expect((await uploaded[2]!.text()) === first.text).toBe(true);
++  await vi.waitFor(() => expect(first.file()?.uploadedAttachmentId).toBe("upload-3"));
++
++  const sent = first.file()!;
++  await userEvent.click(page.getByTestId("composer-editor"));
++  await userEvent.keyboard("{Enter}");
++  await vi.waitFor(() =>
++    expect(dispatchedCommands().map(({ type }) => type)).toContain("message.dispatch"),
++  );
++  // A save long after the send clears what nothing names, and keeps the other draft's text.
++  const saveMuchLater = () => {
++    using _clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2099-01-01T00:00:00.000Z"));
++    saveVoiceRecording(new File(["x"], "recording-later.wav"));
++  };
++  await vi.waitFor(async () => {
++    saveMuchLater();
++    expect(await readVoiceRecording(sent)).toBeNull();
++  });
++  const kept = second.file()!;
++  expect(await (await readVoiceRecording(kept))?.text()).toBe(second.text);
++
++  // Its draft is discarded while a stashed prompt still names the text.
++  usePromptStashStore.getState().stashEntry({
++    id: "stash-paste",
++    createdAt: "2026-12-19T00:00:00.000Z",
++    prompt: "",
++    attachments: [],
++    droppedImageNames: [],
++    files: [
++      {
++        id: kept.id,
++        name: kept.name,
++        mimeType: kept.mimeType,
++        sizeBytes: kept.sizeBytes,
++        attachmentId: kept.uploadedAttachmentId!,
++        environmentId: ENVIRONMENT_ID,
++        source: kept.source,
++      },
++    ],
++  });
++  using _stash = {
++    [Symbol.dispose]: () => void usePromptStashStore.getState().takeEntry("stash-paste"),
++  };
++  const stale = new File(["x"], "recording-stale.wav");
++  saveVoiceRecording(stale);
++  discardComposerDraftContent(second.thread);
++  window.dispatchEvent(new Event("beforeunload"));
++  expect(second.file()).toBeUndefined();
++  await vi.waitFor(async () => {
++    saveMuchLater();
++    expect(await readVoiceRecording({ name: stale.name, sizeBytes: stale.size })).toBeNull();
++  });
++  expect(await (await readVoiceRecording(kept))?.text()).toBe(second.text);
++});
+diff --git a/apps/web/src/lib/pastedTextStore.ts b/apps/web/src/lib/pastedTextStore.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..10333f5188c8d40ccf014f0213dad573f132e70d
+--- /dev/null
++++ b/apps/web/src/lib/pastedTextStore.ts
+@@ -0,0 +1,13 @@
++import type { ComposerFileAttachment } from "../composerDraftStore";
++import { saveVoiceRecording } from "./voiceRecordingStore";
++
++/**
++ * A pasted text has no original file either, so its bytes stay beside the recordings. Nothing
++ * deletes them at once, not even a send, because another tab's draft or a stashed prompt can hold
++ * the same text. A later save does, an hour or more after this one, once nothing names the text.
++ */
++export function savePastedTexts(files: ReadonlyArray<ComposerFileAttachment>): void {
++  for (const { file, id, source } of files) {
++    if (file && source?._tag === "pasted-text") saveVoiceRecording(file, id);
++  }
++}
+diff --git a/apps/web/src/lib/voiceRecordingStore.ts b/apps/web/src/lib/voiceRecordingStore.ts
+index e7f973b7670dc7c2926ba08df6307bda38cebb74..a5529a8066c07372eb7765db9893614ed09c762f 100644
+--- a/apps/web/src/lib/voiceRecordingStore.ts
++++ b/apps/web/src/lib/voiceRecordingStore.ts
+@@ -16,2 +16,12 @@ interface StoredRecording {
+ 
++/** A pasted text shares its name (`pasted-text.txt`) with those of other drafts, so its id is the key. */
++interface StoredFileOwner {
++  readonly id?: string;
++  readonly name: string;
++  readonly source?: object | undefined;
++}
++
++const storedFileKey = ({ id, name, source }: StoredFileOwner): string =>
++  id && source && "_tag" in source && source._tag === "pasted-text" ? id : name;
++
+ let database: Promise<IDBDatabase> | undefined;
+@@ -58,3 +68,3 @@ function referencedRecordingNames(): Set<string> {
+   for (const draft of Object.values(useComposerDraftStore.getState().draftsByThreadKey)) {
+-    for (const file of draft.files) names.add(file.name);
++    for (const file of draft.files) names.add(storedFileKey(file));
+   }
+@@ -62,6 +72,6 @@ function referencedRecordingNames(): Set<string> {
+   for (const draft of readStoredComposerDrafts()) {
+-    for (const file of draft.files ?? []) names.add(file.name);
++    for (const file of draft.files ?? []) names.add(storedFileKey(file));
+   }
+   for (const entry of usePromptStashStore.getState().entries) {
+-    for (const file of entry.files ?? []) names.add(file.name);
++    for (const file of entry.files ?? []) names.add(storedFileKey(file));
+   }
+@@ -87,3 +97,3 @@ async function pruneRecordings(now: number): Promise<void> {
+ /** Recording names are unique (`recording-<ms>.wav`), so the name keys the bytes. */
+-export function saveVoiceRecording(file: File): void {
++export function saveVoiceRecording(file: File, key = file.name): void {
+   if (typeof indexedDB === "undefined") return;
+@@ -91,3 +101,3 @@ export function saveVoiceRecording(file: File): void {
+   const entry: StoredRecording = { file, savedAt: now };
+-  void withStore("readwrite", (store) => store.put(entry, file.name))
++  void withStore("readwrite", (store) => store.put(entry, key))
+     .then(() => pruneRecordings(now))
+@@ -96,9 +106,8 @@ export function saveVoiceRecording(file: File): void {
+ 
+-export async function readVoiceRecording(file: {
+-  readonly name: string;
+-  readonly sizeBytes: number;
+-}): Promise<File | null> {
++export async function readVoiceRecording(
++  file: StoredFileOwner & { readonly sizeBytes: number },
++): Promise<File | null> {
+   if (typeof indexedDB === "undefined") return null;
+   try {
+-    const entry = (await withStore("readonly", (store) => store.get(file.name))) as
++    const entry = (await withStore("readonly", (store) => store.get(storedFileKey(file)))) as
+       | StoredRecording

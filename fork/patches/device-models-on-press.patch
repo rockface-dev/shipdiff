@@ -1,0 +1,244 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 06:19:10 +0000
+Subject: [PATCH] web: a press on 3D fetches Apple's device model from
+ upstream's repository
+
+Intent: the 3D iPhones and iPad come back and no download of ours holds one of Apple's files. A press on 3D has the person's own browser or desktop app fetch that device's model (for the iPad its keyboard too) from upstream's public repository, at one commit and with the sha256 it must have, both written by fork/apply.ts into deviceModels.ts. Until the file is here, and when it does not come or is not the right one, the device has no model: the view stays the plain body, without an error. The iPhone Duo therefore opens flat until its file was fetched once, where upstream opens it in 3D at once. The model loader takes a file that is already in the page, whose blob: address cannot be the base of another address. Drop this patch together with no-apple-device-models.patch.
+
+Kind: fork-only
+
+Check: fetchedModels.browser.test.tsx passes; by hand on a Mac, 3D on a simulated iPhone 18 Pro, iPhone Duo and iPad Pro 13-inch (M5), then again without internet in a fresh profile.
+
+Fork-Patch: device-models-on-press.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/components/device/DeviceStreamView.tsx b/apps/web/src/components/device/DeviceStreamView.tsx
+index adb93b631b35adcebdd633fb5cd41b8f2117e04d..c7f1e73999e901401d7bdf360c08e8f73aa043a8 100644
+--- a/apps/web/src/components/device/DeviceStreamView.tsx
++++ b/apps/web/src/components/device/DeviceStreamView.tsx
+@@ -13,3 +13,3 @@ import { renewDeviceHubAccess, useDeviceHubAccess } from "~/state/device";
+ import { resolveDeviceShape } from "@t3tools/client-runtime/device/shape-profile";
+-import { deviceKeyboard, deviceModel } from "./deviceModels";
++import { useDeviceModels, useFetchOn3D } from "./fetchedModels";
+ import { fitDeviceFrame } from "./deviceFrameLayout";
+@@ -103,2 +103,3 @@ export function DeviceStreamView(props: {
+ }) {
++  const { deviceModel, deviceKeyboard } = useDeviceModels();
+   const model = deviceModel(props.platform, props.deviceName ?? "");
+@@ -107,3 +108,4 @@ export function DeviceStreamView(props: {
+   // The Duo's fold and stand controls exist only in 3D view, so it still opens there.
+-  const [presentation, setPresentation] = useState<"phone" | "flat">(isDuo ? "phone" : "flat");
++  const [presentation, show] = useState<"phone" | "flat">(isDuo ? "phone" : "flat");
++  const setPresentation = useFetchOn3D(props.platform, props.deviceName ?? "", show);
+   const [keyboardAttached, setKeyboardAttached] = useState(false);
+diff --git a/apps/web/src/components/device/fetchedModels.browser.test.tsx b/apps/web/src/components/device/fetchedModels.browser.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..8789f345f2fb7218514d20eeddbb1085d4df714d
+--- /dev/null
++++ b/apps/web/src/components/device/fetchedModels.browser.test.tsx
+@@ -0,0 +1,93 @@
++import { RegistryContext } from "@effect/atom-react";
++import * as AtomRegistry from "effect/reactivity/AtomRegistry";
++import { useState } from "react";
++import { expect, it, vi } from "vite-plus/test";
++
++import { render, stubGlobal } from "../../../test/render";
++import { modelFiles } from "./deviceModels";
++import { useDeviceModels, useFetchOn3D } from "./fetchedModels";
++
++function View(props: { readonly name: string }) {
++  const { deviceModel, deviceKeyboard } = useDeviceModels();
++  const [, show] = useState<"phone" | "flat">("flat");
++  const setPresentation = useFetchOn3D("ios", props.name, show);
++  const model = deviceModel("ios", props.name);
++  const keyboard = deviceKeyboard("ios", props.name);
++  return (
++    <>
++      {/* As in the device view: pressed again, it shows what is already shown. */}
++      <button type="button" onClick={() => setPresentation("phone")}>
++        3D
++      </button>
++      <output>{[model?.id ?? "plain body", keyboard?.id].filter(Boolean).join(" + ")}</output>
++      <a href={model?.url}>file</a>
++    </>
++  );
++}
++
++const screenOf = (name: string) =>
++  render(
++    <RegistryContext.Provider value={AtomRegistry.make()}>
++      <View name={name} />
++    </RegistryContext.Provider>,
++    { router: false },
++  );
++
++// The real browser asks for these bytes and holds them against the sha256 it is given.
++const BYTES = "a model";
++function answering(integrityOf: (pinned: string, url: string) => string) {
++  const address = URL.createObjectURL(new Blob([BYTES]));
++  const real = globalThis.fetch;
++  const asked: Array<string> = [];
++  const stub = stubGlobal("fetch", (url: string, init: RequestInit) => {
++    asked.push(`${init.cache} ${url}`);
++    return real(address, { integrity: integrityOf(init.integrity ?? "", url) });
++  });
++  return { asked, [Symbol.dispose]: () => stub[Symbol.dispose]() };
++}
++
++it("keeps the plain body when the file is not the pinned one, and asks again at the next press", async () => {
++  const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
++  using net = answering((pinned) => pinned);
++  await using screen = await screenOf("iPhone Duo");
++  const press = screen.getByRole("button", { name: "3D" });
++  expect(net.asked).toEqual([]);
++
++  await press.click();
++  await vi.waitFor(() => expect(warned).toHaveBeenCalledOnce());
++  const { url } = modelFiles["iphone-duo"]!;
++  expect(net.asked).toEqual([`force-cache ${url}`, `reload ${url}`]);
++  await expect.element(screen.getByText("plain body", { exact: true })).toBeVisible();
++
++  await press.click();
++  await vi.waitFor(() => expect(warned).toHaveBeenCalledTimes(2));
++  warned.mockRestore();
++});
++
++it("offers the iPad's keyboard only with the iPad, and asks once for a file that came", async () => {
++  const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
++  const digest = new Uint8Array(
++    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(BYTES)),
++  );
++  const right = `sha256-${btoa(String.fromCharCode(...digest))}`;
++  let bodyComes = false;
++  using net = answering((pinned, url) =>
++    bodyComes || url.endsWith("-magic-keyboard.glb") ? right : pinned,
++  );
++  await using screen = await screenOf("iPad Pro 13-inch (M5)");
++  const press = screen.getByRole("button", { name: "3D" });
++  await press.click();
++  await vi.waitFor(() => expect(warned).toHaveBeenCalledOnce());
++  await expect.element(screen.getByText("plain body", { exact: true })).toBeVisible();
++
++  bodyComes = true;
++  await press.click();
++  await expect
++    .element(screen.getByText("ipad-pro-13-m5 + ipad-pro-13-m5-magic-keyboard"))
++    .toBeVisible();
++  await press.click();
++  expect(net.asked.filter((line) => line.endsWith("-magic-keyboard.glb"))).toHaveLength(1);
++  expect(net.asked).toHaveLength(4);
++  expect(screen.container.querySelector("a")!.href).toMatch(/^blob:/);
++  warned.mockRestore();
++});
+diff --git a/apps/web/src/components/device/fetchedModels.ts b/apps/web/src/components/device/fetchedModels.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..0d5c1f3b78628076ce8c7b0b5fdd77afedf86a58
+--- /dev/null
++++ b/apps/web/src/components/device/fetchedModels.ts
+@@ -0,0 +1,92 @@
++import { useAtomSet, useAtomValue } from "@effect/atom-react";
++import {
++  resolveDeviceModelId,
++  type DeviceAccessorySource,
++  type DeviceAssetSource,
++  type DeviceModelSource,
++} from "@t3tools/client-runtime/device/model";
++import type { DevicePlatform } from "@t3tools/contracts/device";
++import * as Atom from "effect/reactivity/Atom";
++
++import { modelFiles } from "./deviceModels";
++
++type Sources = ReadonlyMap<DeviceAssetSource["id"], DeviceAssetSource>;
++
++// What arrived since the page was opened. A device whose file is not here has no model: it opens
++// flat, and its 3D view is the plain body.
++const arrivedAtom = Atom.make<Sources>(new Map()).pipe(
++  Atom.keepAlive,
++  Atom.withLabel("device-models:arrived"),
++);
++
++const requests = new Map<DeviceAssetSource["id"], Promise<string | null>>();
++
++async function requestFile(id: DeviceAssetSource["id"]): Promise<string | null> {
++  const file = modelFiles[id];
++  if (!file) return null;
++  // The browser itself refuses a file with another sha256.
++  const ask = async (cache: RequestCache) => {
++    const options = { integrity: file.integrity, cache, referrerPolicy: "no-referrer" } as const;
++    return (await fetch(file.url, options)).blob();
++  };
++  // The address names one commit, so a kept copy never gets old. The second question is for a kept
++  // answer that is not the file.
++  const blob = await ask("force-cache").catch(() => ask("reload"));
++  return URL.createObjectURL(blob);
++}
++
++/** One request for a file while the page is open; one that failed is made again at the next press. */
++function fileAddress(id: DeviceAssetSource["id"]): Promise<string | null> {
++  const known = requests.get(id);
++  if (known) return known;
++  const request = requestFile(id).catch((cause: unknown) => {
++    requests.delete(id);
++    console.warn("Device 3D model could not be fetched", cause);
++    return null;
++  });
++  requests.set(id, request);
++  return request;
++}
++
++/** The models that are here, by the two questions upstream's deviceModels.ts answers. */
++export function useDeviceModels() {
++  const arrived = useAtomValue(arrivedAtom);
++  return {
++    deviceModel(platform: DevicePlatform, name: string): DeviceModelSource | null {
++      const id = resolveDeviceModelId(platform, name);
++      const source = id ? arrived.get(id) : undefined;
++      return source && !("modelId" in source) ? source : null;
++    },
++    deviceKeyboard(platform: DevicePlatform, name: string): DeviceAccessorySource | null {
++      const source = arrived.get("ipad-pro-13-m5-magic-keyboard");
++      // Without the iPad's own body there is nothing to put into the keyboard.
++      if (!source || !("modelId" in source) || !arrived.has(source.modelId)) return null;
++      return source.modelId === resolveDeviceModelId(platform, name) ? source : null;
++    },
++  };
++}
++
++/**
++ * Wraps what shows the 3D or the flat view: each press on 3D also asks for the device's model, and
++ * for the iPad's keyboard. The press itself asks, so one on a 3D view that is already on tries again.
++ */
++export function useFetchOn3D(
++  platform: DevicePlatform,
++  name: string,
++  show: (view: "phone" | "flat") => void,
++) {
++  const setArrived = useAtomSet(arrivedAtom);
++  const add = async (source: (url: string) => DeviceAssetSource, file: DeviceAssetSource["id"]) => {
++    const url = await fileAddress(file);
++    if (url) setArrived((all) => (all.has(file) ? all : new Map(all).set(file, source(url))));
++  };
++  return (view: "phone" | "flat") => {
++    show(view);
++    const id = view === "phone" ? resolveDeviceModelId(platform, name) : null;
++    if (!id) return;
++    void add((url) => ({ id, url }), id);
++    if (id !== "ipad-pro-13-m5") return;
++    const keyboard = "ipad-pro-13-m5-magic-keyboard";
++    void add((url) => ({ id: keyboard, modelId: id, url }), keyboard);
++  };
++}
+diff --git a/packages/client-runtime/src/device/modelScene.ts b/packages/client-runtime/src/device/modelScene.ts
+index dcdcb6882740de7fd2dedfd67a2b4bc7c1e75088..2e1cdb1ce8815ead9729bf5543fb2c9d3358f784 100644
+--- a/packages/client-runtime/src/device/modelScene.ts
++++ b/packages/client-runtime/src/device/modelScene.ts
+@@ -107,6 +107,4 @@ export async function loadDeviceModel(source: DeviceAssetSource, signal: AbortSi
+   signal.throwIfAborted();
+-  const gltf = await new GLTFLoader().parseAsync(
+-    data,
+-    new URL(".", new URL(source.url, globalThis.location.href)).href,
+-  );
++  // The file has all its parts inside. A blob: address could not be the base of others anyway.
++  const gltf = await new GLTFLoader().parseAsync(data, "");
+   if (signal.aborted) {
