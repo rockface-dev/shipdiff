@@ -10,7 +10,8 @@ import { getMessages, msg } from "gt-react-native";
 
 // The labels of commands that a person starts and whose screen says nothing when they fail.
 // A label that is missing here stays as silent as before; one whose screen speaks must not be here.
-const SETTINGS = /^(save source control providers|agentFeedback update|.+ beta update)$/;
+const SETTINGS =
+  /^(save (source control providers|permission settings)|agentFeedback update|.+ beta update)$/;
 const ACTIONS =
   /^(work locally|merge thread back|retry setup|terminal clear|project name update|route (reorder|removal)|environment (remove|toggle|pin)|(sign out of|bind project to) .+|environment-data:device:list)$/;
 
