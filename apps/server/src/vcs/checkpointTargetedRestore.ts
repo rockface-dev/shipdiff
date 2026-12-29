@@ -1,5 +1,7 @@
 import { unquoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
 
+import { isEnvFile } from "./restoreKeepsEnv.ts";
+
 /** Above this, one full restore costs less than handling paths one by one. */
 const MAX_PATHS = 512;
 const IGNORE_OR_ATTRIBUTES_PATH = /(?:^|\/)\.(?:gitignore|gitattributes)$/i;
@@ -57,7 +59,7 @@ const hasCaseCollision = (paths: ReadonlyArray<string>) => {
  * What turns the workspace into the checkpoint, from `git diff-tree -r -z --raw --no-renames`.
  * Undefined when changing paths one by one could end up different from a full restore: ignore or
  * attribute rules change, a submodule moves, a path swaps between file and directory, or two
- * spellings share one file.
+ * spellings share one file. Also when an env file would go, which a full restore keeps.
  */
 export const planTargetedRestore = (input: {
   readonly diff: string;
@@ -79,7 +81,8 @@ export const planTargetedRestore = (input: {
       header[2] === "160000" ||
       entryPath.includes("\uFFFD") ||
       !entryPath.startsWith(input.prefix) ||
-      IGNORE_OR_ATTRIBUTES_PATH.test(entryPath)
+      IGNORE_OR_ATTRIBUTES_PATH.test(entryPath) ||
+      (header[3] === "D" && isEnvFile(entryPath))
     ) {
       return undefined;
     }
