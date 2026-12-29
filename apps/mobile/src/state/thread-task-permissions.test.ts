@@ -46,6 +46,7 @@ const state = vi.hoisted(() => ({
   enqueue: vi.fn(async (_message: object) => undefined),
   queuedEdit: null as QueuedRunEdit | null,
   editQueuedRun: vi.fn(),
+  draftsRead: Promise.withResolvers<void>(),
   freshPending: false,
   compactModel: null as string | null,
   compactDueAt: "",
@@ -231,6 +232,9 @@ vi.mock("./use-composer-drafts", async () => {
     clearComposerDraftContent: state.clearDraft,
     clearComposerDraft: state.clearDraft,
     flushComposerDrafts: async () => {},
+    schedulePersistComposerState: () => {},
+    composerDraftsLoadedAtom: Atom.make(true),
+    waitForComposerDraftsLoaded: () => state.draftsRead.promise,
     setComposerDraftText: (_key: string, text: string) => {
       state.draft.text = text;
     },
@@ -271,7 +275,11 @@ import {
   questionAttachmentDraftKey,
   questionAttachmentPreparationAtom,
 } from "./question-attachments";
-import { appendComposerDraftText, composerDraftsAtom } from "./use-composer-drafts";
+import {
+  appendComposerDraftText,
+  composerDraftsAtom,
+  composerDraftsLoadedAtom,
+} from "./use-composer-drafts";
 import { makeThreadRequestsResolvedAnnouncer } from "@t3tools/client-runtime/state/thread-requests";
 
 const NO_SIDE_CHATS = { startSideChat: async () => false };
@@ -863,6 +871,111 @@ describe("mobile task permissions", () => {
         ...state.mergeDraft.mock.calls,
       ].filter((write) => JSON.stringify(write).includes(typed));
       expect(threadDraftWrites).not.toEqual([]);
+    },
+  );
+
+  it.each([
+    { closed: "Stop", answers: undefined, returned: "Half an answer" },
+    { closed: "its answer from here", answers: { language: "Half an answer" }, returned: "" },
+  ])(
+    "keeps a typed answer in the saved drafts until $closed, which a restart does not repeat",
+    ({ answers, returned }) => {
+      const requestId = RuntimeRequestId.make(`restarted-${returned}`);
+      const environmentId = EnvironmentId.make("secondary");
+      const threadId = ThreadId.make("thread");
+      state.draft.text = "";
+      state.pendingRequests = {
+        approvals: [],
+        userInputs: [
+          {
+            requestId,
+            createdAt: "2026-09-05T00:00:00.000Z",
+            responseCapability: "live",
+            dismissible: false,
+            questions: [state.question],
+          },
+        ],
+      };
+      useSelectedThreadRequests().onChangeUserInputCustomAnswer(
+        requestId,
+        state.question.id,
+        "Half an answer",
+      );
+      // Only what the drafts hold reaches the next start of the app.
+      const saved = JSON.stringify(appAtomRegistry.get(composerDraftsAtom));
+      expect(saved).toContain("Half an answer");
+      appAtomRegistry.set(composerDraftsAtom, {});
+      appAtomRegistry.set(composerDraftsAtom, JSON.parse(saved));
+      expect(
+        useSelectedThreadRequests().activePendingUserInputDrafts[state.question.id],
+      ).toMatchObject({ customAnswer: "Half an answer" });
+
+      const status = answers ? ("resolved" as const) : ("cancelled" as const);
+      const closed = [{ id: requestId, status, ...(answers ? { answers } : {}) }];
+      makeThreadRequestsResolvedAnnouncer(environmentId, threadId)(closed);
+      expect(state.draft.text).toBe(returned);
+      expect(JSON.stringify(appAtomRegistry.get(composerDraftsAtom))).not.toContain(
+        "Half an answer",
+      );
+      makeThreadRequestsResolvedAnnouncer(environmentId, threadId)(closed);
+      expect(state.draft.text).toBe(returned);
+    },
+  );
+
+  it.each(["read", "unreadable"])(
+    "takes no answer until the saved drafts are %s, and then hands back what closed meanwhile",
+    async (outcome) => {
+      const requestId = RuntimeRequestId.make(`early-${outcome}`);
+      const environmentId = EnvironmentId.make("secondary");
+      const threadId = ThreadId.make("thread");
+      state.draft.text = "";
+      state.pendingRequests = {
+        approvals: [],
+        userInputs: [
+          {
+            requestId,
+            createdAt: "2026-09-05T00:00:00.000Z",
+            responseCapability: "live",
+            dismissible: false,
+            questions: [state.question],
+          },
+        ],
+      };
+      const type = (text: string) =>
+        useSelectedThreadRequests().onChangeUserInputCustomAnswer(
+          requestId,
+          state.question.id,
+          text,
+        );
+      type("Half an answer");
+      const saved = appAtomRegistry.get(composerDraftsAtom);
+      appAtomRegistry.set(composerDraftsAtom, {});
+      state.draftsRead = Promise.withResolvers<void>();
+      appAtomRegistry.set(composerDraftsLoadedAtom, false);
+      expect(useSelectedThreadRequests().respondingUserInputId).toBe(requestId);
+
+      const announce = makeThreadRequestsResolvedAnnouncer(environmentId, threadId);
+      announce([{ id: requestId, status: "pending" }]);
+      announce([{ id: requestId, status: "cancelled" }]);
+      expect(state.draft.text).toBe("");
+      if (outcome === "read") {
+        appAtomRegistry.set(composerDraftsAtom, saved);
+        appAtomRegistry.set(composerDraftsLoadedAtom, true);
+        state.draftsRead.resolve();
+      } else {
+        state.draftsRead.reject(new Error("unreadable"));
+      }
+      await vi.waitFor(() => expect(useSelectedThreadRequests().respondingUserInputId).toBeNull());
+      await vi.waitFor(() =>
+        expect(state.draft.text).toBe(outcome === "read" ? "Half an answer" : ""),
+      );
+
+      type("Another answer");
+      expect(useSelectedThreadRequests().activePendingUserInputAnswers).toEqual({
+        language: "Another answer",
+      });
+      appAtomRegistry.set(composerDraftsAtom, {});
+      appAtomRegistry.set(composerDraftsLoadedAtom, true);
     },
   );
 
