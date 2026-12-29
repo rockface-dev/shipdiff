@@ -3,6 +3,7 @@ import { compactBranchLabel } from "@t3tools/client-runtime/checkout-branch";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import {
+  gitActionDoneTitle,
   requiresDefaultBranchConfirmation,
   resolveQuickAction,
   vcsActionLabelText,
@@ -82,8 +83,11 @@ export function useDraftGitMenu(
         }
       : resolved;
 
-  const fail = (result: Parameters<typeof commandError>[0]) =>
-    alert(mNow(msg("Git action failed")), commandError(result) ?? mNow(msg("An error occurred.")));
+  const fail = (result: AsyncResult.Failure<unknown, unknown>) =>
+    alert(
+      gitActionDoneTitle(result, mNow) ?? mNow(msg("Git action failed")),
+      commandError(result) ?? mNow(msg("An error occurred.")),
+    );
   const runQuickAction = async () => {
     if (quickAction.disabled) return;
     if (quickAction.kind === "open_pr") {

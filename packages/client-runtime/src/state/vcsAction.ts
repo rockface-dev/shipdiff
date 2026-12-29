@@ -34,6 +34,7 @@ import {
   type AtomCommandResult,
 } from "./runtime.ts";
 import { createCommandPermissions } from "./commandPermissions.ts";
+import { noteDoneSteps } from "./gitActionDone.ts";
 import { vcsCommandScheduler } from "./vcsCommandScheduler.ts";
 import { invalidateCachedVcsRefs } from "./vcsRefInvalidation.ts";
 
@@ -377,6 +378,7 @@ export function consumeVcsActionProgress<E, R>(
           }),
         );
       }),
+      Effect.tapError((error) => Effect.sync(() => noteDoneSteps(error, terminalEvent))),
     );
   });
 }
