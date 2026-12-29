@@ -31,6 +31,7 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
 import * as SourceControlRepositoryService from "../sourceControl/SourceControlRepositoryService.ts";
+import { clearHalfClone } from "./clearHalfClone.ts";
 import type { ProjectConflictError } from "./ProjectService.ts";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 
@@ -245,7 +246,9 @@ export const make = Effect.gen(function* () {
    */
   const runClone = (projectId: ProjectId, tracked: TrackedClone) =>
     Effect.uninterruptibleMask((restore) =>
-      restore(cloneWatchingForStall(projectId, tracked)).pipe(
+      restore(
+        clearHalfClone(repositories, tracked.input, cloneWatchingForStall(projectId, tracked)),
+      ).pipe(
         Effect.onExit((exit) =>
           Exit.isSuccess(exit)
             ? Effect.void
@@ -398,7 +401,6 @@ export const make = Effect.gen(function* () {
           const after = yield* get(projectId);
           if (after?.phase === "done") return;
           if (after?.phase === "running") yield* finish(projectId, "cancelled", null);
-          yield* repositories.discardClone(tracked.input.destinationPath).pipe(Effect.ignore);
         }),
       );
       return true;
@@ -415,7 +417,6 @@ export const make = Effect.gen(function* () {
       ) {
         return false;
       }
-      yield* repositories.discardClone(tracked.input.destinationPath);
       const startedAt = yield* nowIso;
       yield* modify(projectId, (entry) => ({
         ...entry,
@@ -443,12 +444,6 @@ export const make = Effect.gen(function* () {
     const tracked = current.get(projectId);
     if (!tracked) return;
     if (tracked.fiber) yield* Fiber.interrupt(tracked.fiber);
-    // Git may have finished while the interrupt was landing; the project
-    // is going away either way, but a complete checkout is the user's.
-    const after = yield* get(projectId);
-    if (after?.phase !== "done") {
-      yield* repositories.discardClone(tracked.input.destinationPath).pipe(Effect.ignore);
-    }
     yield* clearRetention(projectId);
     yield* remove(projectId);
   });
