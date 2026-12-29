@@ -363,6 +363,8 @@ export const ScheduledTaskUpsertInput = Schema.Struct({
   /** Omitted: keep the stored mode, or derive it from `threadId` for a new or rebound task. */
   threadMode: Schema.optional(ScheduledTaskThreadMode),
   sendMode: Schema.optional(ScheduledTaskSendMode),
+  /** Sent as the form showed them, not edited: a newer stored value stays. */
+  unedited: Schema.optional(Schema.Array(Schema.Literals(["enabled", "runtimeMode"]))),
   workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,

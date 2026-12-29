@@ -43,6 +43,7 @@ import {
   type WebhookFilterDraft,
   cannotInheritWebhookSettings,
 } from "@t3tools/client-runtime/scheduled-task-webhook";
+import { uneditedTaskAccess } from "@t3tools/client-runtime/scheduled-task-draft-rebase";
 import { scheduledTaskDefaultModel } from "@t3tools/client-runtime/scheduled-task-model";
 import {
   SCHEDULED_TASK_TEMPLATES,
@@ -878,7 +879,13 @@ function TaskForm({
       return;
     }
     const input: ScheduledTaskUpsertInput = {
-      ...(draft.task ? { id: draft.task.id, requireExisting: true } : {}),
+      ...(draft.task
+        ? {
+            id: draft.task.id,
+            requireExisting: true,
+            ...(base ? uneditedTaskAccess(base, draft) : {}),
+          }
+        : {}),
       title: draft.title.trim(),
       prompt: draft.prompt.trim(),
       projectId: draft.projectId,

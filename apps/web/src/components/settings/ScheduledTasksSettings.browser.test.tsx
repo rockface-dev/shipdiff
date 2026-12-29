@@ -396,6 +396,7 @@ describe("ScheduledTasksSettings", () => {
       title: "New title",
       prompt: live.prompt,
       enabled: false,
+      unedited: ["enabled", "runtimeMode"],
     });
   });
 
