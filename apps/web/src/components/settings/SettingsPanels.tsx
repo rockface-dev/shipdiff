@@ -74,6 +74,7 @@ import { useScopedModelDisabledReason } from "./useScopedModelAvailability";
 import { useOptionalSettingsScope, useSettingsScope } from "./SettingsScopeContext";
 import { localSidebarRowLayoutSetAt } from "../../hooks/useDefaultTheme";
 import { ProjectDefaultsSettings } from "./ProjectDefaultsSettings";
+import { restoreReachLines } from "./restoreReach";
 import { ThreadTitleInstructionsSettings } from "./ThreadTitleInstructionsSettings";
 import { SnoozePresetsRow, sameSnoozePresets } from "./SnoozePresetsSettings";
 import { useDesktopUpdateState, useRunningAppVersion } from "../../state/desktopUpdate";
@@ -484,6 +485,7 @@ export function useSettingsRestore(onRestored?: () => void) {
     themeHalves,
   } = useTheme();
   const settings = useScopedSettings();
+  const { scope, targets } = useSettingsScope();
   const updateSettings = useUpdateScopedSettings();
 
   const isTextGenerationModelDirty = !Equal.equals(
@@ -688,6 +690,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       [
         gt`Restore default settings?`,
         gt`This will reset: ${{ settings: changedSettingLabels.join(", ") }}.`,
+        ...restoreReachLines(targets, scope, messages),
       ].join("\n"),
       { variant: "destructive" },
     );
