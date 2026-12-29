@@ -38,6 +38,7 @@ import {
   createClaudeAutoMemoryRestoreCollector,
   isUnchangedSinceRemovedWrite,
 } from "./claudeAutoMemoryRollback.ts";
+import { claudeApprovalFileChange } from "../approvalFileChange.ts";
 import {
   CLAUDE_COMPACTION_TITLE,
   claudeCompactionCutPoint,
@@ -171,6 +172,7 @@ import type {
   ProviderApprovalDecision,
   ProviderApprovalFullAccessOverride,
   ProviderApprovalOption,
+  ProviderApprovalFileChange,
   ProviderApprovalPushHooks,
   ProviderRequestKind,
   ProviderUserInputAnswers,
@@ -11813,6 +11815,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           readonly prompt?: string;
           readonly appName?: string;
           readonly pushHooks?: ProviderApprovalPushHooks | undefined;
+          readonly fileChange?: ProviderApprovalFileChange;
           readonly options?: ReadonlyArray<ProviderApprovalOption>;
           readonly presentation?: ReturnType<typeof claudeApprovalPresentation>;
 
@@ -11912,6 +11915,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   ...(input.prompt === undefined ? {} : { prompt: input.prompt }),
                   ...(input.appName === undefined ? {} : { appName: input.appName }),
                   ...(input.pushHooks === undefined ? {} : { pushHooks: input.pushHooks }),
+                  ...(input.fileChange === undefined ? {} : { fileChange: input.fileChange }),
                   ...(input.options === undefined ? {} : { options: input.options }),
                   ...input.presentation,
                 }
@@ -16639,6 +16643,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               prompt,
               callbackOptions,
             }),
+            ...claudeApprovalFileChange(normalizedClaudeToolName(toolName), toolInput),
           });
           const decision = yield* Deferred.make<ClaudeApprovalResponse, never>();
           yield* Ref.update(pendingRuntimeRequests, (current) => {

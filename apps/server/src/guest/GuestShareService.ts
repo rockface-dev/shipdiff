@@ -65,6 +65,7 @@ import {
   boundedSnapshotResponseFields,
   withLiveTextDeltas,
 } from "../orchestration-v2/ThreadStream.ts";
+import { withoutApprovalFileChange } from "../orchestration-v2/approvalFileChange.ts";
 import {
   compactHistoryPageForWire,
   compactThreadStreamItemForWire,
@@ -250,7 +251,7 @@ const guestTurnItem = (item: OrchestrationV2TurnItem): OrchestrationV2TurnItem =
   if (item.type === "command_execution" && item.savedOutputPath) {
     return { ...item, savedOutputPath: null };
   }
-  if (item.type !== "file_change") return item;
+  if (item.type !== "file_change") return withoutApprovalFileChange(item);
   const { diffStr: _diff, oldStr: _old, newStr: _new, ...shown } = item;
   return shown;
 };

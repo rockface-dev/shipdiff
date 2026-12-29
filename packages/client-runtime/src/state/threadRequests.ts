@@ -7,6 +7,7 @@ import type {
   OrchestrationV2UserInputQuestion,
 } from "@t3tools/contracts/orchestrationV2";
 import type {
+  ProviderApprovalFileChange,
   ProviderApprovalFullAccessOverride,
   ProviderApprovalOption,
   ProviderApprovalPushHooks,
@@ -26,6 +27,8 @@ import type { AtomCommandResult } from "./runtime.ts";
 import type { ThreadStructure, ThreadStructureVisibleTurnItem } from "./models.ts";
 import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
+
+export { approvalCardParts, approvalChangeLines } from "./approvalFileChange.ts";
 
 export type ApprovalResponder = (
   requestId: RuntimeRequestId,
@@ -67,6 +70,7 @@ export interface ThreadPendingApproval {
   readonly appName?: string;
   /** Set when T3 Code itself asks to run a repository's push hooks; `detail` is the same in one sentence. */
   readonly pushHooks?: ProviderApprovalPushHooks;
+  readonly fileChange?: ProviderApprovalFileChange;
   readonly options?: ReadonlyArray<ProviderApprovalOption>;
   readonly responseCapability: "live" | "not_resumable";
   readonly supportsFeedback?: boolean;
@@ -590,6 +594,9 @@ export function derivePendingThreadRequests(
         : {}),
       ...(item?.type === "approval_request" && item.appName ? { appName: item.appName } : {}),
       ...(item?.type === "approval_request" && item.pushHooks ? { pushHooks: item.pushHooks } : {}),
+      ...(item?.type === "approval_request" && item.fileChange
+        ? { fileChange: item.fileChange }
+        : {}),
       ...(item?.type === "approval_request" && item.options !== undefined
         ? { options: item.options }
         : {}),
