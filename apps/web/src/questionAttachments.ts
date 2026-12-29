@@ -30,6 +30,7 @@ import {
   movePreparingComposerImagesToThread,
 } from "./components/chat/preparingComposerImages";
 import { restoreDraftAttachments } from "./components/chat/restoreDraftAttachments";
+import { keepAnswersOverReload } from "./keptQuestionAnswers";
 import { releaseDraftAttachments } from "./lib/attachmentUploadQueue";
 import {
   carryDisplacedCustomAnswerIntoPrompt,
@@ -41,6 +42,7 @@ import { hasActiveVoiceInputMatching } from "./speech/voiceInputSession";
 export const usePendingUserInputAnswers = create<
   Record<string, Record<string, PendingUserInputDraftAnswer>>
 >(() => ({}));
+keepAnswersOverReload(usePendingUserInputAnswers);
 export const usePendingUserInputQuestionIndex = create<Record<string, number>>(() => ({}));
 
 // Tracks pending question requests observed open so off-screen voice commits ignore requests
