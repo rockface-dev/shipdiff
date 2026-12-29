@@ -118,7 +118,15 @@ export function ChildThreadApprovals({
   const approvals = useAtomValue(childThreadApprovalsAtom(threadRef));
   if (approvals.length === 0) return null;
   return (
-    <div className="mb-2 flex max-h-80 flex-col gap-2 overflow-auto">
+    <div
+      className="mb-2 flex max-h-80 flex-col gap-2 overflow-auto"
+      // In a narrow window the message field folds when it loses the focus, and between the press
+      // and the release of the mouse that moves the card. A press on a button leaves the focus.
+      onMouseDown={(event) => {
+        if (event.target instanceof Element && event.target.closest("button"))
+          event.preventDefault();
+      }}
+    >
       {approvals.map((entry) => (
         <ChildApproval
           key={JSON.stringify([
