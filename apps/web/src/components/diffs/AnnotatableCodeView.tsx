@@ -27,6 +27,12 @@ import {
 
 import { nextFileCommentId } from "../files/fileCommentAnnotations";
 import { DiffCommentAnnotation } from "./DiffCommentAnnotation";
+import {
+  DiffCommentWithoutRow,
+  isTypingInBox,
+  lacksCommentRow,
+  useKeptDiffComment,
+} from "./keptDiffComment";
 import { StyledDiffCodeView, type StyledDiffCodeViewOptions } from "./StyledDiffCodeView";
 
 interface DiffCommentAnnotationEntry {
@@ -47,7 +53,7 @@ export type AnnotatableCodeViewHandle = CodeViewHandle<DiffCommentAnnotationGrou
 const EMPTY_REVIEW_COMMENTS: ReadonlyArray<ReviewCommentContext> = [];
 const EMPTY_ANNOTATIONS: DiffCommentLineAnnotation[] = [];
 
-interface DraftTextStore {
+export interface DraftTextStore {
   readonly get: (entryId: string) => string;
   readonly set: (entryId: string, text: string) => void;
   readonly clear: (entryId?: string) => void;
@@ -94,6 +100,7 @@ function DiffCommentDraftComposer({
 }: DiffCommentDraftComposerProps) {
   const gt = useGT();
   const [text, setText] = useState(() => draftTextStore.get(entryId));
+  const [focusOnMount] = useState(() => text === "" || isTypingInBox());
   const handleTextChange = (nextText: string) => {
     draftTextStore.set(entryId, nextText);
     setText(nextText);
@@ -106,6 +113,7 @@ function DiffCommentDraftComposer({
       kind="draft"
       rangeLabel={rangeLabel}
       text={text}
+      focusOnMount={focusOnMount}
       onTextChange={handleTextChange}
       onCancel={() => onCancel(entryId)}
       onComment={(submittedText) => onSubmit(entryId, submittedText)}
@@ -224,18 +232,16 @@ export function AnnotatableCodeView({
   const reviewComments = useComposerDraftStore(
     (store) => store.getComposerDraft(composerDraftTarget)?.reviewComments ?? EMPTY_REVIEW_COMMENTS,
   );
+  const { draft, setDraft, draftTextStore, reopenedId, setReopenedId } = useKeptDiffComment(
+    codeViewKey,
+    createDraftTextStore,
+  );
   const [selectedLines, setSelectedLines] = useState<{
     id: string;
     range: SelectedLineRange;
-  } | null>(null);
-  const [draft, setDraft] = useState<{
-    fileKey: string;
-    filePath: string;
-    previousFilePath: string;
-    fileVersion: number;
-    comment: ReviewCommentContext;
-  } | null>(null);
-  const [draftTextStore] = useState(createDraftTextStore);
+  } | null>(
+    draft?.comment.selection ? { id: draft.fileKey, range: draft.comment.selection } : null,
+  );
 
   const filesByKey = new Map(files.map((file) => [file.fileKey, file]));
   const selectedFileDiff = selectedLines ? filesByKey.get(selectedLines.id)?.fileDiff : undefined;
@@ -250,19 +256,20 @@ export function AnnotatableCodeView({
       setSelectedLines(null);
     }
   }
-  if (
+  const isDraftWithoutRow =
     draft !== null &&
-    !filesByKey.has(draft.fileKey) &&
+    lacksCommentRow(
+      draft,
+      filesByKey.get(draft.fileKey)?.fileDiff,
+      draft.comment.id === reopenedId,
+    ) &&
     // Lazy placeholders have provisional change types, so match both paths instead.
     !pendingFiles.some(
       (file) =>
         resolveFileDiffPath(file) === draft.filePath &&
         resolveFileDiffPreviousPath(file) === draft.previousFilePath,
-    )
-  ) {
-    setDraft(null);
-    setSelectedLines(null);
-  }
+    );
+  if (isDraftWithoutRow && draft.comment.id !== reopenedId) setReopenedId(draft.comment.id);
   const draftFile = draft ? filesByKey.get(draft.fileKey) : undefined;
   if (draft && draftFile && draftFile.fileVersion !== draft.fileVersion) {
     // A refresh can move the quoted lines; keep the draft on them, not on their old line numbers.
@@ -302,7 +309,7 @@ export function AnnotatableCodeView({
     if (moved) setReviewComments(composerDraftTarget, next);
   }, [composerDraftTarget, files, reviewComments, sectionId, setReviewComments]);
 
-  const draftEntry = draft ? draftAnnotation(draft.comment) : null;
+  const draftEntry = draft && !isDraftWithoutRow ? draftAnnotation(draft.comment) : null;
   const commentsByFilePath =
     reviewComments.length === 0 ? null : new Map<string, Array<(typeof reviewComments)[number]>>();
   if (commentsByFilePath !== null) {
@@ -421,7 +428,7 @@ export function AnnotatableCodeView({
     });
   };
 
-  return (
+  const codeView = (
     <StyledDiffCodeView<DiffCommentAnnotationGroup>
       key={codeViewKey}
       {...(viewerRef ? { viewerRef } : {})}
@@ -436,7 +443,7 @@ export function AnnotatableCodeView({
         : {})}
       {...(renderCodeViewFooter ? { renderCodeViewFooter } : {})}
       items={items}
-      selectedLines={selectedLines}
+      selectedLines={isDraftWithoutRow ? null : selectedLines}
       onSelectedLinesChange={setSelectedLines}
       options={{
         ...options,
@@ -504,5 +511,17 @@ export function AnnotatableCodeView({
         );
       }}
     />
+  );
+  return (
+    <>
+      {draft && isDraftWithoutRow ? (
+        <DiffCommentWithoutRow
+          scopeKey={codeViewKey}
+          composerDraftTarget={composerDraftTarget}
+          onClose={() => removeEntry(draft.comment.id)}
+        />
+      ) : null}
+      {codeView}
+    </>
   );
 }

@@ -204,6 +204,8 @@ function preview(): ReviewDiffPreviewResult {
   };
 }
 
+let threadCount = 0;
+
 function setup(failedBaseRef: string | null) {
   const reset = () => {
     useDiffPanelStore.setState({
@@ -240,7 +242,8 @@ function setup(failedBaseRef: string | null) {
   state.patch = patch;
   state.threadRef = {
     environmentId: EnvironmentId.make("environment"),
-    threadId: ThreadId.make("thread"),
+    // The panel keeps an open comment for its thread, so no two tests share one.
+    threadId: ThreadId.make(`thread-${++threadCount}`),
   };
   state.thread = makeThreadFixture({
     ...state.threadRef,
@@ -1147,4 +1150,85 @@ it("reopens at the line it was left on in a file past the first batch", async ()
     expect(offset).not.toBeNull();
     expect(Math.abs(offset!)).toBeLessThan(20);
   });
+});
+
+/** A panel over one changed file, with a half-written comment at its added line. */
+async function panelWithOpenComment(context: ReturnType<typeof setup>, path: string) {
+  const metadata = preview();
+  const showDiff = (changes: Partial<ReviewDiffPreviewSource>) => {
+    const source = { ...metadata.sources[0]!, ...changes };
+    state.previews.set("main", Atom.make(AsyncResult.success({ ...metadata, sources: [source] })));
+    return source;
+  };
+  const source = showDiff({ files: [{ path, previousPath: null, additions: 1, deletions: 0 }] });
+  const diff = `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1,2 @@\n before\n+after\n`;
+  state.patch = Atom.make(AsyncResult.success({ ...source, diff }));
+  useDiffPanelStore.getState().selectBranchBaseRef(context.threadRef, "main");
+  const panel = () => (
+    <RegistryContext.Provider value={context.registry}>
+      <div style={{ height: 600, display: "flex", flexDirection: "column" }}>
+        <DiffPanel
+          threadRef={context.threadRef}
+          composerDraftTarget={context.threadRef}
+          workspaceMutationId={null}
+          visible
+        />
+      </div>
+    </RegistryContext.Provider>
+  );
+  const screen = await render(panel());
+  await userEvent.hover(screen.getByText("after", { exact: true }));
+  const plus = await vi.waitFor(() => {
+    const button = screen.container
+      .querySelector("diffs-container")
+      ?.shadowRoot?.querySelector<HTMLButtonElement>("[data-utility-button]");
+    expect(button).not.toBeNull();
+    return button!;
+  });
+  await userEvent.click(plus);
+  const box = screen.getByRole("textbox", { name: "Draft review comment", exact: true });
+  await userEvent.fill(box, "Half a thought");
+  return { screen, panel, box, showDiff };
+}
+
+it("keeps a half-written comment out of another repository's diff", async () => {
+  using context = setup("origin/orphan");
+  const repository = "/elsewhere/api";
+  state.project = { ...state.project, trackedFolders: [{}] };
+  state.taskFolder = Atom.make(
+    AsyncResult.success({
+      taskFolder: {
+        root: cwd,
+        repositories: [{ repositoryPath: repository, name: "api", worktreePath: repository }],
+      },
+    }),
+  );
+  const { screen: opened, box } = await panelWithOpenComment(context, "same.ts");
+  await using screen = opened;
+  const select = (path: string | null) =>
+    act(() => useDiffPanelStore.getState().selectGitRepository(context.threadRef, path));
+  await select(repository);
+  await expect.element(screen.getByRole("button", { name: "Repository: api" })).toBeVisible();
+  await expect.element(screen.getByText("after", { exact: true })).toBeVisible();
+  await expect.element(box).not.toBeInTheDocument();
+  await select(null);
+  await expect.element(box).toHaveValue("Half a thought");
+});
+
+it("shows a half-written comment while test files are hidden or the diff has only text", async () => {
+  using context = setup("origin/orphan");
+  using _shown = { [Symbol.dispose]: () => localStorage.removeItem("t3code.diffHideTestFiles") };
+  const { screen: opened, panel, box, showDiff } = await panelWithOpenComment(context, "a.test.ts");
+  await using screen = opened;
+  await screen.rerender(null);
+  localStorage.setItem("t3code.diffHideTestFiles", "true");
+  await screen.rerender(panel());
+  await expect.element(screen.getByText("1 test file hidden")).toBeVisible();
+  await expect.element(box).toHaveValue("Half a thought");
+
+  await screen.rerender(null);
+  showDiff({ files: [], patchesDeferred: false, diff: "Not a patch" });
+  await screen.rerender(panel());
+  await expect.element(screen.getByText("Not a patch")).toBeVisible();
+  await expect.element(box).toHaveValue("Half a thought");
 });
