@@ -8,6 +8,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 import { isEnvFile } from "../vcs/restoreKeepsEnv.ts";
+import { readSkipped, skippedTrailers } from "../vcs/restoreKeepsUnreadable.ts";
 import * as VcsDriver from "../vcs/VcsDriver.ts";
 import type { ProjectionStoreV2Error } from "../orchestration-v2/ProjectionStore.ts";
 import { turnStartRef } from "./turnStart.ts";
@@ -178,15 +179,17 @@ const combine = Effect.fn("restoreBeforeTurn.combine")(function* (
   const diffTree = "-c diff.relative=false diff-tree -r -z --raw --no-renames".split(" ");
   const range = [checkpointRef, currentCheckpointRef, "--", "."];
   const excluded = excludePaths.map((folder) => `:(exclude,literal)${folder}`);
-  const [paths, checkpoint, diff] = yield* Effect.all(
+  const readCommit = ["log", "--no-walk", "--no-show-signature", "--format=%ct %P%n%B"];
+  const [paths, checkpoint, current, diff] = yield* Effect.all(
     [
-      git(["rev-parse", "--show-toplevel", "--absolute-git-dir"]),
-      git(["log", "--no-walk", "--no-show-signature", "--format=%ct %P%n%B", checkpointRef]),
+      git(["rev-parse", "--show-toplevel", "--absolute-git-dir", "--show-prefix"]),
+      git([...readCommit, checkpointRef]),
+      git([...readCommit, currentCheckpointRef]),
       git([...diffTree, ...range, ...excluded]),
     ],
     { concurrency: "unbounded" },
   );
-  const [topLevel = "", gitDirectory] = paths.split("\n");
+  const [topLevel = "", gitDirectory, prefix = ""] = paths.split("\n");
   const [committedAt, ...parents] = checkpoint.split("\n", 1)[0]!.trim().split(" ");
   const capturedAt = Number(
     /^T3-Captured-At: (\d+)$/m.exec(checkpoint)?.[1] ?? `${committedAt}000`,
@@ -219,6 +222,9 @@ const combine = Effect.fn("restoreBeforeTurn.combine")(function* (
       blobBefore,
     }),
   );
+  // The restore leaves these alone, and Git could not add them to a tree.
+  const unreadable = new Set(readSkipped(current).map((path) => prefix + path));
+  entries = entries.filter(({ path }) => !unreadable.has(path));
   const lookAtAll = (all: ReadonlyArray<Entry>) =>
     lookAt(new Set(all.flatMap(({ path }) => [path, ...foldersAbove(path)])));
   const stats = yield* lookAtAll(entries);
@@ -355,10 +361,12 @@ const combine = Effect.fn("restoreBeforeTurn.combine")(function* (
     }),
   );
   // With the turn's start as its time, the restore does not even rewrite the files that stay.
-  const message = `t3 checkpoint before turn\n\nT3-Captured-At: ${startedAt}`;
+  // It takes the place of the checkpoint, so it says what either could not read.
+  const skipped = skippedTrailers(readSkipped(`${checkpoint}\n${current}`));
+  const message = `t3 checkpoint before turn\n\nT3-Captured-At: ${startedAt}${skipped}`;
   const commit = yield* git(
-    ["commit-tree", tree, ...parents.flatMap((parent) => ["-p", parent]), "-m", message],
-    { env: identity },
+    ["commit-tree", tree, ...parents.flatMap((parent) => ["-p", parent]), "-F", "-"],
+    { env: identity, stdin: message },
   );
   return commit;
 });
@@ -410,7 +418,7 @@ const combineAll = Effect.fn("restoreBeforeTurn.combineAll")(function* (
     if (commit !== undefined) targets.push({ cwd, commit });
   }
   if (!keeps) return false;
-  // In the submodules too. The folder's current snapshot can have this name until here.
+  // In the submodules too, where a server that was stopped can have left one.
   yield* driver.checkpoints.deleteCheckpointRefs({ cwd: root.cwd, checkpointRefs: [combinedRef] });
   const updateRef = ["-c", "core.hooksPath=/dev/null", "update-ref", combinedRef];
   for (const { cwd, commit } of targets) {
@@ -448,11 +456,13 @@ export const restoreBeforeTurn = Effect.fn("restoreBeforeTurn")(function* (
   const ref = CheckpointRef.make(
     input.checkpointRef.replace(/(?:ordinal\/)?\d*$/, "pre-rewind-before-turn"),
   );
+  // By a name of its own, since the restore asks it what Git cannot read now, in submodules too.
+  const { startedAt, currentCheckpointRef: current = CheckpointRef.make(`${ref}-now`) } =
+    beforeTurn;
   return yield* Effect.gen(function* () {
-    const { startedAt, currentCheckpointRef: current = ref } = beforeTurn;
-    if (current === ref) {
+    if (current !== beforeTurn.currentCheckpointRef) {
       const folder = { cwd, ...(excludePaths === undefined ? {} : { excludePaths }) };
-      yield* captureCheckpoint({ ...folder, checkpointRef: ref, anySize: true });
+      yield* captureCheckpoint({ ...folder, checkpointRef: current, anySize: true });
     }
     return yield* combineAll(driver, { ...input, checkpointRef }, startedAt, current, ref);
   }).pipe(
@@ -461,8 +471,19 @@ export const restoreBeforeTurn = Effect.fn("restoreBeforeTurn")(function* (
     ),
     Effect.orElseSucceed(() => false),
     Effect.flatMap((combined) =>
-      restoreCheckpoint(combined ? { ...input, checkpointRef: ref } : input),
+      restoreCheckpoint({
+        ...input,
+        unreadableIn: current,
+        checkpointRef: combined ? ref : checkpointRef,
+      }),
     ),
-    Effect.ensuring(Effect.ignore(deleteCheckpointRefs({ cwd, checkpointRefs: [ref] }))),
+    Effect.ensuring(
+      Effect.ignore(
+        deleteCheckpointRefs({
+          cwd,
+          checkpointRefs: current === beforeTurn.currentCheckpointRef ? [ref] : [ref, current],
+        }),
+      ),
+    ),
   );
 });
