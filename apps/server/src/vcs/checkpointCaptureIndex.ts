@@ -617,7 +617,8 @@ export const make = (
         maxOutputBytes: LIST_MAX_OUTPUT_BYTES,
         outputMode: "truncate",
       });
-      if (status.stdoutTruncated) return false;
+      // A folder that Git cannot read is only in a warning; the capture notes it.
+      if (status.stdoutTruncated || status.stderr !== "") return false;
       let head: string | undefined;
       const added: string[] = [];
       const deleted: string[] = [];
