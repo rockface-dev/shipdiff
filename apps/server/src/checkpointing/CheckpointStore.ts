@@ -6,6 +6,7 @@ import * as Option from "effect/Option";
 import * as Semaphore from "effect/Semaphore";
 
 import type { CheckpointStoreError } from "./Errors.ts";
+import { restoreBeforeTurn, type BeforeTurn } from "./restoreBeforeTurn.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import type {
   VcsCaptureCheckpointInput,
@@ -43,6 +44,8 @@ export interface RestoreCheckpointInput {
   readonly currentCheckpointRef?: CheckpointRef;
   /** Read-only workspace probe collected under the same lock by `prepareRestore`. */
   readonly prepared?: VcsPreparedRestore;
+  /** Keeps what was edited after the checkpoint and before this turn. */
+  readonly beforeTurn?: BeforeTurn;
 }
 
 export interface DiffCheckpointsInput {
@@ -253,8 +256,8 @@ export const make = Effect.gen(function* () {
   const restoreCheckpoint: CheckpointStore["Service"]["restoreCheckpoint"] = Effect.fn(
     "restoreCheckpoint",
   )(function* (input) {
-    const checkpoints = yield* resolveCheckpoints(input.cwd);
-    return yield* checkpoints.restoreCheckpoint(input);
+    const { driver } = yield* vcsRegistry.resolve({ cwd: input.cwd });
+    return yield* restoreBeforeTurn(driver, input);
   });
 
   const saveIndex: CheckpointStore["Service"]["saveIndex"] = Effect.fn("CheckpointStore.saveIndex")(

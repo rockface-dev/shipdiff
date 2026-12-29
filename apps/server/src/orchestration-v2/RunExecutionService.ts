@@ -1538,6 +1538,7 @@ export const layer: Layer.Layer<
           scope: input.checkpointScope,
           ordinalWithinScope: Math.max(0, input.run.ordinal - 1),
           sourceOrdinalWithinScope: input.sourceOrdinalWithinScope,
+          runOrdinal: input.run.ordinal,
           thread: input.appThread,
           folders: input.folders,
         })
