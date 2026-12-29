@@ -1,5 +1,15 @@
 import { useAtomMount } from "@effect/atom-react";
-import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  parseScopedThreadKey,
+  scopedThreadKey,
+  scopeThreadRef,
+} from "@t3tools/client-runtime/environment";
+import {
+  archivedSideChats,
+  listPrograms,
+  runningProgramNames,
+} from "@t3tools/client-runtime/state/running-programs";
+import { AuthTerminalReadScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
@@ -7,21 +17,29 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { type M, msg } from "gt-react";
 
+import { getClientSettings } from "../hooks/useSettings";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { readThreadShells } from "./entities";
 import { environmentSummaries } from "./presentation";
 import { serverEnvironment } from "./server";
+import { environmentSession, readEnvironmentScope, sessionHasScope } from "./session";
+import { terminalEnvironment } from "./terminal";
 
 const tasksAtom = (environmentId: EnvironmentId) =>
   serverEnvironment.scheduledTasksLive({ environmentId, input: {} });
 
+const terminalsAtom = (environmentId: EnvironmentId) =>
+  terminalEnvironment.metadata({ environmentId, input: null });
+
 const keptTasksAtom = Atom.make((get) => {
   for (const environmentId of get(environmentSummaries.connectedEnvironmentIdsAtom)) {
     get(tasksAtom(environmentId));
+    const session = get(environmentSession.sessionStateAtom(environmentId));
+    if (sessionHasScope(session, AuthTerminalReadScope)) get(terminalsAtom(environmentId));
   }
 }).pipe(Atom.withLabel("web-kept-scheduled-tasks"));
 
-/** Keeps every connected computer's task list, so that no question has to wait for one. */
+/** Keeps every connected computer's tasks and terminals, so that no question waits for them. */
 export function ScheduledTaskListKeeper() {
   useAtomMount(keptTasksAtom);
   return null;
@@ -43,7 +61,36 @@ function taskLines(
     : [`${m(msg("Scheduled tasks that will be deleted:"))} ${tasks.length}`];
 }
 
-/** The scheduled tasks the server deletes with these threads, as a line for the question. */
+/** The programs that end with these threads' terminals, as a line for the question. */
+function stoppedProgramLines(threads: ReadonlyArray<ScopedThreadRef>, m: M): string[] {
+  const names = threads.flatMap(({ environmentId, threadId }) =>
+    readEnvironmentScope(environmentId, AuthTerminalReadScope)
+      ? runningProgramNames(
+          AsyncResult.getOrElse(appAtomRegistry.get(terminalsAtom(environmentId)), () => []),
+          threadId,
+        )
+      : [],
+  );
+  return names.length === 0
+    ? []
+    : [`${m(msg("Still running in a terminal, will be stopped:"))} ${listPrograms(names)}`];
+}
+
+/** The programs that an archive of this thread ends, its side chats' too. */
+export function archivedProgramLines(thread: ScopedThreadRef, m: M): string[] {
+  const { environmentId, threadId } = thread;
+  const sideChats = archivedSideChats(environmentId, threadId, readThreadShells());
+  return stoppedProgramLines(
+    [thread, ...sideChats.map(({ id }) => scopeThreadRef(environmentId, id))],
+    m,
+  );
+}
+
+/** An archive asks nothing by default. It does before it ends a program, as closing a terminal does. */
+export const asksBeforeStopping = (stopped: ReadonlyArray<string>) =>
+  stopped.length > 0 && getClientSettings().confirmTerminalClose;
+
+/** What the server ends and deletes with these threads, as lines for the question. */
 export function deletedTaskLines(threads: ReadonlyArray<ScopedThreadRef>, m: M): string[] {
   // Side chats and subagents are deleted with their parent.
   const nested = readThreadShells().filter(
@@ -58,12 +105,18 @@ export function deletedTaskLines(threads: ReadonlyArray<ScopedThreadRef>, m: M):
       deleted.add(scopedThreadKey(scopeThreadRef(environmentId, id)));
     }
   }
-  return taskLines(
-    threads.map((thread) => thread.environmentId),
-    (environmentId, { threadId }) =>
-      threadId !== null && deleted.has(scopedThreadKey(scopeThreadRef(environmentId, threadId))),
-    m,
-  );
+  return [
+    ...stoppedProgramLines(
+      [...deleted].flatMap((key) => parseScopedThreadKey(key) ?? []),
+      m,
+    ),
+    ...taskLines(
+      threads.map((thread) => thread.environmentId),
+      (environmentId, { threadId }) =>
+        threadId !== null && deleted.has(scopedThreadKey(scopeThreadRef(environmentId, threadId))),
+      m,
+    ),
+  ];
 }
 
 /** The same for removed projects, whose threads are deleted, also those this page never loaded. */
@@ -71,13 +124,19 @@ export function deletedProjectTaskLines(
   projects: ReadonlyArray<{ readonly environmentId: EnvironmentId; readonly id: ProjectId }>,
   m: M,
 ): string[] {
-  return taskLines(
-    projects.map((project) => project.environmentId),
-    (environmentId, task) =>
-      task.threadId !== null &&
-      projects.some(
-        (project) => project.environmentId === environmentId && project.id === task.projectId,
-      ),
-    m,
-  );
+  const isRemoved = (environmentId: EnvironmentId, projectId: ProjectId | null) =>
+    projects.some((project) => project.environmentId === environmentId && project.id === projectId);
+  return [
+    ...stoppedProgramLines(
+      readThreadShells()
+        .filter((thread) => isRemoved(thread.environmentId, thread.projectId))
+        .map((thread) => scopeThreadRef(thread.environmentId, thread.id)),
+      m,
+    ),
+    ...taskLines(
+      projects.map((project) => project.environmentId),
+      (environmentId, task) => task.threadId !== null && isRemoved(environmentId, task.projectId),
+      m,
+    ),
+  ];
 }
