@@ -194,6 +194,8 @@ import {
   appendUnsentQuestionAttachments,
   moveQuestionAttachmentsToThread,
 } from "./question-attachment-preparation";
+import { savedAnswersReadAtom, userInputDraftsByRequestKeyAtom } from "./question-answer-drafts";
+import { questionAttachmentDraftKey } from "./question-attachments";
 import { threadOutboxManager } from "./thread-outbox";
 import {
   appendComposerDraftAttachments,
@@ -813,6 +815,91 @@ describe("mobile composer drafts", () => {
     expect(moveQuestionAttachmentsToThread(questionKey, threadKey)).toBe(true);
     expect(getComposerDraftSnapshot(threadKey).attachments).toEqual(images);
     expect(getComposerDraftSnapshot(questionKey).attachments).toEqual([]);
+  });
+
+  describe("an answer to an agent's question", () => {
+    const environmentId = EnvironmentId.make("cloud-environment");
+    const threadId = ThreadId.make("thread-1");
+    const requestKey = JSON.stringify([environmentId, threadId, "request-1"]);
+    const answers = () => appAtomRegistry.get(userInputDraftsByRequestKeyAtom)[requestKey];
+    const answer = (value: NonNullable<ReturnType<typeof answers>>) =>
+      appAtomRegistry.set(userInputDraftsByRequestKeyAtom, { [requestKey]: value });
+    const restart = () => {
+      appAtomRegistry.set(composerDraftsAtom, {});
+      resetComposerDraftsLoadState();
+    };
+    const pictureKey = questionAttachmentDraftKey(environmentId, threadId, "request-1", "why");
+    const picture = {
+      id: "shade",
+      type: "image" as const,
+      name: "shade.png",
+      mimeType: "image/png",
+      sizeBytes: 5,
+      fileUri: "file:///shade.png",
+      previewUri: "file:///shade.png",
+    };
+
+    it("survives a restart, and joins what is typed after a read that failed", async () => {
+      await waitForComposerDraftsLoaded();
+      appendComposerDraftAttachments(pictureKey, [picture]);
+      answer({
+        why: { customAnswer: "Because of\n\nthe tests " },
+        which: { customAnswer: "", selectedOptionValues: ["B", "C"] },
+      });
+      await flushComposerDrafts();
+
+      restart();
+      expect(answers()).toBeUndefined();
+      expect(appAtomRegistry.get(savedAnswersReadAtom)).toBe(false);
+      await waitForComposerDraftsLoaded();
+      expect(appAtomRegistry.get(savedAnswersReadAtom)).toBe(true);
+      expect(answers()).toEqual({
+        why: { customAnswer: "Because of\n\nthe tests " },
+        which: { customAnswer: "", selectedOptionValues: ["B", "C"] },
+      });
+
+      restart();
+      composerDraftFileMocks.setReadError(new Error("unreadable"));
+      expect(appAtomRegistry.get(savedAnswersReadAtom)).toBe(false);
+      await expect(waitForComposerDraftsLoaded()).rejects.toThrow();
+      expect(appAtomRegistry.get(savedAnswersReadAtom)).toBe(true);
+      answer({ why: { customAnswer: "and speed" }, which: { customAnswer: "" } });
+      composerDraftFileMocks.setReadError(null);
+      await waitForComposerDraftsLoaded();
+      const joined = {
+        why: { customAnswer: "Because of\n\nthe tests and speed" },
+        which: { customAnswer: "", selectedOptionValues: ["B", "C"] },
+      };
+      expect(answers()).toEqual(joined);
+      answer(joined);
+      expect(answers()).toEqual(joined);
+      expect(getComposerDraftSnapshot(pictureKey).attachments).toEqual([picture]);
+
+      appAtomRegistry.set(userInputDraftsByRequestKeyAtom, {});
+      await flushComposerDrafts();
+      restart();
+      await waitForComposerDraftsLoaded();
+      expect(answers()).toBeUndefined();
+      expect(getComposerDraftSnapshot(pictureKey).attachments).toEqual([picture]);
+    });
+
+    it("leaves with its account and comes back with it alone", async () => {
+      const load = vi.spyOn(threadOutboxManager, "load").mockResolvedValue(true);
+      onTestFinished(() => load.mockRestore());
+      await waitForComposerDraftsLoaded();
+      answer({ why: { customAnswer: "Private words" }, which: { customAnswer: "" } });
+      await archiveCloudComposerDrafts("account-a", new Set([environmentId]), [environmentId]);
+      expect(answers()).toBeUndefined();
+      restart();
+      await restoreCloudComposerDrafts("account-b");
+      expect(answers()).toBeUndefined();
+      const chosen = { customAnswer: "", selectedOptionValues: ["C"] };
+      answer({ why: { customAnswer: "More" }, which: chosen });
+      await restoreCloudComposerDrafts("account-a");
+      expect(answers()).toEqual({ why: { customAnswer: "More Private words" }, which: chosen });
+      await clearComposerDraftsEnvironment(environmentId);
+      expect(composerDraftFileMocks.getDocument()).not.toContain("Private words");
+    });
   });
 
   it("releases a selected file when replaced by attachment", async () => {
