@@ -1,0 +1,163 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 11:37:07 +0000
+Subject: [PATCH] server: a branch switch and a pull keep an ignored file the
+ other branch tracks
+
+Intent: Git treats an ignored file as expendable. Switching to a branch that tracks the same path, or pulling a commit that adds it, replaced a person's .env without a word. The switch, the pull and the move of an existing branch to a GitHub pull request now ask git to refuse, as it does for any other untracked file, and the message says that ignored files count too. Git does not honour the option in a sparse checkout or in recursed submodules: there an ignored file can still be replaced.
+
+Kind: temporary. Goes when upstream passes --no-overwrite-ignore itself.
+
+Check: apps/server/src/vcs/keepIgnoredFiles.test.ts, on a real repository; both cases fail with upstream's driver.
+Fork-Patch: switch-keeps-ignored-files.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/vcs/GitVcsDriverCore.ts b/apps/server/src/vcs/GitVcsDriverCore.ts
+index e010fd9c4f34b77adbcdb63c7acbf1dccdbe79fa..3327beee5b958e3b88e8419cc608de5c75ee94d5 100644
+--- a/apps/server/src/vcs/GitVcsDriverCore.ts
++++ b/apps/server/src/vcs/GitVcsDriverCore.ts
+@@ -71,2 +71,3 @@ import { branchNameFromHeadRef } from "./gitRefs.ts";
+ import * as GitVcsDriver from "./GitVcsDriver.ts";
++import { keepIgnoredFilesEnv } from "./keepIgnoredFiles.ts";
+ import { removeEmptyDirectory, type RemoveEmptyDirectoryError } from "./removeEmptyDirectory.ts";
+@@ -1027,3 +1028,3 @@ const CHECKOUT_FAILURE_DETAILS: ReadonlyArray<readonly [RegExp, string]> = [
+     /^error: (?:The following untracked working tree files would be (?:overwritten|removed) by checkout|Updating the following directories would lose untracked files in them):/m,
+-    "Untracked files would be overwritten by switching branches. Commit, move, or delete them, then switch again.",
++    "Untracked files (ignored ones such as .env too) would be overwritten by switching branches. Commit, move, or delete them, then switch again.",
+   ],
+@@ -1069,3 +1070,3 @@ const PULL_FAILURE_DETAILS: ReadonlyArray<readonly [RegExp, string]> = [
+     /^error: (?:The following untracked working tree files would be (?:overwritten|removed) by merge|Updating the following directories would lose untracked files in them):/m,
+-    "Untracked files would be overwritten by the pull. Commit, move, or delete them, then pull again.",
++    "Untracked files (ignored ones such as .env too) would be overwritten by the pull. Commit, move, or delete them, then pull again.",
+   ],
+@@ -7459,2 +7460,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function*
+       allowNonZeroExit: true,
++      env: keepIgnoredFilesEnv(
++        yield* HostProcess.Environment,
++        `branch.${refName}.mergeOptions`,
++        yield* readConfigValue(cwd, `branch.${refName}.mergeOptions`),
++        hostPlatform,
++      ),
+     };
+@@ -12882,3 +12889,3 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function*
+         input.cwd,
+-        [...checkoutArgs, "--"],
++        [...checkoutArgs, "--no-overwrite-ignore", "--"],
+         {
+diff --git a/apps/server/src/vcs/keepIgnoredFiles.test.ts b/apps/server/src/vcs/keepIgnoredFiles.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..24b4b0739145d4e36bd1d290cc6528e7ab9c2cf3
+--- /dev/null
++++ b/apps/server/src/vcs/keepIgnoredFiles.test.ts
+@@ -0,0 +1,82 @@
++import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
++import * as NodeServices from "@effect/platform-node/NodeServices";
++import { assert, it } from "@effect/vitest";
++import * as Effect from "effect/Effect";
++import * as FileSystem from "effect/FileSystem";
++import * as Layer from "effect/Layer";
++import * as Path from "effect/Path";
++
++import * as ServerConfig from "../config.ts";
++import * as GitVcsDriver from "./GitVcsDriver.ts";
++
++const layerTest = GitVcsDriver.layer.pipe(
++  Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "keep-ignored-" })),
++  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
++);
++
++/** `main` ignores `.env`; `tracks-env` has one committed. The person's own `.env` is on disk. */
++const makeRepository = Effect.gen(function* () {
++  const fs = yield* FileSystem.FileSystem;
++  const path = yield* Path.Path;
++  const driver = yield* GitVcsDriver.GitVcsDriver;
++  const cwd = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "keep-ignored-" }));
++  const git = (...args: ReadonlyArray<string>) =>
++    driver.execute({ operation: "keep-ignored-test", cwd, args });
++  const envFile = path.join(cwd, ".env");
++  yield* git("init", "-b", "main");
++  yield* git("config", "user.email", "test@example.test");
++  yield* git("config", "user.name", "Test");
++  yield* fs.writeFileString(path.join(cwd, ".gitignore"), ".env\n");
++  yield* git("add", ".gitignore");
++  yield* git("commit", "-m", "ignore .env");
++  yield* git("checkout", "-b", "tracks-env");
++  yield* fs.writeFileString(envFile, "THEIRS\n");
++  yield* git("add", "--force", ".env");
++  yield* git("commit", "-m", "track .env");
++  yield* git("checkout", "main");
++  yield* fs.writeFileString(envFile, "MINE\n");
++  return { cwd, driver, envFile, fs, git };
++});
++
++it.effect("a branch switch refuses to overwrite an ignored file and says what to do", () =>
++  Effect.gen(function* () {
++    const { cwd, driver, envFile, fs } = yield* makeRepository;
++    const error = yield* driver.switchRef({ cwd, refName: "tracks-env" }).pipe(Effect.flip);
++    assert.equal(
++      error.detail,
++      "Untracked files (ignored ones such as .env too) would be overwritten by switching branches. Commit, move, or delete them, then switch again.",
++    );
++    assert.equal(yield* fs.readFileString(envFile), "MINE\n");
++    assert.equal(yield* driver.readCurrentBranch(cwd), "main");
++
++    // Out of the way, the same switch works.
++    yield* fs.remove(envFile);
++    assert.equal((yield* driver.switchRef({ cwd, refName: "tracks-env" })).refName, "tracks-env");
++  }).pipe(Effect.scoped, Effect.provide(layerTest)),
++);
++
++it.effect("a pull refuses to overwrite an ignored file and keeps the branch's own options", () =>
++  Effect.gen(function* () {
++    const { cwd, driver, envFile, fs, git } = yield* makeRepository;
++    // The upstream is a branch of the same repository, so nothing leaves this folder.
++    yield* git("branch", "--set-upstream-to=tracks-env");
++    yield* git("config", "branch.main.mergeOptions", "--no-stat");
++    const error = yield* driver.pullCurrentBranch(cwd).pipe(Effect.flip);
++    assert.equal(
++      error.detail,
++      "Untracked files (ignored ones such as .env too) would be overwritten by the pull. Commit, move, or delete them, then pull again.",
++    );
++    assert.equal(yield* fs.readFileString(envFile), "MINE\n");
++
++    yield* fs.remove(envFile);
++    assert.equal((yield* driver.pullCurrentBranch(cwd)).status, "pulled");
++    assert.equal(yield* fs.readFileString(envFile), "THEIRS\n");
++    // The person's own options still count: an unknown one stops the merge.
++    yield* git("reset", "--hard", "HEAD~1");
++    yield* git("config", "branch.main.mergeOptions", "--not-an-option");
++    assert.equal(
++      (yield* driver.pullCurrentBranch(cwd).pipe(Effect.flip)).detail,
++      "git pull failed",
++    );
++  }).pipe(Effect.scoped, Effect.provide(layerTest)),
++);
+diff --git a/apps/server/src/vcs/keepIgnoredFiles.ts b/apps/server/src/vcs/keepIgnoredFiles.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..a745bfd56e3e83c89729090f87b79c44d82c8524
+--- /dev/null
++++ b/apps/server/src/vcs/keepIgnoredFiles.ts
+@@ -0,0 +1,14 @@
++import { gitConfigEnv } from "./VcsProcess.ts";
++
++/**
++ * Git overwrites an ignored file, such as `.env`, that the pulled commits track, and keeps no copy.
++ * `git merge` can refuse instead, but `git pull` takes no such option, only the branch's
++ * `mergeOptions`. The last value wins, so the person's own options are repeated in it.
++ */
++export const keepIgnoredFilesEnv = (
++  hostEnv: NodeJS.ProcessEnv,
++  key: string,
++  mergeOptions: string | null,
++  platform: NodeJS.Platform,
++): NodeJS.ProcessEnv =>
++  gitConfigEnv(hostEnv, key, `${mergeOptions ?? ""} --no-overwrite-ignore`.trimStart(), platform);
+diff --git a/packages/source-control-github/src/server/GitHubSourceControlProvider.ts b/packages/source-control-github/src/server/GitHubSourceControlProvider.ts
+index 02b656f7951302a8cbb666390724f8c7a4739888..0bd12713ec9532b7b5fbb2537222f87006707170 100644
+--- a/packages/source-control-github/src/server/GitHubSourceControlProvider.ts
++++ b/packages/source-control-github/src/server/GitHubSourceControlProvider.ts
+@@ -1063,3 +1063,3 @@ export const make = Effect.gen(function* () {
+               ? ["reset", "--hard", "--quiet", target.ref]
+-              : ["merge", "--ff-only", "--quiet", target.ref],
++              : ["merge", "--ff-only", "--no-overwrite-ignore", "--quiet", target.ref],
+           );

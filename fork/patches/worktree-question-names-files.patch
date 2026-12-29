@@ -1,0 +1,620 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 11:40:50 +0000
+Subject: [PATCH] web: the question about deleting a worktree names the
+ uncommitted and ignored files in it, and its Cancel cancels
+
+Intent: Deleting the last thread of a worktree asks "Delete the worktree too?" and then removes it by force, with uncommitted work and an ignored .env in it, and the question said nothing of them. It now counts both and names the first three, an .env before the rest. A folder that git ignores whole is named too, but not node_modules and three others that tools always make again. When the worktree cannot be read within three seconds it says so, also when only the ignored files could not all be listed (git failed, or an older server), and when files beside the repositories of a task folder go unchecked. A clean worktree gets upstream's question unchanged. "Cancel" at that question still deleted the conversation for good and only kept the folder. The window now has three answers, "Cancel", "Keep worktree" and "Delete worktree", and with Cancel, Escape or a closed window nothing is deleted.
+
+Kind: temporary. Goes when upstream's question says what is deleted and its Cancel keeps the thread.
+
+Check: apps/web/src/hooks/useWorktreeContents.test.ts, "names the uncommitted and ignored files a worktree takes along", "asks before a worktree goes with ..." and "deletes nothing on Cancel, and only the thread on Keep worktree" in useThreadActions.permissions.test.ts, and useWorktreeContents.browser.test.tsx, which fail with upstream's question, and listIgnoredFiles in WorkspaceEntries.test.ts (apps/server).
+Fork-Patch: worktree-question-names-files.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/workspace/WorkspaceEntries.test.ts b/apps/server/src/workspace/WorkspaceEntries.test.ts
+index 0161cfad6ff1ec5809f43a667f749102846409c7..902b61dc46fc05bf3d738c54f8f23cfcce19f026 100644
+--- a/apps/server/src/workspace/WorkspaceEntries.test.ts
++++ b/apps/server/src/workspace/WorkspaceEntries.test.ts
+@@ -246,8 +246,8 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
+ 
+   describe("listIgnoredFiles", () => {
+-    it.effect("lists ignored files with sizes and skips wholly ignored folders", () =>
++    it.effect("lists ignored files with sizes and names wholly ignored folders apart", () =>
+       Effect.gen(function* () {
+         const cwd = yield* makeTempDir({ git: true });
+-        yield* writeTextFile(cwd, ".gitignore", "node_modules/\n.env*\n");
++        yield* writeTextFile(cwd, ".gitignore", "node_modules/\n.env*\ndata/\n*.pem\n");
+         yield* writeTextFile(cwd, ".env", "A=1");
+         yield* writeTextFile(cwd, "apps/web/index.ts", "y");
+@@ -255,4 +255,7 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
+         yield* writeTextFile(cwd, "apps/web/.env.local", "B=22");
+         yield* writeTextFile(cwd, "node_modules/pkg/index.js", "x");
++        yield* writeTextFile(cwd, "apps/web/node_modules/pkg/index.js", "x");
++        yield* writeTextFile(cwd, "data/local.db", "x");
++        yield* writeTextFile(cwd, "secrets/dev.pem", "x");
+ 
+         const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
+@@ -263,4 +266,16 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
+           ],
+           truncated: false,
++          folders: ["data/", "secrets/"],
++        });
++      }),
++    );
++
++    it.effect("lists no folders when Git cannot answer, rather than none", () =>
++      Effect.gen(function* () {
++        const cwd = yield* makeTempDir();
++        const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
++        expect(yield* workspaceEntries.listIgnoredFiles({ cwd })).toEqual({
++          files: [],
++          truncated: false,
+         });
+       }),
+diff --git a/apps/server/src/workspace/WorkspaceEntries.ts b/apps/server/src/workspace/WorkspaceEntries.ts
+index daf8ad5185448cff7df0ef1c556a9cc0dc34d395..bf35cd180b736396b901ae8493f721164a712069 100644
+--- a/apps/server/src/workspace/WorkspaceEntries.ts
++++ b/apps/server/src/workspace/WorkspaceEntries.ts
+@@ -122,4 +122,7 @@ export class WorkspaceEntries extends Context.Service<
+ const IGNORED_FILES_LIMIT = 200;
+ 
++/** Wholly ignored folders that tools make again. A build folder can hold work, so it is named. */
++const REMADE_FOLDER = /(?:^|\/)(?:node_modules|\.next|\.turbo|__pycache__)\/$/;
++
+ /** Paths sent to one `git check-ignore` call when labelling a folder's children. */
+ const IGNORE_CHECK_CHUNK_SIZE = 1000;
+@@ -831,4 +834,5 @@ export const make = Effect.gen(function* () {
+     const query = input.query?.toLowerCase() ?? "";
+     let paths: Array<string> = [];
++    const folders: Array<string> = [];
+     let truncated = false;
+     let pending = Buffer.alloc(0);
+@@ -846,5 +850,8 @@ export const make = Effect.gen(function* () {
+         const entry = buffer.toString("utf8", start, end);
+         start = end + 1;
+-        if (entry.length > 0 && !entry.endsWith("/") && entry.toLowerCase().includes(query)) {
++        if (entry.endsWith("/")) {
++          if (folders.length <= IGNORED_FILES_LIMIT && !REMADE_FOLDER.test(entry))
++            folders.push(entry);
++        } else if (entry.length > 0 && entry.toLowerCase().includes(query)) {
+           paths.push(entry);
+           if (paths.length > IGNORED_FILES_LIMIT * 4) keepSmallest();
+@@ -895,4 +902,6 @@ export const make = Effect.gen(function* () {
+       files: files.filter((file) => file !== null),
+       truncated,
++      // Too many to list counts as not listed.
++      ...(folders.length > IGNORED_FILES_LIMIT ? {} : { folders }),
+     };
+   });
+diff --git a/apps/web/src/components/ConfirmDialogHost.tsx b/apps/web/src/components/ConfirmDialogHost.tsx
+index 7c15f81ea4809737e117d8864b4c382970b9b38a..f7ed4168e27c9044e0f495245ccaebad3acaad5a 100644
+--- a/apps/web/src/components/ConfirmDialogHost.tsx
++++ b/apps/web/src/components/ConfirmDialogHost.tsx
+@@ -68,4 +68,5 @@ export function ConfirmDialogHost() {
+   const focusConfirm = state.status !== "idle" && state.initialFocus === "confirm";
+   const details = state.status === "idle" ? null : state.details;
++  const answers = state.status === "idle" ? undefined : state.answers;
+   const onCancel = () => queue.respond(state, false);
+   const onConfirm = () => queue.respond(state, true);
+@@ -99,4 +100,15 @@ export function ConfirmDialogHost() {
+             <T>Cancel</T>
+           </AlertDialogClose>
++          {answers ? (
++            <Button
++              variant="outline"
++              onClick={() => {
++                answers.onOther();
++                onCancel();
++              }}
++            >
++              {answers.other}
++            </Button>
++          ) : null}
+           {focusConfirm && confirmVariant === "default" ? (
+             <AlertDialogAction onClick={onConfirm}>
+@@ -105,5 +117,5 @@ export function ConfirmDialogHost() {
+           ) : (
+             <Button variant={confirmVariant} onClick={onConfirm}>
+-              <T>Confirm</T>
++              {answers ? answers.yes : <T>Confirm</T>}
+             </Button>
+           )}
+diff --git a/apps/web/src/confirmDialog.ts b/apps/web/src/confirmDialog.ts
+index fe18a86d704b84c3a51fcf4786a0d237af4ae0df..39f7bc6dfec743df5efb0b054e9c85a062698273 100644
+--- a/apps/web/src/confirmDialog.ts
++++ b/apps/web/src/confirmDialog.ts
+@@ -14,4 +14,5 @@ type Confirmation = {
+   readonly initialFocus: ConfirmDialogOptions["initialFocus"];
+   readonly details: ReactNode;
++  readonly answers: ConfirmDialogOptions["answers"];
+ };
+ 
+@@ -35,6 +36,6 @@ function createConfirmDialogQueue() {
+     const next = pending[0];
+     if (!next) return publish(idleState);
+-    const { message, variant, initialFocus, details } = next;
+-    publish({ status: "confirming", message, variant, initialFocus, details });
++    const { message, variant, initialFocus, details, answers } = next;
++    publish({ status: "confirming", message, variant, initialFocus, details, answers });
+   }
+ 
+@@ -61,4 +62,5 @@ function createConfirmDialogQueue() {
+           initialFocus: options?.initialFocus,
+           details: options?.details,
++          answers: options?.answers,
+           resolve,
+         });
+diff --git a/apps/web/src/hooks/useThreadActions.permissions.test.ts b/apps/web/src/hooks/useThreadActions.permissions.test.ts
+index da1bacf1d35174f8a6fa61dcbd6b8e56268d9876..3014d8c7c8a9ac00b8a616b837c1c9950a99862c 100644
+--- a/apps/web/src/hooks/useThreadActions.permissions.test.ts
++++ b/apps/web/src/hooks/useThreadActions.permissions.test.ts
+@@ -5,4 +5,5 @@ import {
+ import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import type { LocalApi } from "@t3tools/contracts/ipc";
+ import * as Cause from "effect/Cause";
+ import * as AsyncResult from "effect/reactivity/AsyncResult";
+@@ -53,5 +54,5 @@ const state = vi.hoisted(() => ({
+   requests: [] as { action: string; environmentId: string; input: { threadId?: string } }[],
+   localEffects: [] as string[],
+-  confirm: vi.fn<(message: string) => Promise<boolean>>(),
++  confirm: vi.fn<LocalApi["dialogs"]["confirm"]>(),
+   toasts: [] as string[],
+   afterRequest: undefined as ((action: string) => void) | undefined,
+@@ -59,4 +60,8 @@ const state = vi.hoisted(() => ({
+   archivedSnapshotFails: false,
+   sessionLookupFails: false,
++  uncommittedFiles: [] as { path: string }[],
++  ignoredFiles: [] as { path: string }[],
++  ignoredFolders: [] as string[] | undefined,
++  taskFolder: null as object | null,
+ }));
+ 
+@@ -89,4 +94,10 @@ vi.mock("../state/use-atom-command", () => ({
+     (action: string) =>
+     async (request: { environmentId: string; input: { threadId?: string } }) => {
++      if (action === "readStatus")
++        return AsyncResult.success({
++          isRepo: true,
++          hasWorkingTreeChanges: state.uncommittedFiles.length > 0,
++          workingTree: { files: state.uncommittedFiles },
++        });
+       state.requests.push({ action, ...request });
+       const scope =
+@@ -123,4 +134,8 @@ vi.mock("../state/use-atom-query-runner", () => ({
+                 scopes: [...(state.scopes.get(environmentId) ?? [])],
+                 auth: { serverUpdateScope: "environment:maintain" },
++                files: state.ignoredFiles,
++                truncated: false,
++                ...(state.ignoredFolders === undefined ? {} : { folders: state.ignoredFolders }),
++                taskFolder: state.taskFolder,
+               }),
+ }));
+@@ -158,5 +173,9 @@ vi.mock("../state/threads", () => ({
+ }));
+ vi.mock("../state/vcs", () => ({
+-  vcsEnvironment: { removeWorktree: "removeWorktree", refreshStatus: "refreshStatus" },
++  vcsEnvironment: {
++    removeWorktree: "removeWorktree",
++    refreshStatus: "refreshStatus",
++    refreshLocalStatusForPicker: "readStatus",
++  },
+ }));
+ vi.mock("../state/entities", () => ({
+@@ -367,4 +386,8 @@ beforeEach(() => {
+   state.archivedSnapshotFails = false;
+   state.sessionLookupFails = false;
++  state.uncommittedFiles = [];
++  state.ignoredFiles = [];
++  state.ignoredFolders = [];
++  state.taskFolder = null;
+   useRightPanelStore.setState(useRightPanelStore.getInitialState(), true);
+   useDiffPanelStore.setState(useDiffPanelStore.getInitialState(), true);
+@@ -577,5 +600,5 @@ describe("thread action permissions", () => {
+       2,
+       expect.stringContaining("Delete the worktree too?"),
+-      { variant: "destructive" },
++      expect.objectContaining({ variant: "destructive" }),
+     );
+     expect(state.requests.map((request) => request.action)).toEqual([
+@@ -586,4 +609,83 @@ describe("thread action permissions", () => {
+   });
+ 
++  it("deletes nothing on Cancel, and only the thread on Keep worktree", async () => {
++    seedWorktreeThread();
++    state.confirm.mockResolvedValue(false);
++    const cancelled = await useThreadActions().deleteThread(target);
++    expect(cancelled._tag === "Failure" && Cause.hasInterruptsOnly(cancelled.cause)).toBe(true);
++    expect(state.requests).toEqual([]);
++
++    state.confirm.mockImplementation(async (_question, options) => {
++      options?.answers?.onOther();
++      return false;
++    });
++    expect((await useThreadActions().deleteThread(target))._tag).toBe("Success");
++    expect(state.requests.map((request) => request.action)).toEqual(["stopSession", "delete"]);
++  });
++
++  it("names the uncommitted and ignored files a worktree takes along", async () => {
++    seedWorktreeThread();
++    state.uncommittedFiles = [{ path: "app.txt" }];
++    state.ignoredFiles = [{ path: ".env" }];
++    state.confirm.mockResolvedValue(false);
++    await useThreadActions().deleteThread(target);
++    expect(state.confirm.mock.calls[0]?.[0].split("\n").slice(2)).toEqual([
++      "",
++      "Uncommitted changes that will be lost: 1 (app.txt)",
++      "Ignored files that will be deleted: 1 (.env)",
++      "",
++      "Delete the worktree too?",
++    ]);
++  });
++
++  it.each([
++    {
++      name: "an ignored folder",
++      folders: ["data/"],
++      taskFolder: null,
++      lines: ["Ignored files that will be deleted: 2+ (.env, data/)"],
++    },
++    {
++      name: "an older server, or Git without an answer",
++      folders: undefined,
++      taskFolder: null,
++      lines: [
++        "Ignored files that will be deleted: 1 (.env)",
++        "Could not check for all ignored files. They will be deleted too.",
++      ],
++    },
++    {
++      name: "a task folder that is no repository itself",
++      folders: [],
++      taskFolder: {
++        root: "/task",
++        projectIsWorktree: false,
++        repositories: [{ worktreePath: "/task/api" }],
++      },
++      lines: [
++        "Ignored files that will be deleted: 1 (.env)",
++        "Files beside the repositories were not checked. They will be deleted too.",
++      ],
++    },
++    {
++      name: "a task folder that is a checkout at its top",
++      folders: [],
++      taskFolder: { root: "/worktrees/thread", projectIsWorktree: true, repositories: [] },
++      lines: ["Ignored files that will be deleted: 1 (.env)"],
++    },
++  ])("asks before a worktree goes with $name", async ({ folders, taskFolder, lines }) => {
++    seedWorktreeThread();
++    state.ignoredFiles = [{ path: ".env" }];
++    state.ignoredFolders = folders;
++    state.taskFolder = taskFolder;
++    state.confirm.mockResolvedValue(false);
++    await useThreadActions().deleteThread(target);
++    expect(state.confirm.mock.calls[0]?.[0].split("\n").slice(3)).toEqual([
++      ...lines,
++      "",
++      "Delete the worktree too?",
++    ]);
++  });
++
+   it("keeps an archived thread's worktree when another thread or project uses it", async () => {
+     state.scopes
+diff --git a/apps/web/src/hooks/useThreadActions.ts b/apps/web/src/hooks/useThreadActions.ts
+index 246afda8504fb1207e1f62ac9cc444f419e3071d..a266ce37fcfcac43eb3d8e6e4cdc3c20778ccf40 100644
+--- a/apps/web/src/hooks/useThreadActions.ts
++++ b/apps/web/src/hooks/useThreadActions.ts
+@@ -73,4 +73,5 @@ import { formatWorktreePathForDisplay, getOrphanedWorktreePathForThread } from "
+ import { stackedThreadToast, toastManager } from "../components/ui/toast";
+ import { useClientSettings } from "./useSettings";
++import { askAboutWorktree, useWorktreeContents } from "./useWorktreeContents";
+ import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
+ import { showThreadUndoNotice } from "./showThreadUndoNotice";
+@@ -417,4 +418,5 @@ export function useThreadActions() {
+     reportFailure: false,
+   });
++  const describeWorktreeContents = useWorktreeContents();
+   const loadSessionState = useAtomQueryRunner(environmentSession.sessionStateAtom, {
+     reportFailure: false,
+@@ -748,14 +750,21 @@ export function useThreadActions() {
+       ? resolveWorktreeCleanup(environmentSettings, thread.projectId).worktreeOnDelete
+       : false;
+-    if (canDeleteWorktree && localApi && !automaticWorktreeCleanup) {
++    if (canDeleteWorktree && orphanedWorktreePath && localApi && !automaticWorktreeCleanup) {
++      const contents = await describeWorktreeContents(
++        threadRef.environmentId,
++        orphanedWorktreePath,
++        m,
++      );
+       const confirmationResult = await settlePromise(() =>
+-        localApi.dialogs.confirm(
++        askAboutWorktree(
++          localApi,
+           [
+             m(msg("This thread is the only one linked to this worktree:")),
+             displayWorktreePath ?? orphanedWorktreePath,
+             "",
++            ...contents,
+             m(msg("Delete the worktree too?")),
+           ].join("\n"),
+-          { variant: "destructive" },
++          m,
+         ),
+       );
+@@ -763,5 +772,7 @@ export function useThreadActions() {
+         return confirmationResult;
+       }
+-      shouldDeleteWorktree = confirmationResult.value;
++      // Nothing is deleted yet, so the thread stays. Callers take an interruption as a silent stop.
++      if (confirmationResult.value === "cancel") return AsyncResult.failure(Cause.interrupt());
++      shouldDeleteWorktree = confirmationResult.value === "delete";
+     }
+ 
+diff --git a/apps/web/src/hooks/useWorktreeContents.browser.test.tsx b/apps/web/src/hooks/useWorktreeContents.browser.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..df24deb82da2afa3e10deae58e5270c4599a3015
+--- /dev/null
++++ b/apps/web/src/hooks/useWorktreeContents.browser.test.tsx
+@@ -0,0 +1,30 @@
++import "~/index.css";
++
++import { mSource } from "gt-react";
++import { expect, it } from "vite-plus/test";
++import { page, userEvent } from "vite-plus/test/browser";
++
++import { act, render } from "../../test/render";
++import { ConfirmDialogHost } from "../components/ConfirmDialogHost";
++import { resetConfirmDialogForTests } from "../confirmDialog";
++import { createLocalApi } from "../localApi";
++import { askAboutWorktree } from "./useWorktreeContents";
++
++const press = (name: string) => () => page.getByRole("button", { name, exact: true }).click();
++
++it.each([
++  { press: press("Cancel"), by: "Cancel", answer: "cancel" },
++  { press: () => userEvent.keyboard("{Escape}"), by: "Escape", answer: "cancel" },
++  { press: press("Keep worktree"), by: "Keep worktree", answer: "keep" },
++  { press: press("Delete worktree"), by: "Delete worktree", answer: "delete" },
++])("the question about a worktree takes $by as $answer", async ({ press, answer }) => {
++  resetConfirmDialogForTests();
++  await using _screen = await render(<ConfirmDialogHost />);
++  let asked: Promise<string> | undefined;
++  await act(() => {
++    asked = askAboutWorktree(createLocalApi(), "/worktrees/a\n\nDelete the worktree too?", mSource);
++  });
++  await expect.element(page.getByRole("button", { name: "Cancel", exact: true })).toHaveFocus();
++  await press();
++  await expect(asked).resolves.toBe(answer);
++});
+diff --git a/apps/web/src/hooks/useWorktreeContents.test.ts b/apps/web/src/hooks/useWorktreeContents.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..a05575b0dca8023c18a5cf8f553bb8a56bbbe99b
+--- /dev/null
++++ b/apps/web/src/hooks/useWorktreeContents.test.ts
+@@ -0,0 +1,61 @@
++import { mSource } from "gt-react";
++import { describe, expect, it } from "vite-plus/test";
++
++import { worktreeContentLines } from "./useWorktreeContents";
++
++const files = (...paths: string[]) => ({ paths, count: paths.length });
++const UNCHECKED = [
++  "Could not check for uncommitted or ignored files. They will be deleted too.",
++  "",
++];
++
++describe("worktreeContentLines", () => {
++  it("adds nothing to the question for a clean worktree", async () => {
++    const clean = Promise.resolve({ uncommitted: [files()], ignored: [files()] });
++    expect(await worktreeContentLines(clean, mSource)).toEqual([]);
++  });
++
++  it("counts the files of every checkout and names an .env first", async () => {
++    const contents = Promise.resolve({
++      uncommitted: [files("app.txt"), files("notes.txt")],
++      ignored: [{ ...files("a.log", "b.log", "c.log"), more: true }, files("config/.env.local")],
++    });
++    expect(await worktreeContentLines(contents, mSource)).toEqual([
++      "Uncommitted changes that will be lost: 2 (app.txt, notes.txt)",
++      "Ignored files that will be deleted: 4+ (config/.env.local, a.log, b.log, …)",
++      "",
++    ]);
++  });
++
++  it("says what was not checked, after what was found", async () => {
++    const contents = Promise.resolve({
++      uncommitted: [files("app.txt")],
++      ignored: [files(), { ...files(".env"), incomplete: true }],
++      besideUnchecked: true,
++    });
++    expect(await worktreeContentLines(contents, mSource)).toEqual([
++      "Uncommitted changes that will be lost: 1 (app.txt)",
++      "Ignored files that will be deleted: 1 (.env)",
++      "Could not check for all ignored files. They will be deleted too.",
++      "Files beside the repositories were not checked. They will be deleted too.",
++      "",
++    ]);
++  });
++
++  it("keeps a file name from writing a line of the question", async () => {
++    const contents = Promise.resolve({
++      uncommitted: [files("a\nNothing will be lost.", `${"d/".repeat(60)}end.txt`)],
++      ignored: [],
++    });
++    expect(await worktreeContentLines(contents, mSource)).toEqual([
++      `Uncommitted changes that will be lost: 2 (a\uFFFDNothing will be lost., …${"d/".repeat(60).slice(-53)}end.txt)`,
++      "",
++    ]);
++  });
++
++  it("says so when the worktree cannot be read, or not in time", async () => {
++    const fails = Promise.reject(new Error("offline"));
++    expect(await worktreeContentLines(fails, mSource)).toEqual(UNCHECKED);
++    expect(await worktreeContentLines(new Promise(() => {}), mSource, 1)).toEqual(UNCHECKED);
++  });
++});
+diff --git a/apps/web/src/hooks/useWorktreeContents.ts b/apps/web/src/hooks/useWorktreeContents.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..0dde6fe264197d9ed5915e5b5e61ff363b2bdb02
+--- /dev/null
++++ b/apps/web/src/hooks/useWorktreeContents.ts
+@@ -0,0 +1,135 @@
++import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
++import type { LocalApi } from "@t3tools/contracts/ipc";
++import { type M, msg } from "gt-react";
++
++import { filesystemEnvironment } from "../state/filesystem";
++import { projectEnvironment } from "../state/projects";
++import { useAtomCommand } from "../state/use-atom-command";
++import { useAtomQueryRunner } from "../state/use-atom-query-runner";
++import { vcsEnvironment } from "../state/vcs";
++
++interface Files {
++  readonly paths: ReadonlyArray<string>;
++  readonly count: number;
++  readonly more?: boolean;
++  /** The list is known to lack something. */
++  readonly incomplete?: boolean;
++}
++
++export interface WorktreeContents {
++  readonly uncommitted: ReadonlyArray<Files>;
++  readonly ignored: ReadonlyArray<Files>;
++  /** The folder holds more than its checkouts, and nothing reads what lies beside them. */
++  readonly besideUnchecked?: boolean;
++}
++
++const NAMES_SHOWN = 3;
++// A file name can hold a line break, which would read as a line of the question.
++const shownName = (path: string) =>
++  path.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, "\uFFFD").replace(/^.+(?=.{60}$)/u, "…");
++const isEnvFile = (path: string) => /(^|[\\/])\.env[^\\/]*$/.test(path);
++
++function filesLine(label: string, found: ReadonlyArray<Files>): string[] {
++  const count = found.reduce((sum, files) => sum + files.count, 0);
++  if (count === 0) return [];
++  const paths = found.flatMap((files) => files.paths);
++  const names = [...paths.filter(isEnvFile), ...paths.filter((path) => !isEnvFile(path))];
++  const shown = names.slice(0, NAMES_SHOWN).map(shownName);
++  if (count > shown.length) shown.push("…");
++  const more = found.some((files) => files.more) ? "+" : "";
++  return [`${label} ${count}${more} (${shown.join(", ")})`];
++}
++
++/** What deleting a worktree takes along, as lines for the question. None when it is clean. */
++export async function worktreeContentLines(
++  contents: Promise<WorktreeContents>,
++  m: M,
++  timeoutMs = 3_000,
++): Promise<string[]> {
++  const timeout = new Promise<null>((resolve) => setTimeout(resolve, timeoutMs, null));
++  const found = await Promise.race([contents.catch(() => null), timeout]);
++  if (found === null)
++    return [
++      m(msg("Could not check for uncommitted or ignored files. They will be deleted too.")),
++      "",
++    ];
++  const lines = [
++    ...filesLine(m(msg("Uncommitted changes that will be lost:")), found.uncommitted),
++    ...filesLine(m(msg("Ignored files that will be deleted:")), found.ignored),
++    ...(found.ignored.some((files) => files.incomplete)
++      ? [m(msg("Could not check for all ignored files. They will be deleted too."))]
++      : []),
++    ...(found.besideUnchecked
++      ? [m(msg("Files beside the repositories were not checked. They will be deleted too."))]
++      : []),
++  ];
++  return lines.length === 0 ? [] : [...lines, ""];
++}
++
++/** "cancel" is also Escape and a closed window: whoever asked must then delete nothing. */
++export async function askAboutWorktree(
++  localApi: Pick<LocalApi, "dialogs">,
++  question: string,
++  m: M,
++): Promise<"delete" | "keep" | "cancel"> {
++  const answer: { value: "keep" | "cancel" } = { value: "cancel" };
++  const confirmed = await localApi.dialogs.confirm(question, {
++    variant: "destructive",
++    answers: {
++      yes: m(msg("Delete worktree")),
++      other: m(msg("Keep worktree")),
++      onOther: () => {
++        answer.value = "keep";
++      },
++    },
++  });
++  return confirmed ? "delete" : answer.value;
++}
++
++export function useWorktreeContents() {
++  const quiet = { reportFailure: false, refresh: true };
++  const readStatus = useAtomCommand(vcsEnvironment.refreshLocalStatusForPicker, quiet);
++  const readIgnored = useAtomQueryRunner(projectEnvironment.listIgnoredFiles, quiet);
++  const readTaskFolder = useAtomQueryRunner(filesystemEnvironment.taskFolder, quiet);
++
++  return (environmentId: EnvironmentId, worktreePath: string, m: M) => {
++    const uncommitted = async (cwd: string): Promise<Files> => {
++      const result = await readStatus({ environmentId, input: { cwd, omitResult: false } });
++      const status =
++        result._tag === "Success" && "workingTree" in result.value ? result.value : null;
++      const paths = status?.workingTree.files.map((file) => file.path) ?? [];
++      const count = status?.workingTree.fileCount ?? paths.length;
++      if (!status?.isRepo || (status.hasWorkingTreeChanges && count === 0))
++        throw new Error("The worktree has no readable status.");
++      return { paths, count };
++    };
++    const ignored = async (cwd: string): Promise<Files> => {
++      const result = await readIgnored({ environmentId, input: { cwd } });
++      if (result._tag === "Failure") throw new Error("The ignored files could not be listed.");
++      const { files, folders = [], truncated } = result.value;
++      const paths = [...folders, ...files.map((file) => file.path)];
++      return {
++        paths,
++        count: paths.length,
++        // A folder counts as one, whatever it holds.
++        more: truncated || folders.length > 0,
++        incomplete: result.value.folders === undefined,
++      };
++    };
++    const readAll = async (): Promise<WorktreeContents> => {
++      const result = await readTaskFolder({ environmentId, input: { worktreePath } });
++      if (result._tag === "Failure") throw new Error("The task folder could not be read.");
++      // A task folder is deleted whole, with every checkout in it.
++      const folder = result.value.taskFolder;
++      const checkouts = folder ? folder.repositories.map((entry) => entry.worktreePath) : [];
++      if (!folder || folder.projectIsWorktree) checkouts.unshift(worktreePath);
++      return {
++        uncommitted: await Promise.all(checkouts.map(uncommitted)),
++        ignored: await Promise.all(checkouts.map(ignored)),
++        // A checkout at the top sees everything in the folder.
++        besideUnchecked: folder !== null && !checkouts.includes(folder.root),
++      };
++    };
++    return worktreeContentLines(readAll(), m);
++  };
++}
+diff --git a/packages/contracts/src/ipc.ts b/packages/contracts/src/ipc.ts
+index add08efd3b54c6641df196c779b824e42baab14d..dc3bd45ec69dff3e79e243a1ca486ac32dadce85 100644
+--- a/packages/contracts/src/ipc.ts
++++ b/packages/contracts/src/ipc.ts
+@@ -1474,4 +1474,6 @@ export interface ConfirmDialogOptions {
+   /** Which button takes focus on open. Defaults to Cancel; destructive confirms always keep Cancel. */
+   readonly initialFocus?: "confirm" | "cancel";
++  /** Names the yes and adds a third answer, which resolves as no after `onOther`. */
++  readonly answers?: { readonly yes: string; readonly other: string; readonly onOther: () => void };
+ }
+ 
+diff --git a/packages/contracts/src/project.ts b/packages/contracts/src/project.ts
+index fa14067090dd146cbb271ba1dce15c49268c7b5e..04bed166ba7635a5a11a70f60534026e3541a826 100644
+--- a/packages/contracts/src/project.ts
++++ b/packages/contracts/src/project.ts
+@@ -369,4 +369,6 @@ export const ProjectListIgnoredFilesResult = Schema.Struct({
+   files: Schema.Array(ProjectIgnoredFile),
+   truncated: Schema.Boolean,
++  /** The wholly ignored folders. Absent when Git could not list them, and from older servers. */
++  folders: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
+ });
+ export type ProjectListIgnoredFilesResult = typeof ProjectListIgnoredFilesResult.Type;

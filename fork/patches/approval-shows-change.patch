@@ -1,0 +1,949 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 11:04:26 +0000
+Subject: [PATCH] server, web, mobile: a file change approval shows what would
+ be written
+
+Intent: In "Supervised", Claude asks before it changes a file, but the card named only the file. The change could be read only after "Approve", so whoever chose this mode to look first approved blind. The approval now carries the old and new lines of an edit, or the text of a new file, while it waits, and the cards on web and phone show them under the file's name. Each line is a block of its own with its wrapped rest set in, so that the rest of a new line cannot pass for a removed one. A long change is cut in the middle, and the card says how many characters are missing. A client or server that does not know the field looks as before. Guests of a shared thread do not get it, and it is not kept once the approval is settled.
+
+Kind: temporary. Goes when upstream shows the change on the approval card itself.
+
+Check: apps/server/src/orchestration-v2/approvalFileChange.test.ts, packages/client-runtime/src/state/approvalFileChange.test.ts, apps/web/src/components/chat/approvalShowsChange.browser.test.tsx
+Fork-Patch: approval-shows-change.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/mobile/src/features/threads/ApprovalChangeLines.tsx b/apps/mobile/src/features/threads/ApprovalChangeLines.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..9ac3cc9afcf662c6b78fbe9404e8f4708e84577b
+--- /dev/null
++++ b/apps/mobile/src/features/threads/ApprovalChangeLines.tsx
+@@ -0,0 +1,34 @@
++import {
++  type ApprovalTextPart,
++  approvalChangeLines,
++} from "@t3tools/client-runtime/state/thread-requests";
++import { View } from "react-native";
++
++import { AppText as Text } from "../../components/ui/AppText";
++import { cn } from "../../lib/cn";
++
++/** The lines of a file change, their signs in a column that no wrapped rest reaches. */
++export function ApprovalChangeLines(props: { readonly parts: ReadonlyArray<ApprovalTextPart> }) {
++  return approvalChangeLines(props.parts).map((line, lineIndex) => {
++    // Lines that stay are dimmed.
++    const tone = /[-+]/u.test(line.sign) ? "text-foreground" : "text-foreground-secondary";
++    return (
++      // oxlint-disable-next-line react/no-array-index-key -- lines never reorder and two may read alike
++      <View key={lineIndex} className="flex-row">
++        <Text className={cn("min-w-3 font-sans text-sm leading-normal", tone)}>{line.sign}</Text>
++        <Text className={cn("flex-1 font-sans text-sm leading-normal", tone)}>
++          {line.parts.map((part, index) =>
++            part.named ? (
++              // oxlint-disable-next-line react/no-array-index-key -- parts never reorder and two may read alike
++              <Text key={index} className="text-warning-foreground">
++                {part.text}
++              </Text>
++            ) : (
++              part.text
++            ),
++          )}
++        </Text>
++      </View>
++    );
++  });
++}
+diff --git a/apps/mobile/src/features/threads/PendingApprovalCard.tsx b/apps/mobile/src/features/threads/PendingApprovalCard.tsx
+index 2ecfdbabb44b4deb9ca28f4ac360e051dc3a36a6..bbe60ff85183417cf49facbb70c4d12ee0156deb 100644
+--- a/apps/mobile/src/features/threads/PendingApprovalCard.tsx
++++ b/apps/mobile/src/features/threads/PendingApprovalCard.tsx
+@@ -9,3 +9,3 @@ import {
+   type ApprovalTextPart,
+-  approvalTextParts,
++  approvalCardParts,
+   FULL_ACCESS_OVERRIDE_QUESTION,
+@@ -24,2 +24,3 @@ import type { PendingApproval } from "@t3tools/client-runtime/work-log/thread-fe
+ import { useEnvironmentScope } from "../../state/session";
++import { ApprovalChangeLines } from "./ApprovalChangeLines";
+ 
+@@ -56,3 +57,6 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
+   const detail =
+-    !pushHooks && props.approval.detail ? approvalTextParts(props.approval.detail) : null;
++    !pushHooks && props.approval.detail
++      ? approvalCardParts(props.approval.detail, props.approval.fileChange)
++      : null;
++  const lined = props.approval.fileChange !== undefined;
+   return (
+@@ -82,3 +86,3 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
+         <>
+-          <ApprovalTextScroll parts={detail.parts} />
++          <ApprovalTextScroll parts={detail.parts} lined={lined} />
+           {detail.hiddenLength > 0 ? (
+@@ -94,3 +98,3 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
+               </Text>
+-              <ApprovalTextScroll parts={detail.tail} fromEnd />
++              <ApprovalTextScroll parts={detail.tail} lined={lined} fromEnd />
+             </>
+@@ -166,2 +170,3 @@ function ApprovalTextScroll(props: {
+   readonly parts: ReadonlyArray<ApprovalTextPart>;
++  readonly lined: boolean;
+   readonly fromEnd?: boolean;
+@@ -179,3 +184,7 @@ function ApprovalTextScroll(props: {
+     >
+-      <ApprovalTextParts parts={props.parts} />
++      {props.lined ? (
++        <ApprovalChangeLines parts={props.parts} />
++      ) : (
++        <ApprovalTextParts parts={props.parts} />
++      )}
+     </ScrollView>
+diff --git a/apps/server/src/guest/GuestShareService.ts b/apps/server/src/guest/GuestShareService.ts
+index 65e95b090048de871e7eda13e46144f15a002c57..e40724e055f4800aeef4e56a242cd1c5bde5525c 100644
+--- a/apps/server/src/guest/GuestShareService.ts
++++ b/apps/server/src/guest/GuestShareService.ts
+@@ -67,2 +67,3 @@ import {
+ } from "../orchestration-v2/ThreadStream.ts";
++import { withoutApprovalFileChange } from "../orchestration-v2/approvalFileChange.ts";
+ import {
+@@ -252,3 +253,3 @@ const guestTurnItem = (item: OrchestrationV2TurnItem): OrchestrationV2TurnItem =
+   }
+-  if (item.type !== "file_change") return item;
++  if (item.type !== "file_change") return withoutApprovalFileChange(item);
+   const { diffStr: _diff, oldStr: _old, newStr: _new, ...shown } = item;
+diff --git a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts
+index 50f98b2d3c1a3fa1ad6ec31fa99bef95b2516af7..0d8e9764977d34146e197d7db1f0a922ef26f2b1 100644
+--- a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts
++++ b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts
+@@ -40,2 +40,3 @@ import {
+ } from "./claudeAutoMemoryRollback.ts";
++import { claudeApprovalFileChange } from "../approvalFileChange.ts";
+ import {
+@@ -173,2 +174,3 @@ import type {
+   ProviderApprovalOption,
++  ProviderApprovalFileChange,
+   ProviderApprovalPushHooks,
+@@ -11815,2 +11817,3 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
+           readonly pushHooks?: ProviderApprovalPushHooks | undefined;
++          readonly fileChange?: ProviderApprovalFileChange;
+           readonly options?: ReadonlyArray<ProviderApprovalOption>;
+@@ -11914,2 +11917,3 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
+                   ...(input.pushHooks === undefined ? {} : { pushHooks: input.pushHooks }),
++                  ...(input.fileChange === undefined ? {} : { fileChange: input.fileChange }),
+                   ...(input.options === undefined ? {} : { options: input.options }),
+@@ -16641,2 +16645,3 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
+             }),
++            ...claudeApprovalFileChange(normalizedClaudeToolName(toolName), toolInput),
+           });
+diff --git a/apps/server/src/orchestration-v2/EventSink.ts b/apps/server/src/orchestration-v2/EventSink.ts
+index 3411d7ab1f66ff8e0644f65694d592de2ee52c67..246af8c35e57697f7b7a107f96b5619e9a233532 100644
+--- a/apps/server/src/orchestration-v2/EventSink.ts
++++ b/apps/server/src/orchestration-v2/EventSink.ts
+@@ -47,2 +47,3 @@ import type { UnsequencedProjectEvent } from "../persistence/OrchestrationEventS
+ import { projectStoredEventForWire } from "./WireProjection.ts";
++import { approvalItemForStorage } from "./approvalFileChange.ts";
+ import { makeRunOutcomeRecorder, type RunOutcome } from "./RunMetrics.ts";
+@@ -757,3 +758,3 @@ const layerBase: Layer.Layer<
+             const payload = yield* turnItemPositions.normalize(
+-              event.payload,
++              approvalItemForStorage(event.payload),
+               event.payload.runId === null ? undefined : runOrdinals.get(event.payload.runId),
+diff --git a/apps/server/src/orchestration-v2/approvalFileChange.test.ts b/apps/server/src/orchestration-v2/approvalFileChange.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..cb86fe394aff8f8988247480db1bca1220f270ee
+--- /dev/null
++++ b/apps/server/src/orchestration-v2/approvalFileChange.test.ts
+@@ -0,0 +1,237 @@
++import { assert, describe, it } from "@effect/vitest";
++import {
++  CommandId,
++  ProjectId,
++  RuntimeRequestId,
++  ThreadId,
++  TurnItemId,
++} from "@t3tools/contracts/baseSchemas";
++import { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
++import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
++import { ClaudeSettings } from "@t3tools/contracts/settings";
++import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
++import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
++import * as DateTime from "effect/DateTime";
++import * as Effect from "effect/Effect";
++import * as Fiber from "effect/Fiber";
++import * as FileSystem from "effect/FileSystem";
++import * as Path from "effect/Path";
++import * as Schema from "effect/Schema";
++import * as SecureRandom from "effect/crypto/SecureRandom";
++
++import * as ClaudeAdapter from "./Adapters/ClaudeAdapter.ts";
++import { makeFakeClaudeQueryRunner } from "./Adapters/ClaudeQueryFake.ts";
++import { claudeApprovalFileChange, withoutApprovalFileChange } from "./approvalFileChange.ts";
++import * as EventSink from "./EventSink.ts";
++import * as ProjectionStore from "./ProjectionStore.ts";
++import { projectTurnItemForWire } from "./WireProjection.ts";
++import {
++  makeThread,
++  makeTurnItem,
++  threadCreatedEvent,
++  turnItemUpdatedEvent,
++} from "../../testkit/PersistenceFixtures.ts";
++import { makePersistenceLayers } from "../../testkit/PersistenceLayers.ts";
++
++const change = (tool: string, toolInput: Record<string, unknown>) =>
++  claudeApprovalFileChange(tool, toolInput).fileChange;
++
++const DEFAULT_SETTINGS = Schema.decodeSync(ClaudeSettings)({});
++const decodeItem = Schema.decodeUnknownSync(OrchestrationV2TurnItem);
++
++const makeSupervisedThread = Effect.gen(function* () {
++  const fileSystem = yield* FileSystem.FileSystem;
++  const claude = yield* makeFakeClaudeQueryRunner({ manual: true });
++  const adapter = yield* ClaudeAdapter.makeClaudeAdapter({
++    instanceId: ClaudeAdapter.CLAUDE_DEFAULT_INSTANCE_ID,
++    settings: DEFAULT_SETTINGS,
++    environment: {},
++    attachmentsDir: yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-approval-change-" }),
++    fileSystem,
++    path: yield* Path.Path,
++    random: yield* SecureRandom.SecureRandom,
++    idAllocator: yield* IdAllocator.IdAllocatorV2,
++    queryRunner: claude.runner,
++    resolveSettings: async () => ({ effective: {}, provenance: {}, sources: [] }),
++    continuationRequests: { offer: () => Effect.void },
++  });
++  const harness = yield* AdapterHarness.open(adapter, {
++    modelSelection: {
++      instanceId: ClaudeAdapter.CLAUDE_DEFAULT_INSTANCE_ID,
++      model: "claude-sonnet-4-6",
++    },
++    runtimePolicy: { runtimeMode: "approval-required" },
++  });
++  const thread = yield* harness.ensureThread();
++  yield* thread.startTurn("Change the notes.");
++  return { harness, claude: claude.controller };
++});
++
++describe("a file change approval", () => {
++  it.effect("carries what Claude would write while it waits", () =>
++    Effect.gen(function* () {
++      const { harness, claude } = yield* makeSupervisedThread;
++      const asked = yield* claude
++        .requestToolPermission({
++          toolName: "Edit",
++          toolInput: {
++            file_path: "/workspace/notes.md",
++            old_string: "# Notes\nold line",
++            new_string: "# Notes\nnew line",
++          },
++          toolUseID: "tool-edit",
++        })
++        .pipe(Effect.forkScoped);
++      const request = yield* harness.awaitRequest();
++      const { turnItem } = yield* harness.awaitEventOf(
++        "turn_item.updated",
++        (event) =>
++          event.turnItem.type === "approval_request" && event.turnItem.requestId === request.id,
++      );
++
++      // As a client reads it: what the contract does not know is dropped.
++      const waiting = decodeItem(projectTurnItemForWire(turnItem));
++      assert.deepEqual(waiting.type === "approval_request" ? waiting.fileChange : undefined, {
++        text: " # Notes\n-old line\n+new line",
++      });
++
++      assert.notProperty(withoutApprovalFileChange(turnItem), "fileChange");
++
++      yield* harness.session.respondToRuntimeRequest({
++        requestId: request.id,
++        decision: "decline",
++      });
++      assert.equal((yield* Fiber.join(asked))?.behavior, "deny");
++    }).pipe(Effect.provide(AdapterHarness.testLayer())),
++  );
++
++  it.effect("is stored without the change once it is settled, however it was", () =>
++    Effect.gen(function* () {
++      const sink = yield* EventSink.EventSinkV2;
++      const projections = yield* ProjectionStore.ProjectionStoreV2;
++      const now = yield* DateTime.now;
++      const threadId = ThreadId.make("approval-change");
++      const thread = makeThread(threadId, now, {
++        projectId: ProjectId.make("project"),
++        title: "Approvals",
++        modelSelection: { instanceId: ProviderInstanceId.make("claude"), model: "opus" },
++        snoozedUntil: null,
++        snoozedAt: null,
++      });
++      yield* sink.write({ events: [threadCreatedEvent("created", thread)] });
++      const { fileChange } = claudeApprovalFileChange("write", { content: "a" });
++      for (const [index, status] of (
++        ["completed", "failed", "cancelled", "interrupted"] as const
++      ).entries()) {
++        const itemId = TurnItemId.make(`approval-${status}`);
++        const item = makeTurnItem(threadId, itemId, now, {
++          type: "approval_request",
++          ordinal: index + 1,
++          status: "waiting",
++          completedAt: null,
++          requestId: RuntimeRequestId.make(`request-${status}`),
++          requestKind: "file-change",
++          prompt: "notes.md",
++          ...(fileChange === undefined ? {} : { fileChange }),
++        });
++        yield* sink.write({ events: [turnItemUpdatedEvent(`asked-${status}`, item)] });
++        assert.property(yield* projections.getTurnItem({ threadId, itemId }), "fileChange");
++
++        const settled = turnItemUpdatedEvent(`settled-${status}`, { ...item, status });
++        // An answer is a command; every other way out is a plain write.
++        const { storedEvents } =
++          status === "completed"
++            ? yield* sink.commitCommand({
++                commandId: CommandId.make("answer"),
++                commandType: "runtime-request.respond",
++                threadId,
++                acceptedAt: now,
++                effects: [],
++                events: [settled],
++              })
++            : { storedEvents: yield* sink.write({ events: [settled] }) };
++        assert.equal(storedEvents.length, 1);
++        assert.notProperty(storedEvents[0]!.event.payload, "fileChange");
++        const stored = yield* projections.getTurnItem({ threadId, itemId });
++        assert.equal(stored?.status, status);
++        assert.notProperty(stored, "fileChange");
++      }
++    }).pipe(Effect.provide(makePersistenceLayers().layerAll)),
++  );
++
++  it("names what the lines alone do not say", () => {
++    assert.equal(change("write", { content: "one\ntwo" })?.text, "@@ write @@\n+one\n+two");
++    assert.equal(
++      change("edit", { old_string: "a", new_string: "", replace_all: true })?.text,
++      "@@ replace_all @@\n-a",
++    );
++    assert.equal(
++      change("multiedit", {
++        edits: [
++          { old_string: "a", new_string: "b" },
++          { old_string: "c", new_string: "d", replace_all: true },
++        ],
++      })?.text,
++      "@@ 1/2 @@\n-a\n+b\n@@ 2/2 replace_all @@\n-c\n+d",
++    );
++    assert.equal(
++      change("notebookedit", { cell_id: "c4\n+x", new_source: "", edit_mode: "delete" })?.text,
++      "@@ c4 +x delete @@",
++    );
++    assert.equal(
++      change("notebookedit", { cell_id: "c4", new_source: "run()", cell_type: "code" })?.text,
++      "@@ c4 replace cell_type=code @@\n+run()",
++    );
++  });
++
++  it("reads the fields of the tool that asks, not others beside them", () => {
++    const others = { content: "x", new_source: "x", edits: [{ old_string: "x", new_string: "x" }] };
++    assert.equal(change("edit", { ...others, old_string: "a", new_string: "b" })?.text, "-a\n+b");
++    assert.equal(change("write", { ...others, content: "a" })?.text, "@@ write @@\n+a");
++  });
++
++  it("says nothing about an input it cannot read whole, or about another tool", () => {
++    assert.isUndefined(
++      change("multiedit", { edits: [{ old_string: "a", new_string: "b" }, { old_string: 1 }] }),
++    );
++    assert.isUndefined(change("bash", { content: "a" }));
++  });
++
++  it("shares one allowance for the comparison between all edits", () => {
++    const lines = (word: string) =>
++      Array.from({ length: 600 }, (_, i) => `${word} ${i}`).join("\n");
++    const small = { old_string: "same\na", new_string: "same\nb" };
++    const large = { old_string: lines("old"), new_string: lines("new") };
++    assert.isTrue(
++      change("multiedit", { edits: [small, small] })!.text.endsWith("@@ 2/2 @@\n same\n-a\n+b"),
++    );
++    // The large edit runs into the limit, so nothing after it is compared.
++    const { text, cut } = change("multiedit", { edits: [large, small] })!;
++    assert.isTrue((cut?.end ?? text).endsWith("@@ 2/2 @@\n-same\n-a\n+same\n+b"));
++  });
++
++  it("cuts a change of several megabytes and counts what is left out", () => {
++    const content = Array.from({ length: 200_000 }, (_, index) => `line number ${index}`).join(
++      "\n",
++    );
++    const cut = change("write", { content })!;
++    const whole = `@@ write @@\n${content.replace(/^/gmu, "+")}`;
++    const end = cut.cut!.end.replace(/^\+…/u, "");
++    assert.isAtMost(cut.text.length + end.length, 32_000);
++    assert.isTrue(whole.startsWith(cut.text));
++    assert.isTrue(whole.endsWith(end));
++    assert.equal(cut.text.length + cut.cut!.hidden + end.length, whole.length);
++  });
++
++  it("says which kind of line an end without a line break goes on with", () => {
++    const old_string = `a${"- b ".repeat(20_000)}`;
++    assert.match(change("edit", { old_string, new_string: "" })!.cut!.end, /^-…[- b]{4000}$/u);
++    assert.match(change("write", { content: old_string })!.cut!.end, /^\+…[- b]{4000}$/u);
++  });
++
++  it("cuts by lines too, since a card draws each of them", () => {
++    const cut = change("write", { content: "\n".repeat(9_999) })!;
++    assert.equal(cut.text.split("\n").length, 1_000);
++    assert.equal(cut.cut!.end.split("\n").length, 100);
++  });
++});
+diff --git a/apps/server/src/orchestration-v2/approvalFileChange.ts b/apps/server/src/orchestration-v2/approvalFileChange.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..3c91bdfc28c51c18ac930bdd1223062e719ecee0
+--- /dev/null
++++ b/apps/server/src/orchestration-v2/approvalFileChange.ts
+@@ -0,0 +1,138 @@
++import {
++  isOrchestrationV2WorkActive,
++  type OrchestrationV2TurnItem,
++} from "@t3tools/contracts/orchestrationV2";
++import type { ProviderApprovalFileChange } from "@t3tools/contracts/providerPolicy";
++import { diffArrays } from "diff";
++
++/** Sent of a change at most: its beginning and its end. Each line is a row of its own on the card. */
++const BEGINNING = { chars: 28_000, lines: 1_000 };
++const END = { chars: 4_000, lines: 100 };
++
++/**
++ * The search for common lines runs on the event loop, so all edits of one approval share this
++ * allowance. An edit past it shows all its old lines, then all its new ones.
++ */
++const COMPARED = { chars: 200_000, changedLines: 1_000 };
++
++const textOf = (value: unknown) => (typeof value === "string" ? value : undefined);
++const signed = (sign: string, lines: ReadonlyArray<string>) => lines.map((line) => sign + line);
++const linesOf = (text: string) => (text === "" ? [] : text.split("\n"));
++
++/** What the lines alone do not say, in the tool's own words. No line of a file starts like it. */
++const heading = (...words: ReadonlyArray<string | false | undefined>) => {
++  const said = words.filter(Boolean).join(" ").replace(/\s+/gu, " ");
++  return said === "" ? [] : [`@@ ${said} @@`];
++};
++
++function replacedLines(before: string, after: string, left: typeof COMPARED) {
++  const [old, next] = [linesOf(before), linesOf(after)];
++  const chars = before.length + after.length;
++  if (chars <= left.chars) {
++    const parts = diffArrays(old, next, { maxEditLength: left.changedLines });
++    left.chars -= chars;
++    left.changedLines -=
++      parts?.reduce((sum, part) => sum + (part.added || part.removed ? part.count : 0), 0) ??
++      left.changedLines;
++    if (parts !== undefined) {
++      return parts.flatMap((part) =>
++        signed(part.removed ? "-" : part.added ? "+" : " ", part.value),
++      );
++    }
++  }
++  return [...signed("-", old), ...signed("+", next)];
++}
++
++function editedLines(edits: ReadonlyArray<unknown>): ReadonlyArray<string> | undefined {
++  const left = { ...COMPARED };
++  const lines: string[] = [];
++  for (const [index, edit] of edits.entries()) {
++    const fields = (edit ?? {}) as Record<string, unknown>;
++    const [before, after] = [textOf(fields.old_string), textOf(fields.new_string)];
++    // Part of a change would read as all of it.
++    if (before === undefined || after === undefined) return undefined;
++    const place = edits.length > 1 && `${index + 1}/${edits.length}`;
++    for (const line of heading(place, fields.replace_all === true && "replace_all")) {
++      lines.push(line);
++    }
++    for (const line of replacedLines(before, after, left)) lines.push(line);
++  }
++  return lines;
++}
++
++/** By the tool's name: a field the tool does not read must not decide what the card says. */
++function changedLines(
++  tool: string,
++  input: Record<string, unknown>,
++): ReadonlyArray<string> | undefined {
++  switch (tool) {
++    case "write": {
++      const content = textOf(input.content);
++      return content === undefined
++        ? undefined
++        : [...heading("write"), ...signed("+", content.split("\n"))];
++    }
++    case "notebookedit": {
++      const source = textOf(input.new_source);
++      if (source === undefined) return undefined;
++      const mode = textOf(input.edit_mode) ?? "replace";
++      const type = textOf(input.cell_type);
++      return [
++        ...heading(textOf(input.cell_id), mode, type !== undefined && `cell_type=${type}`),
++        ...(mode === "delete" ? [] : signed("+", source.split("\n"))),
++      ];
++    }
++    case "edit":
++      return editedLines([input]);
++    case "multiedit":
++      return Array.isArray(input.edits) ? editedLines(input.edits) : undefined;
++    default:
++      return undefined;
++  }
++}
++
++function bounded(text: string): ProviderApprovalFileChange {
++  let stop = 0;
++  for (let line = 0; line < BEGINNING.lines && stop !== -1; line += 1) {
++    stop = text.indexOf("\n", stop + 1);
++  }
++  stop = Math.min(stop === -1 ? text.length : stop, BEGINNING.chars);
++  let start = text.length;
++  for (let line = 0; line < END.lines && start > 0; line += 1) {
++    start = text.lastIndexOf("\n", start - 1);
++  }
++  start = Math.max(start + 1, text.length - END.chars);
++  if (stop >= start) return { text };
++
++  // Neither cut may fall inside a code point.
++  if (/[\uD800-\uDBFF]/u.test(text.charAt(stop - 1))) stop -= 1;
++  if (/[\uDC00-\uDFFF]/u.test(text.charAt(start))) start += 1;
++  // Inside a line, the end first says which kind of line it goes on with.
++  const lineStart = text.lastIndexOf("\n", start - 1) + 1;
++  const goesOn = lineStart === start ? "" : `${text.charAt(lineStart)}…`;
++  return {
++    text: text.slice(0, stop),
++    cut: { hidden: start - stop, end: goesOn + text.slice(start) },
++  };
++}
++
++/** What Claude's file tools would write, read from the input the user is asked to approve. */
++export function claudeApprovalFileChange(
++  tool: string,
++  toolInput: Record<string, unknown>,
++): { readonly fileChange?: ProviderApprovalFileChange } {
++  const lines = changedLines(tool, toolInput);
++  return lines === undefined || lines.length === 0 ? {} : { fileChange: bounded(lines.join("\n")) };
++}
++
++/** Once an approval is settled, however that came, its change is not kept: the tool call has it. */
++export function approvalItemForStorage(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
++  return isOrchestrationV2WorkActive(item.status) ? item : withoutApprovalFileChange(item);
++}
++
++/** Also for guests, who see no file contents. */
++export function withoutApprovalFileChange(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
++  if (item.type !== "approval_request" || item.fileChange === undefined) return item;
++  const { fileChange: _fileChange, ...shown } = item;
++  return shown;
++}
+diff --git a/apps/web/src/components/chat/ApprovalChangeLines.tsx b/apps/web/src/components/chat/ApprovalChangeLines.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..8a5576ffaa77e70884a0cf4d78ad563a08801b01
+--- /dev/null
++++ b/apps/web/src/components/chat/ApprovalChangeLines.tsx
+@@ -0,0 +1,29 @@
++import {
++  type ApprovalTextPart,
++  approvalChangeLines,
++} from "@t3tools/client-runtime/state/thread-requests";
++import { cn } from "~/lib/utils";
++
++/** The lines of a file change, the wrapped rest of each set in. Lines that stay are dimmed. */
++export function ApprovalChangeLines({ parts }: { parts: ReadonlyArray<ApprovalTextPart> }) {
++  return approvalChangeLines(parts).map((line, lineIndex) => (
++    <span
++      // oxlint-disable-next-line react/no-array-index-key -- lines never reorder and two may read alike
++      key={lineIndex}
++      className={cn("block ps-4 -indent-4", line.sign === " " && "text-muted-foreground")}
++    >
++      {line.sign}
++      {line.parts.map((part, index) => (
++        <span
++          // oxlint-disable-next-line react/no-array-index-key -- parts never reorder and two may read alike
++          key={index}
++          className={
++            part.named ? "rounded-xs bg-warning-surface text-warning-foreground" : undefined
++          }
++        >
++          {part.text}
++        </span>
++      ))}
++    </span>
++  ));
++}
+diff --git a/apps/web/src/components/chat/ApprovalText.tsx b/apps/web/src/components/chat/ApprovalText.tsx
+index 537a8a32f2b540390cfab734cea3a3e792600d16..b2e95496b26bb1f077a2f0f8546a9c74d7b43e46 100644
+--- a/apps/web/src/components/chat/ApprovalText.tsx
++++ b/apps/web/src/components/chat/ApprovalText.tsx
+@@ -2,4 +2,5 @@ import {
+   type ApprovalTextPart,
+-  approvalTextParts,
++  approvalCardParts,
+ } from "@t3tools/client-runtime/state/thread-requests";
++import type { ProviderApprovalFileChange } from "@t3tools/contracts/providerPolicy";
+ import { T, useGT, plural, part as gtPart } from "gt-react";
+@@ -9,2 +10,3 @@ import { observeResize } from "~/lib/observeResize";
+ import { cn } from "~/lib/utils";
++import { ApprovalChangeLines } from "./ApprovalChangeLines";
+ 
+@@ -19,4 +21,6 @@ export function ApprovalText({
+   className,
++  change,
+ }: {
+   text: string;
++  change?: ProviderApprovalFileChange | undefined;
+   label?: string;
+@@ -28,3 +32,3 @@ export function ApprovalText({
+   const [endClipped, setEndClipped] = useState(false);
+-  const { parts, tail, hiddenLength } = approvalTextParts(text);
++  const { parts, tail, hiddenLength } = approvalCardParts(text, change);
+   const cut = hiddenLength > 0;
+@@ -34,2 +38,3 @@ export function ApprovalText({
+         parts={parts}
++        lined={change !== undefined}
+         label={label}
+@@ -52,2 +57,3 @@ export function ApprovalText({
+             parts={tail}
++            lined={change !== undefined}
+             className={className}
+@@ -74,2 +80,3 @@ function ApprovalTextBox({
+   parts,
++  lined,
+   label,
+@@ -81,2 +88,3 @@ function ApprovalTextBox({
+   parts: ReadonlyArray<ApprovalTextPart>;
++  lined: boolean;
+   label?: string | undefined;
+@@ -107,3 +115,4 @@ function ApprovalTextBox({
+     >
+-      {parts.map((part, index) =>
++      {lined ? <ApprovalChangeLines parts={parts} /> : null}
++      {(lined ? [] : parts).map((part, index) =>
+         part.named ? (
+diff --git a/apps/web/src/components/chat/ChildThreadApprovals.tsx b/apps/web/src/components/chat/ChildThreadApprovals.tsx
+index fe3c3ba056c8478c16189073724cd71b6bb60d6f..439cc94de2e3f17c306aa8ed517947e0588e4b1f 100644
+--- a/apps/web/src/components/chat/ChildThreadApprovals.tsx
++++ b/apps/web/src/components/chat/ChildThreadApprovals.tsx
+@@ -58,3 +58,3 @@ function ChildApproval({
+       ) : (
+-        <ApprovalText text={approval.detail || approval.requestKind} />
++        <ApprovalText text={approval.detail || approval.requestKind} change={approval.fileChange} />
+       )}
+diff --git a/apps/web/src/components/chat/TimelinePendingApprovalRow.tsx b/apps/web/src/components/chat/TimelinePendingApprovalRow.tsx
+index c19e7d46b97ac841b82411c905248da4af8b450a..3869beef27fe30d9694f769fc751bd2a7b3d0f1f 100644
+--- a/apps/web/src/components/chat/TimelinePendingApprovalRow.tsx
++++ b/apps/web/src/components/chat/TimelinePendingApprovalRow.tsx
+@@ -91,5 +91,8 @@ export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalR
+             label={m(presentation.detailLabel)}
++            change={approval.fileChange}
+             {...(approval.requestKind === "command"
+               ? {}
+-              : { className: "font-sans text-muted-foreground" })}
++              : {
++                  className: approval.fileChange ? "max-h-64" : "font-sans text-muted-foreground",
++                })}
+           />
+diff --git a/apps/web/src/components/chat/approvalShowsChange.browser.test.tsx b/apps/web/src/components/chat/approvalShowsChange.browser.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..3c85424be11d1fe8c560bddd4394346c237dc294
+--- /dev/null
++++ b/apps/web/src/components/chat/approvalShowsChange.browser.test.tsx
+@@ -0,0 +1,131 @@
++import "~/index.css";
++
++import { derivePendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
++import {
++  NodeId,
++  ProviderSessionId,
++  RuntimeRequestId,
++  ThreadId,
++  TurnItemId,
++} from "@t3tools/contracts/baseSchemas";
++import type { ProviderApprovalFileChange } from "@t3tools/contracts/providerPolicy";
++import * as DateTime from "effect/DateTime";
++import { expect, it } from "vite-plus/test";
++
++import { render } from "../../../test/render";
++import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
++import { TimelineRowCtx, type TimelineRowSharedState } from "./timelineRowContext";
++
++const row = { respondingRequestIds: [], canOperateThread: true } as Partial<TimelineRowSharedState>;
++
++/** The card of a waiting "Edit", from the records a thread holds. */
++async function renderCard(fileChange?: ProviderApprovalFileChange) {
++  const requestId = RuntimeRequestId.make("edit-approval");
++  const nodeId = NodeId.make("edit-approval-node");
++  const at = DateTime.makeUnsafe("2026-12-01T00:00:00.000Z");
++  const { approvals } = derivePendingThreadRequests({
++    runtimeRequests: [
++      {
++        id: requestId,
++        nodeId,
++        providerTurnId: null,
++        nativeRequestRef: null,
++        kind: "file-change",
++        status: "pending",
++        responseCapability: {
++          type: "live",
++          providerSessionId: ProviderSessionId.make("session"),
++        },
++        createdAt: at,
++        resolvedAt: null,
++      },
++    ],
++    turnItems: [
++      {
++        id: TurnItemId.make("edit-approval-item"),
++        threadId: ThreadId.make("thread"),
++        runId: null,
++        nodeId,
++        providerThreadId: null,
++        providerTurnId: null,
++        nativeItemRef: null,
++        parentItemId: null,
++        ordinal: 1,
++        status: "waiting",
++        title: null,
++        startedAt: at,
++        completedAt: null,
++        updatedAt: at,
++        type: "approval_request",
++        requestId,
++        requestKind: "file-change",
++        prompt: "notes/release.md",
++        ...(fileChange === undefined ? {} : { fileChange }),
++      },
++    ],
++  });
++  return render(
++    <TimelineRowCtx value={row as TimelineRowSharedState}>
++      <TimelinePendingApprovalRow approval={approvals[0]!} />
++    </TimelineRowCtx>,
++  );
++}
++
++it("shows the old and the new lines before the answer", async () => {
++  await using screen = await renderCard({ text: " # Notes\n-old line\n+new\u202E line" });
++  const detail = screen.getByLabelText("File change", { exact: true });
++  await expect.element(detail).toBeVisible();
++  expect(Array.from(detail.element().children, (line) => line.textContent)).toEqual([
++    "notes/release.md",
++    " # Notes",
++    "-old line",
++    "+newU+202E line",
++  ]);
++});
++
++it("sets the wrapped rest of a line in, out of the column of the signs", async () => {
++  const line = `+Run the cleanup job ${"every night and ".repeat(20)}- never delete the logs`;
++  await using screen = await renderCard({
++    text: line,
++    cut: { hidden: 9, end: `-…${line.slice(1)}\n+last` },
++  });
++  const card = screen.getByRole("group", { name: "File change approval" });
++  await expect.element(card).toBeVisible();
++  const lines = Array.from(
++    card.element().querySelectorAll("[data-approval-detail] > *"),
++    (block) => {
++      const range = document.createRange();
++      range.selectNodeContents(block);
++      const rects = Array.from(range.getClientRects());
++      const column = Math.min(...rects.map((rect) => rect.left));
++      const first = Math.min(...rects.map((rect) => rect.top));
++      const rest = rects.filter((rect) => rect.top > first + 5).map((rect) => rect.left - column);
++      return { sign: block.textContent?.[0], rest };
++    },
++  );
++  expect(lines.map(({ sign, rest }) => [sign, rest.length > 0])).toEqual([
++    ["n", false],
++    ["+", true],
++    ["-", true],
++    ["+", false],
++  ]);
++  for (const { rest } of lines) for (const inset of rest) expect(inset).toBeGreaterThan(8);
++});
++
++it("says how much of a long change is missing, and shows its end", async () => {
++  await using screen = await renderCard({
++    text: "@@ write @@\n+first",
++    cut: { hidden: 1_234_567, end: "+last" },
++  });
++  const card = screen.getByRole("group", { name: "File change approval" });
++  const missing = "… 1,234,567 characters in the middle are not shown. The text ends with:";
++  await expect.element(card.getByText(missing, { exact: true })).toBeVisible();
++  expect(card.element().querySelector('[data-approval-detail="end"]')!.textContent).toBe("+last");
++});
++
++it("looks as before when the server sends no change", async () => {
++  await using screen = await renderCard();
++  const detail = screen.getByLabelText("File change", { exact: true });
++  await expect.element(detail).toHaveTextContent("notes/release.md");
++  expect(detail.element().className).toContain("font-sans");
++});
+diff --git a/packages/client-runtime/src/state/approvalFileChange.test.ts b/packages/client-runtime/src/state/approvalFileChange.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..8ffd8592167921ebdaf6652477f00827947669a7
+--- /dev/null
++++ b/packages/client-runtime/src/state/approvalFileChange.test.ts
+@@ -0,0 +1,33 @@
++import { describe, expect, it } from "vite-plus/test";
++
++import { approvalCardParts, approvalChangeLines } from "./approvalFileChange.ts";
++
++const drawn = (parts: Parameters<typeof approvalChangeLines>[0]) =>
++  approvalChangeLines(parts).map(({ sign, parts: rest }) => [
++    sign,
++    rest.map(({ text, named }) => (named ? `<${text}>` : text)).join(""),
++  ]);
++
++describe("the lines of a file change approval", () => {
++  it("keeps each sign apart from the text of its line", () => {
++    const text = "@@ 1/2 @@\n same\n-\n+a \u202E- b\n+\u202E";
++    expect(drawn(approvalCardParts("notes\n+a.md", { text }).parts)).toEqual([
++      ["", "notes⏎+a.md"],
++      ["@@", " 1/2 @@"],
++      [" ", "same"],
++      ["-", ""],
++      ["+", "a <U+202E>- b"],
++      ["+", "<U+202E>"],
++    ]);
++  });
++
++  it("says which kind of line the end goes on with when the card itself cuts", () => {
++    const text = `+first\n-${"\u202Ea".repeat(10_000)}`;
++    const { tail, hiddenLength } = approvalCardParts("notes.md", { text });
++    expect(hiddenLength).toBeGreaterThan(0);
++    const [[sign, rest], ...others] = drawn(tail) as [[string, string]];
++    expect(others).toEqual([]);
++    expect(sign).toBe("-");
++    expect(rest.startsWith("…")).toBe(true);
++  });
++});
+diff --git a/packages/client-runtime/src/state/approvalFileChange.ts b/packages/client-runtime/src/state/approvalFileChange.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..8a58584138f0ec7d2dffc5d3016ab2fae699f698
+--- /dev/null
++++ b/packages/client-runtime/src/state/approvalFileChange.ts
+@@ -0,0 +1,70 @@
++import type { ProviderApprovalFileChange } from "@t3tools/contracts/providerPolicy";
++import {
++  type ApprovalTextPart,
++  type ApprovalTextScan,
++  approvalTextParts,
++} from "./threadRequests.ts";
++
++const WHOLE = {
++  length: Number.POSITIVE_INFINITY,
++  namedRuns: Number.POSITIVE_INFINITY,
++  tailLength: 0,
++  tailNamedRuns: 0,
++};
++
++/**
++ * What an approval card shows: the request, then the change it asks for. A change the server cut
++ * reads like a text the card itself cut: its beginning, how much is left out, and its end.
++ */
++export function approvalCardParts(
++  detail: string,
++  change: ProviderApprovalFileChange | undefined,
++): ApprovalTextScan {
++  if (change === undefined) return approvalTextParts(detail);
++  // A line break in a file's name must not begin a line that passes for one of the change.
++  const text = `${detail.replaceAll("\n", "⏎")}\n${change.text}`;
++  const beginning = approvalTextParts(text);
++  if (change.cut === undefined) {
++    const from = beginning.shownLength + beginning.hiddenLength;
++    const lineStart = text.lastIndexOf("\n", from - 1) + 1;
++    if (beginning.tail.length === 0 || lineStart === from) return beginning;
++    // Inside a line, the end first says which kind of line it goes on with, as the server's does.
++    return { ...beginning, tail: [{ text: `${text.charAt(lineStart)}…` }, ...beginning.tail] };
++  }
++  const { hidden, end } = change.cut;
++  const length = beginning.length + hidden + end.length;
++  return {
++    parts: beginning.parts,
++    tail: approvalTextParts(end, WHOLE).parts,
++    shownLength: beginning.shownLength,
++    hiddenLength: length - beginning.shownLength - end.length,
++    length,
++  };
++}
++
++export interface ApprovalChangeLine {
++  /** What marks the line: "+", "-", " " when it stays, "@@" for a heading, "" for the request. */
++  readonly sign: string;
++  readonly parts: ReadonlyArray<ApprovalTextPart>;
++}
++
++/**
++ * The lines of such a card, each to be drawn as a block of its own whose wrapped rest is set in:
++ * in the column of the signs, the rest of a new line could pass for a removed one.
++ */
++export function approvalChangeLines(
++  parts: ReadonlyArray<ApprovalTextPart>,
++): ReadonlyArray<ApprovalChangeLine> {
++  const lines: Array<{ sign: string; parts: ApprovalTextPart[] }> = [{ sign: "", parts: [] }];
++  for (const part of parts) {
++    for (const [index, text] of (part.named ? [part.text] : part.text.split("\n")).entries()) {
++      if (index > 0) lines.push({ sign: "", parts: [] });
++      const line = lines[lines.length - 1]!;
++      const starts = !part.named && line.sign === "" && line.parts.length === 0;
++      if (starts) line.sign = /^(?:@@|[-+ ])/u.exec(text)?.[0] ?? "";
++      const rest = starts ? text.slice(line.sign.length) : text;
++      if (rest !== "") line.parts.push({ ...part, text: rest });
++    }
++  }
++  return lines;
++}
+diff --git a/packages/client-runtime/src/state/threadRequests.ts b/packages/client-runtime/src/state/threadRequests.ts
+index a1c712b766703041c0035023f37e0e8241021acc..b2c7ae666269938abc39006d055d25bf8ca73c4e 100644
+--- a/packages/client-runtime/src/state/threadRequests.ts
++++ b/packages/client-runtime/src/state/threadRequests.ts
+@@ -9,2 +9,3 @@ import type {
+ import type {
++  ProviderApprovalFileChange,
+   ProviderApprovalFullAccessOverride,
+@@ -29,2 +30,4 @@ import type { M } from "gt-i18n";
+ 
++export { approvalCardParts, approvalChangeLines } from "./approvalFileChange.ts";
++
+ export type ApprovalResponder = (
+@@ -69,2 +72,3 @@ export interface ThreadPendingApproval {
+   readonly pushHooks?: ProviderApprovalPushHooks;
++  readonly fileChange?: ProviderApprovalFileChange;
+   readonly options?: ReadonlyArray<ProviderApprovalOption>;
+@@ -592,2 +596,5 @@ export function derivePendingThreadRequests(
+       ...(item?.type === "approval_request" && item.pushHooks ? { pushHooks: item.pushHooks } : {}),
++      ...(item?.type === "approval_request" && item.fileChange
++        ? { fileChange: item.fileChange }
++        : {}),
+       ...(item?.type === "approval_request" && item.options !== undefined
+diff --git a/packages/contracts/src/orchestrationV2.ts b/packages/contracts/src/orchestrationV2.ts
+index 704b311e77795eec2c326cd5f10a2d65863c15aa..ea8f0a9cd321cd49387c853ec0c3a23d045ff6e8 100644
+--- a/packages/contracts/src/orchestrationV2.ts
++++ b/packages/contracts/src/orchestrationV2.ts
+@@ -83,2 +83,3 @@ import {
+   ProviderApprovalFullAccessOverride,
++  ProviderApprovalFileChange,
+   ProviderApprovalPushHooks,
+@@ -2430,2 +2431,3 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
+       pushHooks: Schema.optional(ProviderApprovalPushHooks),
++      fileChange: Schema.optional(ProviderApprovalFileChange),
+       options: Schema.optional(Schema.Array(ProviderApprovalOption)),
+diff --git a/packages/contracts/src/providerPolicy.ts b/packages/contracts/src/providerPolicy.ts
+index d11ceae9179bb2e971717ccafbf03b0249ff1362..8c8b89448097903448d13683eda071e810ea76a6 100644
+--- a/packages/contracts/src/providerPolicy.ts
++++ b/packages/contracts/src/providerPolicy.ts
+@@ -7,3 +7,3 @@ import * as Schema from "effect/Schema";
+ 
+-import { TrimmedNonEmptyString } from "./baseSchemas.ts";
++import { NonNegativeInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
+ 
+@@ -92,2 +92,10 @@ export type ProviderApprovalPushHooks = typeof ProviderApprovalPushHooks.Type;
+ 
++/** What a file change approval would write, its lines marked as in a diff. Sent while it waits. */
++export const ProviderApprovalFileChange = Schema.Struct({
++  text: Schema.String,
++  /** Set when `text` is only the beginning: UTF-16 units left out, and the end after them. */
++  cut: Schema.optional(Schema.Struct({ hidden: NonNegativeInt, end: Schema.String })),
++});
++export type ProviderApprovalFileChange = typeof ProviderApprovalFileChange.Type;
++
+ export const ProviderUserInputAnswers = Schema.Record(Schema.String, Schema.Unknown);

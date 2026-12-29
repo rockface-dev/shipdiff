@@ -1,0 +1,177 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 08:57:20 +0000
+Subject: [PATCH] web: a setting saved for several computers names the ones
+ that were away
+
+Intent: with 'All environments' chosen, a setting was saved on the connected computers only, and nothing said so: the box showed 'Supervised' while a computer that was away kept 'Full access' for new threads. The notice that names a computer which refused a setting now names the ones that were away too. It counts the computers of the chosen scope, and not one that the person has switched off. The control keeps its new value, because the setting is saved everywhere else. The phone needs nothing: its choice is called 'All connected environments'.
+
+Kind: temporary. Goes when upstream names the computers left out, or saves the setting on them once they are back.
+
+Check: apps/web/src/components/settings/awayComputers.browser.test.tsx.
+Fork-Patch: setting-names-away-computers.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/components/settings/awayComputers.browser.test.tsx b/apps/web/src/components/settings/awayComputers.browser.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..5c3659e2f9a82fe54b5fd245bb780bb8866fd5d8
+--- /dev/null
++++ b/apps/web/src/components/settings/awayComputers.browser.test.tsx
+@@ -0,0 +1,102 @@
++import {
++  BearerConnectionCredential,
++  BearerConnectionProfile,
++  BearerConnectionRegistration,
++  BearerConnectionTarget,
++  ConnectionTransientError,
++} from "@t3tools/client-runtime/connection";
++import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
++import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
++import { WS_METHODS } from "@t3tools/contracts/rpc";
++import { DEFAULT_SERVER_SETTINGS, type ServerSettingsPatch } from "@t3tools/contracts/settings";
++import type * as Context from "effect/Context";
++import * as Effect from "effect/Effect";
++import { expect, it, vi } from "vite-plus/test";
++import { page } from "vite-plus/test/browser";
++
++// Loads the lazy settings page before the test's own time starts.
++import "~/components/settings/SettingsPanels";
++import "~/index.css";
++import { environmentCatalog } from "~/connection/catalog";
++import { appAtomRegistry } from "~/rpc/atomRegistry";
++import {
++  ENVIRONMENT_ID,
++  answerRpc,
++  installFakeEnvironment,
++  type FakeDriver,
++} from "../../../test/fakeEnvironment";
++import { openApp } from "../../../test/openApp";
++
++// The socket is the only fake layer, as in upstream's own tests of the whole app.
++// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- the fake environment is reached only so.
++vi.mock("../../../../../packages/client-runtime/src/connection/driver.ts", async (original) => {
++  const [actual, { fakeDriver, ENVIRONMENT_ID: here }, Layer] = await Promise.all([
++    original<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
++    import("../../../test/fakeEnvironment"),
++    import("effect/Layer"),
++  ]);
++  const connect: FakeDriver["connect"] = (entry) =>
++    entry.target.environmentId === here
++      ? fakeDriver.connect(entry)
++      : Effect.fail(new ConnectionTransientError({ reason: "network", detail: "No answer." }));
++  return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, { ...fakeDriver, connect }) };
++});
++
++async function addComputer(label: string) {
++  const environmentId = EnvironmentId.make(`environment-${label}`);
++  const connectionId = `bearer:${label}`;
++  await runAtomCommand(
++    appAtomRegistry,
++    environmentCatalog.register,
++    new BearerConnectionRegistration({
++      target: new BearerConnectionTarget({ environmentId, label, connectionId }),
++      profile: new BearerConnectionProfile({
++        connectionId,
++        environmentId,
++        label,
++        httpBaseUrl: `http://${label}.test`,
++        wsBaseUrl: `ws://${label}.test`,
++      }),
++      credential: new BearerConnectionCredential({ token: "token" }),
++    }),
++  );
++  return environmentId;
++}
++
++it("names a computer that was away when a setting is saved for all environments", async () => {
++  await using stack = new AsyncDisposableStack();
++  stack.use(installFakeEnvironment([]));
++  const saved: EnvironmentId[] = [];
++  stack.use(
++    answerRpc(
++      WS_METHODS.serverUpdateSettings,
++      ({ patch }: { readonly patch: ServerSettingsPatch }, environmentId) => {
++        saved.push(environmentId);
++        return Effect.succeed({ ...DEFAULT_SERVER_SETTINGS, ...patch });
++      },
++    ),
++  );
++  stack.use(await openApp("/settings/threads"));
++  for (const label of ["laptop", "retired"]) {
++    const environmentId = await addComputer(label);
++    stack.defer(async () => {
++      await runAtomCommand(appAtomRegistry, environmentCatalog.remove, environmentId);
++    });
++    if (label === "retired") {
++      await runAtomCommand(appAtomRegistry, environmentCatalog.setEnabled, {
++        environmentId,
++        enabled: false,
++      });
++    }
++  }
++
++  const control = page.getByRole("switch", { name: "Resume after usage limits" });
++  await control.click();
++
++  await expect.element(page.getByText("Setting saved on some environments")).toBeVisible();
++  await expect
++    .element(page.getByText(/Could not save on laptop: The environment is not connected\./))
++    .toBeVisible();
++  expect(page.getByText(/Could not save on retired/).query()).toBeNull();
++  expect(saved).toEqual([ENVIRONMENT_ID]);
++});
+diff --git a/apps/web/src/components/settings/awayComputers.ts b/apps/web/src/components/settings/awayComputers.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..956beda143d478516b8d6e8c39b13f3b4d97b807
+--- /dev/null
++++ b/apps/web/src/components/settings/awayComputers.ts
+@@ -0,0 +1,26 @@
++import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
++import { type M, msg } from "gt-react";
++
++import { readEnvironment } from "../../state/environments";
++import { isConnectedWithConfig } from "./scopedSettings";
++
++/**
++ * The computers of the chosen scope that a save does not reach, in the form of refused saves.
++ * One the person has switched off is not missing.
++ */
++export function awayComputers(
++  environments: ReadonlyArray<
++    Parameters<typeof isConnectedWithConfig>[0] & {
++      readonly environmentId: EnvironmentId;
++      readonly label: string;
++    }
++  >,
++  m: M,
++) {
++  return environments.flatMap((environment) =>
++    isConnectedWithConfig(environment) ||
++    readEnvironment(environment.environmentId)?.entry.enabled !== true
++      ? []
++      : [{ label: environment.label, message: m(msg("The environment is not connected.")) }],
++  );
++}
+diff --git a/apps/web/src/components/settings/useScopedSettings.ts b/apps/web/src/components/settings/useScopedSettings.ts
+index 4e79ab92731fa4b63d65cfa78b14f6378db709a8..5cc830fa4a6797d3b857991d2b55601d9a69f7e5 100644
+--- a/apps/web/src/components/settings/useScopedSettings.ts
++++ b/apps/web/src/components/settings/useScopedSettings.ts
+@@ -22,2 +22,3 @@ import { useAtomCommand } from "../../state/use-atom-command";
+ import { toastManager } from "../ui/toast";
++import { awayComputers } from "./awayComputers";
+ import { useOptionalSettingsScope, useSettingsScope } from "./SettingsScopeContext";
+@@ -79,2 +80,3 @@ function useRunScopedPlan() {
+     }
++    const away = plan.serverWrites.length > 0 ? awayComputers(environments, m) : [];
+     const save = {};
+@@ -124,6 +126,8 @@ function useRunScopedPlan() {
+       persistClientSettingsPatch,
+-    ).then(({ failedEnvironments, savedEnvironments, savedEnvironmentCount }) => {
++    ).then(({ failedEnvironments: refused, savedEnvironments, savedEnvironmentCount }) => {
++      const failedEnvironments = [...refused, ...away];
+       if (failedEnvironments.length === 0) return;
+-      onFailed?.();
++      if (refused.length > 0) onFailed?.();
+       toastManager.add({
++        ...(refused.length === 0 ? { id: "setting-computers-away" } : {}),
+         type: "error",

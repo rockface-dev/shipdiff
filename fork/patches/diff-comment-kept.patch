@@ -1,0 +1,683 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 09:38:05 +0000
+Subject: [PATCH] web: a half-written comment in the diff is there again after
+ the panel or thread was left
+
+Intent: in a thread's diff, "+" at a line opens a box for a comment. Its text lived in the view of the diff only, so a look at another thread, or closing the panel, threw the box and the text away without a word. The open comment now outlives the view, until the page is reloaded: one for each thread, repository and diff, at its line again, also when that line has moved. It does not take the focus when it comes back, because the person may be typing a message by then; a box the person is typing in keeps it. Cancel, Escape and "Comment" end it as before, and a blank box does not come back. When the code it is about was rewritten, or its file is gone or hidden, or nothing is changed any more, the box stands above the diff with the file, the line and that code, and can still be finished, sent or cancelled; when the code is back, so is the box at its line. Before, a file that left the diff took the text with it. Not covered: the same loss in the file view and in a pull request's diff and guide.
+
+Kind: temporary. Goes when upstream keeps an open diff comment itself.
+
+Check: apps/web/src/components/diffs/keptDiffComment.browser.test.tsx, and the last two tests of apps/web/src/components/DiffPanel.browser.test.tsx.
+Fork-Patch: diff-comment-kept.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/components/DiffPanel.browser.test.tsx b/apps/web/src/components/DiffPanel.browser.test.tsx
+index 465b16d74acab45985554ffa9543b177e854024c..28b62c1db77cc3471dcaa76223b13a53da1beca4 100644
+--- a/apps/web/src/components/DiffPanel.browser.test.tsx
++++ b/apps/web/src/components/DiffPanel.browser.test.tsx
+@@ -203,8 +203,10 @@ function preview(): ReviewDiffPreviewResult {
+     ],
+   };
+ }
+ 
++let threadCount = 0;
++
+ function setup(failedBaseRef: string | null) {
+   const reset = () => {
+     useDiffPanelStore.setState({
+       byThreadKey: {},
+@@ -239,9 +241,10 @@ function setup(failedBaseRef: string | null) {
+   );
+   state.patch = patch;
+   state.threadRef = {
+     environmentId: EnvironmentId.make("environment"),
+-    threadId: ThreadId.make("thread"),
++    // The panel keeps an open comment for its thread, so no two tests share one.
++    threadId: ThreadId.make(`thread-${++threadCount}`),
+   };
+   state.thread = makeThreadFixture({
+     ...state.threadRef,
+     id: state.threadRef.threadId,
+@@ -1116,4 +1119,85 @@ it("reopens at the line it was left on in a file past the first batch", async ()
+     expect(offset).not.toBeNull();
+     expect(Math.abs(offset!)).toBeLessThan(20);
+   });
+ });
++
++/** A panel over one changed file, with a half-written comment at its added line. */
++async function panelWithOpenComment(context: ReturnType<typeof setup>, path: string) {
++  const metadata = preview();
++  const showDiff = (changes: Partial<ReviewDiffPreviewSource>) => {
++    const source = { ...metadata.sources[0]!, ...changes };
++    state.previews.set("main", Atom.make(AsyncResult.success({ ...metadata, sources: [source] })));
++    return source;
++  };
++  const source = showDiff({ files: [{ path, previousPath: null, additions: 1, deletions: 0 }] });
++  const diff = `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1,2 @@\n before\n+after\n`;
++  state.patch = Atom.make(AsyncResult.success({ ...source, diff }));
++  useDiffPanelStore.getState().selectBranchBaseRef(context.threadRef, "main");
++  const panel = () => (
++    <RegistryContext.Provider value={context.registry}>
++      <div style={{ height: 600, display: "flex", flexDirection: "column" }}>
++        <DiffPanel
++          threadRef={context.threadRef}
++          composerDraftTarget={context.threadRef}
++          workspaceMutationId={null}
++          visible
++        />
++      </div>
++    </RegistryContext.Provider>
++  );
++  const screen = await render(panel());
++  await userEvent.hover(screen.getByText("after", { exact: true }));
++  const plus = await vi.waitFor(() => {
++    const button = screen.container
++      .querySelector("diffs-container")
++      ?.shadowRoot?.querySelector<HTMLButtonElement>("[data-utility-button]");
++    expect(button).not.toBeNull();
++    return button!;
++  });
++  await userEvent.click(plus);
++  const box = screen.getByRole("textbox", { name: "Draft review comment", exact: true });
++  await userEvent.fill(box, "Half a thought");
++  return { screen, panel, box, showDiff };
++}
++
++it("keeps a half-written comment out of another repository's diff", async () => {
++  using context = setup("origin/orphan");
++  const repository = "/elsewhere/api";
++  state.project = { ...state.project, trackedFolders: [{}] };
++  state.taskFolder = Atom.make(
++    AsyncResult.success({
++      taskFolder: {
++        root: cwd,
++        repositories: [{ repositoryPath: repository, name: "api", worktreePath: repository }],
++      },
++    }),
++  );
++  const { screen: opened, box } = await panelWithOpenComment(context, "same.ts");
++  await using screen = opened;
++  const select = (path: string | null) =>
++    act(() => useDiffPanelStore.getState().selectGitRepository(context.threadRef, path));
++  await select(repository);
++  await expect.element(screen.getByRole("button", { name: "Repository: api" })).toBeVisible();
++  await expect.element(screen.getByText("after", { exact: true })).toBeVisible();
++  await expect.element(box).not.toBeInTheDocument();
++  await select(null);
++  await expect.element(box).toHaveValue("Half a thought");
++});
++
++it("shows a half-written comment while test files are hidden or the diff has only text", async () => {
++  using context = setup("origin/orphan");
++  using _shown = { [Symbol.dispose]: () => localStorage.removeItem("t3code.diffHideTestFiles") };
++  const { screen: opened, panel, box, showDiff } = await panelWithOpenComment(context, "a.test.ts");
++  await using screen = opened;
++  await screen.rerender(null);
++  localStorage.setItem("t3code.diffHideTestFiles", "true");
++  await screen.rerender(panel());
++  await expect.element(screen.getByText("1 test file hidden")).toBeVisible();
++  await expect.element(box).toHaveValue("Half a thought");
++
++  await screen.rerender(null);
++  showDiff({ files: [], patchesDeferred: false, diff: "Not a patch" });
++  await screen.rerender(panel());
++  await expect.element(screen.getByText("Not a patch")).toBeVisible();
++  await expect.element(box).toHaveValue("Half a thought");
++});
+diff --git a/apps/web/src/components/DiffPanel.tsx b/apps/web/src/components/DiffPanel.tsx
+index 8df21647c2007eff3e280c5f3bb95094d0edc595..70ef87d84ddb09dd53a21a6c4e7602eea40309a1 100644
+--- a/apps/web/src/components/DiffPanel.tsx
++++ b/apps/web/src/components/DiffPanel.tsx
+@@ -139,8 +139,9 @@ import { createGitDiffFileContentsLoader } from "../lib/diffFileContents";
+ import { observeIntersection } from "~/lib/observeIntersection";
+ import { useReviewFilePatches } from "./diffs/useReviewFilePatches";
+ import { DiffFileLoadingBoundary } from "./diffs/DiffFileLoadingBoundary";
+ import { DiffFileStatus } from "./diffs/DiffFileStatus";
++import { DiffCommentWithoutRow } from "./diffs/keptDiffComment";
+ import { RelativeTime } from "./RelativeTime";
+ import { projectCommitUrl } from "@t3tools/client-runtime/change-request-links";
+ import {
+   isRelativePathInsideFolder,
+@@ -570,9 +571,17 @@ export default function DiffPanel({
+         : selectedGitScope;
+   const collapseScopeKey = panelThreadRef
+     ? `${panelThreadRef.environmentId}:${panelThreadRef.threadId}:${reviewSectionId}`
+     : null;
+-  const codeViewMountKey = collapseScopeKey ?? reviewSectionId;
++  // Names the repository too, so an open comment stays with the diff it was written in.
++  const codeViewMountKey = JSON.stringify([
++    collapseScopeKey ?? reviewSectionId,
++    !isGitSelection
++      ? null
++      : gitRepositoryResolving
++        ? gitRepositoryPath
++        : gitRepository?.repositoryPath,
++  ]);
+   const selectedCheckpointRange =
+     typeof selectedCheckpointTurnCount === "number"
+       ? {
+           fromTurnCount: Math.max(0, selectedCheckpointTurnCount - 1),
+@@ -1025,8 +1034,10 @@ export default function DiffPanel({
+     const path = resolveFileDiffPath(file);
+     return !hideTestFiles || path === selectedFilePath || !isTestChangedFile(path);
+   };
+   const shownFileEntries = renderableFileEntries.filter(({ fileDiff }) => isFileShown(fileDiff));
++  const showsNoFiles = shownFileEntries.length === 0 && testFileCount > 0;
++  const showsCodeView = lazySource !== null || renderablePatch?.kind === "files";
+   const shownFileKeys = shownFileEntries.map((file) => file.fileKey);
+   const defaultCollapsedDiffFileKeys =
+     !toolCallSelection && settings.diffFilesCollapsed
+       ? new Set(diffFileKeys)
+@@ -2015,8 +2026,15 @@ export default function DiffPanel({
+               <div className="px-3">
+                 <p className="mb-2 text-2xs text-error/80">{selectedPatchError}</p>
+               </div>
+             )}
++            {!isLoadingSelectedPatch && (showsNoFiles || !showsCodeView) && (
++              <DiffCommentWithoutRow
++                key={codeViewMountKey}
++                scopeKey={codeViewMountKey}
++                composerDraftTarget={composerDraftTarget}
++              />
++            )}
+             {!renderablePatch && toolCallPreview && toolCallPreview.content.length > 0 ? (
+               <div className="min-h-0 flex-1 space-y-3 overflow-auto p-3 text-xs">
+                 <p className="text-muted-foreground">
+                   <T>The provider recorded file content without a diff.</T>
+@@ -2046,9 +2064,9 @@ export default function DiffPanel({
+                       : gt`No patch available for this selection.`}
+                   </p>
+                 </div>
+               )
+-            ) : shownFileEntries.length === 0 && testFileCount > 0 ? (
++            ) : showsNoFiles ? (
+               <div className="flex h-full flex-wrap items-center justify-center gap-2 px-3 py-2 text-xs text-muted-foreground/70">
+                 <p>
+                   {gt`${plural(
+                     { count: testFileCount },
+@@ -2066,9 +2084,9 @@ export default function DiffPanel({
+               <DiffPanelLoadingState label={selectedPatchLoadingLabel} />
+             ) : lazySource || renderablePatch?.kind === "files" ? (
+               <div className="flex min-h-0 flex-1 overflow-hidden">
+                 <div
+-                  className="min-h-0 min-w-0 flex-1"
++                  className="min-h-0 min-w-0 flex-1 has-data-comment-without-row:flex has-data-comment-without-row:flex-col"
+                   aria-keyshortcuts="Space Shift+Space"
+                   onWheelCapture={codeViewReveal.cancel}
+                   onTouchStartCapture={codeViewReveal.cancel}
+                   onPointerDownCapture={codeViewReveal.cancel}
+@@ -2100,9 +2118,9 @@ export default function DiffPanel({
+                     );
+                   }}
+                 >
+                   <AnnotatableCodeView
+-                    key={collapseScopeKey ?? reviewSectionId}
++                    key={codeViewMountKey}
+                     environmentId={activeThread?.environmentId}
+                     projectId={activeThread?.projectId}
+                     viewerRef={attachCodeView}
+                     onScroll={codeViewScroll.onScroll}
+diff --git a/apps/web/src/components/diffs/AnnotatableCodeView.tsx b/apps/web/src/components/diffs/AnnotatableCodeView.tsx
+index 173bea33a21416c966fc9dd6a49c57fb0dd574ba..6e081a47382025f55039903d0bf317362f6b0e04 100644
+--- a/apps/web/src/components/diffs/AnnotatableCodeView.tsx
++++ b/apps/web/src/components/diffs/AnnotatableCodeView.tsx
+@@ -26,8 +26,14 @@ import {
+ } from "~/reviewCommentContext";
+ 
+ import { nextFileCommentId } from "../files/fileCommentAnnotations";
+ import { DiffCommentAnnotation } from "./DiffCommentAnnotation";
++import {
++  DiffCommentWithoutRow,
++  isTypingInBox,
++  lacksCommentRow,
++  useKeptDiffComment,
++} from "./keptDiffComment";
+ import { StyledDiffCodeView, type StyledDiffCodeViewOptions } from "./StyledDiffCodeView";
+ 
+ interface DiffCommentAnnotationEntry {
+   id: string;
+@@ -46,9 +52,9 @@ type DiffCommentLineAnnotation = DiffLineAnnotation<DiffCommentAnnotationGroup>;
+ export type AnnotatableCodeViewHandle = CodeViewHandle<DiffCommentAnnotationGroup, undefined>;
+ const EMPTY_REVIEW_COMMENTS: ReadonlyArray<ReviewCommentContext> = [];
+ const EMPTY_ANNOTATIONS: DiffCommentLineAnnotation[] = [];
+ 
+-interface DraftTextStore {
++export interface DraftTextStore {
+   readonly get: (entryId: string) => string;
+   readonly set: (entryId: string, text: string) => void;
+   readonly clear: (entryId?: string) => void;
+ }
+@@ -93,8 +99,9 @@ function DiffCommentDraftComposer({
+   onSubmit,
+ }: DiffCommentDraftComposerProps) {
+   const gt = useGT();
+   const [text, setText] = useState(() => draftTextStore.get(entryId));
++  const [focusOnMount] = useState(() => text === "" || isTypingInBox());
+   const handleTextChange = (nextText: string) => {
+     draftTextStore.set(entryId, nextText);
+     setText(nextText);
+   };
+@@ -105,8 +112,9 @@ function DiffCommentDraftComposer({
+       ownerKey={ownerKey}
+       kind="draft"
+       rangeLabel={rangeLabel}
+       text={text}
++      focusOnMount={focusOnMount}
+       onTextChange={handleTextChange}
+       onCancel={() => onCancel(entryId)}
+       onComment={(submittedText) => onSubmit(entryId, submittedText)}
+       onDelete={() => onCancel(entryId)}
+@@ -223,20 +231,18 @@ export function AnnotatableCodeView({
+   const setReviewComments = useComposerDraftStore((store) => store.setReviewComments);
+   const reviewComments = useComposerDraftStore(
+     (store) => store.getComposerDraft(composerDraftTarget)?.reviewComments ?? EMPTY_REVIEW_COMMENTS,
+   );
++  const { draft, setDraft, draftTextStore, reopenedId, setReopenedId } = useKeptDiffComment(
++    codeViewKey,
++    createDraftTextStore,
++  );
+   const [selectedLines, setSelectedLines] = useState<{
+     id: string;
+     range: SelectedLineRange;
+-  } | null>(null);
+-  const [draft, setDraft] = useState<{
+-    fileKey: string;
+-    filePath: string;
+-    previousFilePath: string;
+-    fileVersion: number;
+-    comment: ReviewCommentContext;
+-  } | null>(null);
+-  const [draftTextStore] = useState(createDraftTextStore);
++  } | null>(
++    draft?.comment.selection ? { id: draft.fileKey, range: draft.comment.selection } : null,
++  );
+ 
+   const filesByKey = new Map(files.map((file) => [file.fileKey, file]));
+   const selectedFileDiff = selectedLines ? filesByKey.get(selectedLines.id)?.fileDiff : undefined;
+   if (selectedLines && selectedFileDiff && !draft && options.diffStyle === "unified") {
+@@ -249,21 +255,22 @@ export function AnnotatableCodeView({
+     ) {
+       setSelectedLines(null);
+     }
+   }
+-  if (
++  const isDraftWithoutRow =
+     draft !== null &&
+-    !filesByKey.has(draft.fileKey) &&
++    lacksCommentRow(
++      draft,
++      filesByKey.get(draft.fileKey)?.fileDiff,
++      draft.comment.id === reopenedId,
++    ) &&
+     // Lazy placeholders have provisional change types, so match both paths instead.
+     !pendingFiles.some(
+       (file) =>
+         resolveFileDiffPath(file) === draft.filePath &&
+         resolveFileDiffPreviousPath(file) === draft.previousFilePath,
+-    )
+-  ) {
+-    setDraft(null);
+-    setSelectedLines(null);
+-  }
++    );
++  if (isDraftWithoutRow && draft.comment.id !== reopenedId) setReopenedId(draft.comment.id);
+   const draftFile = draft ? filesByKey.get(draft.fileKey) : undefined;
+   if (draft && draftFile && draftFile.fileVersion !== draft.fileVersion) {
+     // A refresh can move the quoted lines; keep the draft on them, not on their old line numbers.
+     const moved = relocateDiffReviewComment(draftFile.fileDiff, draft.comment);
+@@ -301,9 +308,9 @@ export function AnnotatableCodeView({
+     });
+     if (moved) setReviewComments(composerDraftTarget, next);
+   }, [composerDraftTarget, files, reviewComments, sectionId, setReviewComments]);
+ 
+-  const draftEntry = draft ? draftAnnotation(draft.comment) : null;
++  const draftEntry = draft && !isDraftWithoutRow ? draftAnnotation(draft.comment) : null;
+   const commentsByFilePath =
+     reviewComments.length === 0 ? null : new Map<string, Array<(typeof reviewComments)[number]>>();
+   if (commentsByFilePath !== null) {
+     for (const comment of reviewComments) {
+@@ -420,9 +427,9 @@ export function AnnotatableCodeView({
+       comment,
+     });
+   };
+ 
+-  return (
++  const codeView = (
+     <StyledDiffCodeView<DiffCommentAnnotationGroup>
+       key={codeViewKey}
+       {...(viewerRef ? { viewerRef } : {})}
+       {...(onScroll ? { onScroll } : {})}
+@@ -435,9 +442,9 @@ export function AnnotatableCodeView({
+           }
+         : {})}
+       {...(renderCodeViewFooter ? { renderCodeViewFooter } : {})}
+       items={items}
+-      selectedLines={selectedLines}
++      selectedLines={isDraftWithoutRow ? null : selectedLines}
+       onSelectedLinesChange={setSelectedLines}
+       options={{
+         ...options,
+         enableGutterUtility: draft === null,
+@@ -504,5 +511,17 @@ export function AnnotatableCodeView({
+         );
+       }}
+     />
+   );
++  return (
++    <>
++      {draft && isDraftWithoutRow ? (
++        <DiffCommentWithoutRow
++          scopeKey={codeViewKey}
++          composerDraftTarget={composerDraftTarget}
++          onClose={() => removeEntry(draft.comment.id)}
++        />
++      ) : null}
++      {codeView}
++    </>
++  );
+ }
+diff --git a/apps/web/src/components/diffs/keptDiffComment.browser.test.tsx b/apps/web/src/components/diffs/keptDiffComment.browser.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..16b1db6f753e9682962a95d3f2bae750117166ce
+--- /dev/null
++++ b/apps/web/src/components/diffs/keptDiffComment.browser.test.tsx
+@@ -0,0 +1,181 @@
++import { parsePatchFiles } from "@pierre/diffs/utils/parsePatchFiles";
++import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import { expect, it, vi } from "vite-plus/test";
++import { page, userEvent } from "vite-plus/test/browser";
++
++import "~/index.css";
++import { act, render } from "../../../test/render";
++import { useComposerDraftStore } from "~/composerDraftStore";
++import { buildFileDiffEntries } from "~/lib/diffRendering";
++import { AnnotatableCodeView } from "./AnnotatableCodeView";
++import { DiffCommentWithoutRow } from "./keptDiffComment";
++
++const box = page.getByRole("textbox", { name: /^Comment on lines/ });
++
++function thread(name: string) {
++  return {
++    ref: { environmentId: EnvironmentId.make("environment"), threadId: ThreadId.make(name) },
++    scopeKey: `environment:${name}:unstaged`,
++  };
++}
++
++function patch(name: string, body: string) {
++  return `diff --git a/${name} b/${name}\n--- a/${name}\n+++ b/${name}\n${body}\n`;
++}
++
++const original = patch("app.ts", "@@ -1,2 +1,3 @@\n first\n+added line\n last");
++
++/** The view of one thread's diff, as the panel mounts it: by thread, and anew each time it opens. */
++function view({ ref, scopeKey }: ReturnType<typeof thread>, diff: string) {
++  const files = buildFileDiffEntries(parsePatchFiles(diff)[0]!.files).map((entry) => ({
++    ...entry,
++    fileKey: entry.fileDiff.name,
++    filePath: entry.fileDiff.name,
++    collapsed: false,
++  }));
++  return (
++    <div style={{ height: 600, display: "flex", flexDirection: "column" }}>
++      <AnnotatableCodeView
++        key={scopeKey}
++        codeViewKey={scopeKey}
++        className="h-full min-h-0 overflow-auto"
++        files={files}
++        pendingFiles={[]}
++        sectionId="unstaged"
++        sectionTitle="Uncommitted"
++        composerDraftTarget={ref}
++        options={{ theme: "pierre-dark", diffStyle: "unified" }}
++        renderHeaderFilenameSuffix={() => null}
++        renderHeaderPrefix={() => null}
++        onFileCollapsedChange={() => {}}
++      />
++    </div>
++  );
++}
++
++async function typeAtAddedLine(text: string) {
++  await userEvent.hover(page.getByText("added line", { exact: true }));
++  const plus = await vi.waitFor(() => {
++    const button = document
++      .querySelector("diffs-container")
++      ?.shadowRoot?.querySelector<HTMLButtonElement>("[data-utility-button]");
++    if (!button) throw new Error("No + at the line");
++    return button;
++  });
++  await userEvent.click(plus);
++  await userEvent.fill(box, text);
++}
++
++const row = () => box.element().closest("[slot]")?.getAttribute("slot");
++const comments = (ref: ReturnType<typeof thread>["ref"]) =>
++  useComposerDraftStore.getState().getComposerDraft(ref)?.reviewComments ?? [];
++
++it("opens a half-written comment again in its own thread, and not once it was cancelled", async () => {
++  const [one, two] = [thread("one"), thread("two")];
++  await using screen = await render(view(one, original));
++  await typeAtAddedLine("Half a thought");
++  const before = row();
++  expect(before).toBeTruthy();
++
++  await screen.rerender(view(two, original));
++  await expect.element(page.getByText("added line", { exact: true })).toBeVisible();
++  await expect.element(box).not.toBeInTheDocument();
++  await typeAtAddedLine("Another thread's");
++
++  // The agent put a line above the commented one meanwhile.
++  const moved = patch("app.ts", "@@ -1,2 +1,4 @@\n first\n+above\n+added line\n last");
++  await screen.rerender(view(one, moved));
++  await expect.element(box).toHaveValue("Half a thought");
++  expect(row()).toBe(before?.replace("2", "3"));
++  // The message field may be in use by the time a diff has loaded.
++  await expect.element(box).not.toHaveFocus();
++
++  await userEvent.click(page.getByRole("button", { name: "Cancel" }));
++  await screen.rerender(view(two, original));
++  await expect.element(box).toHaveValue("Another thread's");
++  await userEvent.click(page.getByRole("button", { name: "Comment", exact: true }));
++  expect(comments(two.ref)).toEqual([expect.objectContaining({ text: "Another thread's" })]);
++
++  for (const each of [one, two]) {
++    await screen.rerender(view(each, original));
++    await expect.element(page.getByText("added line", { exact: true })).toBeVisible();
++    await expect.element(box).not.toBeInTheDocument();
++  }
++});
++
++it.each([
++  ["its file", patch("other.ts", "@@ -1 +1,2 @@\n first\n+unrelated")],
++  ["its line", patch("app.ts", "@@ -40 +40,2 @@\n far below\n+unrelated")],
++  ["the code of its line", patch("app.ts", "@@ -1,2 +1,3 @@\n first\n+rewritten\n last")],
++  ["every change", null],
++])("shows a half-written comment above the diff when %s is gone", async (what, diff) => {
++  const gone = thread(`gone: ${what}`);
++  await using screen = await render(view(gone, original));
++  await typeAtAddedLine("Half a thought");
++  await screen.rerender(
++    diff === null ? (
++      <DiffCommentWithoutRow scopeKey={gone.scopeKey} composerDraftTarget={gone.ref} />
++    ) : (
++      view(gone, diff)
++    ),
++  );
++  await expect.element(box).toHaveValue("Half a thought");
++  await expect.element(page.getByText("app.ts +2", { exact: true })).toBeVisible();
++  await expect.element(page.getByText(/\+added line/)).toBeVisible();
++
++  // Closed and opened: still there. When the line is back, so is the box at it.
++  await screen.rerender(null);
++  await screen.rerender(view(gone, original));
++  await expect.element(box).toHaveValue("Half a thought");
++  expect(row()).toBeTruthy();
++
++  await screen.rerender(view(gone, patch("other.ts", "@@ -1 +1,2 @@\n first\n+unrelated")));
++  await act(() => (box.element() as HTMLElement).focus());
++  await userEvent.keyboard(", finished");
++  await userEvent.click(page.getByRole("button", { name: "Comment", exact: true }));
++  await expect.element(box).not.toBeInTheDocument();
++  expect(comments(gone.ref)).toEqual([
++    expect.objectContaining({
++      filePath: "app.ts",
++      text: "Half a thought, finished",
++      diff: expect.stringContaining("+added line"),
++    }),
++  ]);
++});
++
++it("does not open a blank comment again when nothing is changed any more", async () => {
++  const blank = thread("blank");
++  await using screen = await render(view(blank, original));
++  await typeAtAddedLine("  ");
++  await screen.rerender(
++    <>
++      <p>No changes</p>
++      <DiffCommentWithoutRow scopeKey={blank.scopeKey} composerDraftTarget={blank.ref} />
++    </>,
++  );
++  await expect.element(page.getByText("No changes")).toBeVisible();
++  await expect.element(box).not.toBeInTheDocument();
++});
++
++it("leaves the focus where the person types when the line goes and comes back", async () => {
++  const typing = thread("typing");
++  const beside = (diff: string) => (
++    <>
++      <input aria-label="Message" />
++      {view(typing, diff)}
++    </>
++  );
++  const elsewhere = patch("other.ts", "@@ -1 +1,2 @@\n first\n+unrelated");
++  await using screen = await render(beside(original));
++  await typeAtAddedLine("Half a thought");
++  await screen.rerender(beside(elsewhere));
++  await expect.element(page.getByText("app.ts +2", { exact: true })).toBeVisible();
++  await expect.element(box).toHaveFocus();
++
++  const message = page.getByRole("textbox", { name: "Message" });
++  await userEvent.click(message);
++  await screen.rerender(beside(original));
++  await expect.element(page.getByText("app.ts +2", { exact: true })).not.toBeInTheDocument();
++  await expect.element(box).toHaveValue("Half a thought");
++  await expect.element(message).toHaveFocus();
++});
+diff --git a/apps/web/src/components/diffs/keptDiffComment.tsx b/apps/web/src/components/diffs/keptDiffComment.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..2c1bfed9b6c366e9a76b0b527f8b22fac5c6663a
+--- /dev/null
++++ b/apps/web/src/components/diffs/keptDiffComment.tsx
+@@ -0,0 +1,111 @@
++import type { FileDiffMetadata } from "@pierre/diffs";
++import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import { useMessages } from "gt-react";
++import { useEffect, useState } from "react";
++
++import { type DraftId, useComposerDraftStore } from "~/composerDraftStore";
++import { reviewCommentRangeText } from "~/lib/composerContextRecords";
++import {
++  relocateDiffReviewComment,
++  resolveDiffReviewPosition,
++  type ReviewCommentContext,
++} from "~/reviewCommentContext";
++import type { DraftTextStore } from "./AnnotatableCodeView";
++import { DiffCommentAnnotation } from "./DiffCommentAnnotation";
++
++interface OpenDiffComment {
++  fileKey: string;
++  filePath: string;
++  previousFilePath: string;
++  fileVersion: number;
++  comment: ReviewCommentContext;
++}
++
++// Session-only, like the panel's folds: one open comment for each thread and diff.
++const keptByScopeKey = new Map<string, { draft: OpenDiffComment | null; texts: DraftTextStore }>();
++
++function keepDraft(scopeKey: string, draft: OpenDiffComment | null) {
++  const kept = keptByScopeKey.get(scopeKey);
++  if (kept) kept.draft = draft;
++}
++
++/** The open comment of a diff. It outlives the view, which unmounts with its panel or thread. */
++export function useKeptDiffComment(scopeKey: string, createTexts: () => DraftTextStore) {
++  const [kept] = useState(() => {
++    const { draft, texts } = keptByScopeKey.get(scopeKey) ?? { draft: null, texts: createTexts() };
++    keptByScopeKey.set(scopeKey, { draft, texts });
++    // A box without text is not worth opening again.
++    return { restored: draft && texts.get(draft.comment.id).trim() ? draft : null, texts };
++  });
++  const [draft, setDraft] = useState(kept.restored);
++  const [reopenedId, setReopenedId] = useState(kept.restored?.comment.id);
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hands the open comment to the module's map, which the next mount reads
++  useEffect(() => keepDraft(scopeKey, draft), [draft, scopeKey]);
++  return { draft, setDraft, draftTextStore: kept.texts, reopenedId, setReopenedId };
++}
++
++/** Whether the diff has no row for the comment: its file is gone, or the code it quotes is. */
++export function lacksCommentRow(
++  { comment }: OpenDiffComment,
++  fileDiff: FileDiffMetadata | undefined,
++  isReopened: boolean,
++) {
++  const range = fileDiff && relocateDiffReviewComment(fileDiff, comment)?.selection;
++  if (!range) return true;
++  // The row of a reopened comment may be context that was expanded and is folded again.
++  const side = range.endSide ?? range.side;
++  return isReopened && resolveDiffReviewPosition(fileDiff, range.end, side) === null;
++}
++
++/** A box that comes back leaves the focus where it is, unless its older self still has it. */
++export function isTypingInBox() {
++  return !!document.activeElement?.matches("[data-diff-comment-annotation] textarea");
++}
++
++/** An open comment whose row is gone stands above the diff, with the code it is about. */
++export function DiffCommentWithoutRow(props: {
++  scopeKey: string;
++  composerDraftTarget: ScopedThreadRef | DraftId;
++  onClose?: () => void;
++}) {
++  const messages = useMessages();
++  const addReviewComment = useComposerDraftStore((store) => store.addReviewComment);
++  const [kept] = useState(() => keptByScopeKey.get(props.scopeKey));
++  const comment = kept?.draft?.comment;
++  // Without a view that holds it, a blank box is not worth opening again.
++  const [text, setText] = useState(() => {
++    const written = comment && kept?.texts.get(comment.id);
++    return written?.trim() || props.onClose ? written : undefined;
++  });
++  const [focusOnMount] = useState(isTypingInBox);
++  if (!kept || !comment || text === undefined) return null;
++  const close = () => {
++    kept.texts.clear(comment.id);
++    keepDraft(props.scopeKey, null);
++    setText(undefined);
++    props.onClose?.();
++  };
++  return (
++    <div data-comment-without-row className="shrink-0 border-b border-border/70 py-1">
++      <p className="px-3 pt-1 font-mono text-2xs break-all text-muted-foreground">
++        {comment.filePath} {reviewCommentRangeText(comment.rangeLabel, messages)}
++      </p>
++      <pre className="max-h-24 overflow-auto px-3 pt-1 text-2xs">{comment.diff}</pre>
++      <DiffCommentAnnotation
++        kind="draft"
++        rangeLabel={comment.rangeLabel}
++        text={text}
++        onTextChange={(next) => {
++          kept.texts.set(comment.id, next);
++          setText(next);
++        }}
++        onCancel={close}
++        onComment={(submitted) => {
++          addReviewComment(props.composerDraftTarget, { ...comment, text: submitted });
++          close();
++        }}
++        focusOnMount={focusOnMount}
++      />
++    </div>
++  );
++}

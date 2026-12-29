@@ -1,0 +1,475 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 04:21:09 +0000
+Subject: [PATCH] mobile: a typed answer to an agent's question survives a
+ restart
+
+Intent: what a person answers to an agent's question (typed text and chosen options) lived in memory only, so it was gone when the phone ended the app in the background, although the pictures of the same answer were saved. Answers now live in the saved composer drafts, one draft for each question, beside the draft of its pictures. Everything that already happens to those drafts now happens to answers too: a sent answer is removed, one closed by Stop, a time limit or a dismissal moves once into the thread's draft, signing out puts them aside for that account, and removing the computer deletes them. The drafts of a question stay on the phone when its thread is deleted without being opened, like the draft of a message does when another device deletes the thread. While the saved drafts are being read, for milliseconds at the start, a question takes no answer, and a question that closed while the app was off waits for them before its words are handed back. When that read fails, a question can be answered as before. An older version of the app ignores the new drafts.
+
+Kind: temporary. Goes when upstream's phone saves the answers itself.
+
+Check: 'keeps a typed answer in the saved drafts' in thread-task-permissions.test.ts and 'an answer to an agent's question' in use-composer-drafts.test.ts (apps/mobile/src/state)
+Fork-Patch: phone-answer-survives-restart.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/mobile/src/features/threads/PendingUserInputCard.tsx b/apps/mobile/src/features/threads/PendingUserInputCard.tsx
+index 9bebe0d17db01a8fbab6b36f1e96fe983baefd1f..35fd4f7b52346f263b5c6e1b37411592cf6c7e29 100644
+--- a/apps/mobile/src/features/threads/PendingUserInputCard.tsx
++++ b/apps/mobile/src/features/threads/PendingUserInputCard.tsx
+@@ -11,2 +11,3 @@ import {
+ } from "@t3tools/shared/textDirection";
++import { useAtomValue } from "@effect/atom-react";
+ import { useNavigation } from "@react-navigation/native";
+@@ -41,2 +42,3 @@ import { useLiveThreadLinkLabels } from "../../state/entities";
+ import { serverEnvironment } from "../../state/server";
++import { composerDraftsLoadedAtom } from "../../state/use-composer-drafts";
+ import {
+@@ -175,2 +177,4 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
+   const { colorScheme } = useControlTheme();
++  // An input owns its text, so one shown before the saved answers are read starts again with them.
++  const draftsLoaded = useAtomValue(composerDraftsLoadedAtom);
+   const count = props.pendingUserInput.questions.length;
+@@ -407,3 +411,3 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
+                 <QuestionAttachments
+-                  key={`${props.pendingUserInput.requestId}:${question.id}`}
++                  key={`${props.pendingUserInput.requestId}:${question.id}:${draftsLoaded}`}
+                   requestId={props.pendingUserInput.requestId}
+diff --git a/apps/mobile/src/state/question-answer-drafts.ts b/apps/mobile/src/state/question-answer-drafts.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..28e857c8cf3981530fc651398c911e20dae60c14
+--- /dev/null
++++ b/apps/mobile/src/state/question-answer-drafts.ts
+@@ -0,0 +1,76 @@
++import { onThreadRequestsResolved } from "@t3tools/client-runtime/state/thread-requests";
++import * as Atom from "effect/reactivity/Atom";
++
++import { appAtomRegistry } from "./atom-registry";
++import {
++  isQuestionAnswerDraftKey,
++  questionAnswerDraftKey,
++  readQuestionAnswerRecords,
++  readQuestionAnswers,
++  writeQuestionAnswer,
++  type QuestionAnswers,
++} from "./question-answer-record";
++import {
++  composerDraftsAtom,
++  composerDraftsLoadedAtom,
++  schedulePersistComposerState,
++  waitForComposerDraftsLoaded,
++  type ComposerDraft,
++} from "./use-composer-drafts";
++
++const answerDraftsAtom = Atom.make((get): Readonly<Record<string, ComposerDraft>> =>
++  Object.fromEntries(
++    Object.entries(get(composerDraftsAtom)).filter(([key]) => isQuestionAnswerDraftKey(key)),
++  ),
++).pipe(
++  // Typing in another composer must not render the question again.
++  Atom.withEquality((a: Readonly<Record<string, ComposerDraft>>, b: typeof a) => {
++    const keys = Object.keys(a);
++    return keys.length === Object.keys(b).length && keys.every((key) => a[key] === b[key]);
++  }),
++);
++
++/**
++ * Answers not sent yet. They live in the composer drafts and nowhere else, so they survive a
++ * restart, and signing out or removing the computer takes them along.
++ */
++export const userInputDraftsByRequestKeyAtom = Atom.writable(
++  (get) => readQuestionAnswers(Object.values(get(answerDraftsAtom)).map(({ text }) => text)),
++  (context, next: QuestionAnswers) => {
++    const current = context.get(composerDraftsAtom);
++    // An answer given after a failed read has its own key, so a later read that works loses neither.
++    const early = !context.get(composerDraftsLoadedAtom);
++    const drafts = { ...current };
++    for (const [key, { text }] of Object.entries(context.get(answerDraftsAtom))) {
++      if (readQuestionAnswerRecords(text).length > 0) delete drafts[key];
++    }
++    for (const [requestKey, answers] of Object.entries(next)) {
++      for (const [questionId, answer] of Object.entries(answers)) {
++        const key = questionAnswerDraftKey(requestKey, questionId, early);
++        const text = writeQuestionAnswer(requestKey, questionId, answer);
++        const kept = current[key];
++        drafts[key] = kept?.text === text ? kept : { text, attachments: [] };
++      }
++    }
++    context.set(composerDraftsAtom, drafts);
++    schedulePersistComposerState();
++  },
++);
++
++/** Until then a question takes no answer. A failed read ends it too, or nothing could be answered. */
++export const savedAnswersReadAtom = Atom.make((get): boolean => {
++  if (get(composerDraftsLoadedAtom)) return true;
++  void waitForComposerDraftsLoaded().catch(() => get.setSelf(true));
++  return false;
++}).pipe(Atom.keepAlive);
++
++/** A question closed while the app was off can be announced before its saved answer is read. */
++export function onQuestionsResolved(
++  listener: Parameters<typeof onThreadRequestsResolved>[0],
++): () => void {
++  return onThreadRequestsResolved((event) => {
++    const run = () => listener(event);
++    if (appAtomRegistry.get(composerDraftsLoadedAtom)) run();
++    else void waitForComposerDraftsLoaded().then(run, run);
++  });
++}
+diff --git a/apps/mobile/src/state/question-answer-record.ts b/apps/mobile/src/state/question-answer-record.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..c0e15e07a9cb342f0be0bcc6a732ee615b0810ef
+--- /dev/null
++++ b/apps/mobile/src/state/question-answer-record.ts
+@@ -0,0 +1,79 @@
++import type { PendingUserInputDraftAnswer } from "@t3tools/client-runtime/state/pending-user-input";
++import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import * as Option from "effect/Option";
++import * as Schema from "effect/Schema";
++
++import { questionAttachmentDraftKey } from "./question-attachments";
++
++const ANSWER_KEY_END = ".answer";
++
++const decodeRecord = Schema.decodeUnknownOption(
++  Schema.fromJsonString(
++    Schema.Struct({
++      requestKey: Schema.String,
++      questionId: Schema.String,
++      customAnswer: Schema.optionalKey(Schema.String),
++      selectedOptionValues: Schema.optionalKey(Schema.Array(Schema.String)),
++    }),
++  ),
++);
++
++export type QuestionAnswers = Record<string, Record<string, PendingUserInputDraftAnswer>>;
++
++/**
++ * An answer has a draft of its own beside its attachments' draft: that one is cleared when an
++ * option replaces the attachments, and its text holds their chips. `requestKey` is a `userInputDraftKey`.
++ */
++export function questionAnswerDraftKey(
++  requestKey: string,
++  questionId: string,
++  early: boolean,
++): string {
++  const [environmentId, threadId, requestId] = JSON.parse(requestKey) as [
++    EnvironmentId,
++    ThreadId,
++    string,
++  ];
++  const key = questionAttachmentDraftKey(environmentId, threadId, requestId, questionId);
++  return `${key}${early ? ".early" : ""}${ANSWER_KEY_END}`;
++}
++
++export function isQuestionAnswerDraftKey(key: string): boolean {
++  return key.includes(":question-") && key.endsWith(ANSWER_KEY_END);
++}
++
++export function writeQuestionAnswer(
++  requestKey: string,
++  questionId: string,
++  { customAnswer, selectedOptionValues }: PendingUserInputDraftAnswer,
++): string {
++  return JSON.stringify({ requestKey, questionId, customAnswer, selectedOptionValues });
++}
++
++/** Signing in again merges drafts: a blank line between two records, which JSON never has inside. */
++export function readQuestionAnswerRecords(text: string) {
++  return text.split("\n\n").flatMap((json) => Option.toArray(decodeRecord(json)));
++}
++
++/** All words are kept, before any option: choosing one again moves them to the thread's draft. */
++function joinAnswers(
++  first: PendingUserInputDraftAnswer,
++  last: PendingUserInputDraftAnswer,
++): PendingUserInputDraftAnswer {
++  const typed = new Set([first, last].map((answer) => answer.customAnswer?.trim() ?? ""));
++  typed.delete("");
++  if (typed.size > 0) return { customAnswer: [...typed].join(" ") };
++  return last.selectedOptionValues?.length || !first.selectedOptionValues?.length ? last : first;
++}
++
++export function readQuestionAnswers(texts: ReadonlyArray<string>): QuestionAnswers {
++  const answers: QuestionAnswers = {};
++  for (const { requestKey, questionId, ...answer } of texts.flatMap(readQuestionAnswerRecords)) {
++    const before = answers[requestKey]?.[questionId];
++    answers[requestKey] = {
++      ...answers[requestKey],
++      [questionId]: before ? joinAnswers(before, answer) : answer,
++    };
++  }
++  return answers;
++}
+diff --git a/apps/mobile/src/state/thread-task-permissions.test.ts b/apps/mobile/src/state/thread-task-permissions.test.ts
+index c95346f9bf9ba608175139baffaec166d9204c36..485d29d8802e5173eefa0357f9b4a04f4f5f1a56 100644
+--- a/apps/mobile/src/state/thread-task-permissions.test.ts
++++ b/apps/mobile/src/state/thread-task-permissions.test.ts
+@@ -48,2 +48,3 @@ const state = vi.hoisted(() => ({
+   editQueuedRun: vi.fn(),
++  draftsRead: Promise.withResolvers<void>(),
+   freshPending: false,
+@@ -233,2 +234,5 @@ vi.mock("./use-composer-drafts", async () => {
+     flushComposerDrafts: async () => {},
++    schedulePersistComposerState: () => {},
++    composerDraftsLoadedAtom: Atom.make(true),
++    waitForComposerDraftsLoaded: () => state.draftsRead.promise,
+     setComposerDraftText: (_key: string, text: string) => {
+@@ -273,3 +277,7 @@ import {
+ } from "./question-attachments";
+-import { appendComposerDraftText, composerDraftsAtom } from "./use-composer-drafts";
++import {
++  appendComposerDraftText,
++  composerDraftsAtom,
++  composerDraftsLoadedAtom,
++} from "./use-composer-drafts";
+ import { makeThreadRequestsResolvedAnnouncer } from "@t3tools/client-runtime/state/thread-requests";
+@@ -868,2 +876,107 @@ describe("mobile task permissions", () => {
+ 
++  it.each([
++    { closed: "Stop", answers: undefined, returned: "Half an answer" },
++    { closed: "its answer from here", answers: { language: "Half an answer" }, returned: "" },
++  ])(
++    "keeps a typed answer in the saved drafts until $closed, which a restart does not repeat",
++    ({ answers, returned }) => {
++      const requestId = RuntimeRequestId.make(`restarted-${returned}`);
++      const environmentId = EnvironmentId.make("secondary");
++      const threadId = ThreadId.make("thread");
++      state.draft.text = "";
++      state.pendingRequests = {
++        approvals: [],
++        userInputs: [
++          {
++            requestId,
++            createdAt: "2026-09-05T00:00:00.000Z",
++            responseCapability: "live",
++            dismissible: false,
++            questions: [state.question],
++          },
++        ],
++      };
++      useSelectedThreadRequests().onChangeUserInputCustomAnswer(
++        requestId,
++        state.question.id,
++        "Half an answer",
++      );
++      // Only what the drafts hold reaches the next start of the app.
++      const saved = JSON.stringify(appAtomRegistry.get(composerDraftsAtom));
++      expect(saved).toContain("Half an answer");
++      appAtomRegistry.set(composerDraftsAtom, {});
++      appAtomRegistry.set(composerDraftsAtom, JSON.parse(saved));
++      expect(
++        useSelectedThreadRequests().activePendingUserInputDrafts[state.question.id],
++      ).toMatchObject({ customAnswer: "Half an answer" });
++
++      const status = answers ? ("resolved" as const) : ("cancelled" as const);
++      const closed = [{ id: requestId, status, ...(answers ? { answers } : {}) }];
++      makeThreadRequestsResolvedAnnouncer(environmentId, threadId)(closed);
++      expect(state.draft.text).toBe(returned);
++      expect(JSON.stringify(appAtomRegistry.get(composerDraftsAtom))).not.toContain(
++        "Half an answer",
++      );
++      makeThreadRequestsResolvedAnnouncer(environmentId, threadId)(closed);
++      expect(state.draft.text).toBe(returned);
++    },
++  );
++
++  it.each(["read", "unreadable"])(
++    "takes no answer until the saved drafts are %s, and then hands back what closed meanwhile",
++    async (outcome) => {
++      const requestId = RuntimeRequestId.make(`early-${outcome}`);
++      const environmentId = EnvironmentId.make("secondary");
++      const threadId = ThreadId.make("thread");
++      state.draft.text = "";
++      state.pendingRequests = {
++        approvals: [],
++        userInputs: [
++          {
++            requestId,
++            createdAt: "2026-09-05T00:00:00.000Z",
++            responseCapability: "live",
++            dismissible: false,
++            questions: [state.question],
++          },
++        ],
++      };
++      const type = (text: string) =>
++        useSelectedThreadRequests().onChangeUserInputCustomAnswer(
++          requestId,
++          state.question.id,
++          text,
++        );
++      type("Half an answer");
++      const saved = appAtomRegistry.get(composerDraftsAtom);
++      appAtomRegistry.set(composerDraftsAtom, {});
++      state.draftsRead = Promise.withResolvers<void>();
++      appAtomRegistry.set(composerDraftsLoadedAtom, false);
++      expect(useSelectedThreadRequests().respondingUserInputId).toBe(requestId);
++
++      const announce = makeThreadRequestsResolvedAnnouncer(environmentId, threadId);
++      announce([{ id: requestId, status: "pending" }]);
++      announce([{ id: requestId, status: "cancelled" }]);
++      expect(state.draft.text).toBe("");
++      if (outcome === "read") {
++        appAtomRegistry.set(composerDraftsAtom, saved);
++        appAtomRegistry.set(composerDraftsLoadedAtom, true);
++        state.draftsRead.resolve();
++      } else {
++        state.draftsRead.reject(new Error("unreadable"));
++      }
++      await vi.waitFor(() => expect(useSelectedThreadRequests().respondingUserInputId).toBeNull());
++      await vi.waitFor(() =>
++        expect(state.draft.text).toBe(outcome === "read" ? "Half an answer" : ""),
++      );
++
++      type("Another answer");
++      expect(useSelectedThreadRequests().activePendingUserInputAnswers).toEqual({
++        language: "Another answer",
++      });
++      appAtomRegistry.set(composerDraftsAtom, {});
++      appAtomRegistry.set(composerDraftsLoadedAtom, true);
++    },
++  );
++
+   it("keeps answer drafts editable after revocation while blocking their submission", async () => {
+diff --git a/apps/mobile/src/state/use-composer-drafts.test.ts b/apps/mobile/src/state/use-composer-drafts.test.ts
+index fc4cdf48e4bc22b1fb867dd0969a631ac677bb70..86e3396cb684378925b957bb32d4fa4561429ef0 100644
+--- a/apps/mobile/src/state/use-composer-drafts.test.ts
++++ b/apps/mobile/src/state/use-composer-drafts.test.ts
+@@ -190,2 +190,4 @@ import {
+ } from "./question-attachment-preparation";
++import { savedAnswersReadAtom, userInputDraftsByRequestKeyAtom } from "./question-answer-drafts";
++import { questionAttachmentDraftKey } from "./question-attachments";
+ import { threadOutboxManager } from "./thread-outbox";
+@@ -777,2 +779,87 @@ describe("mobile composer drafts", () => {
+ 
++  describe("an answer to an agent's question", () => {
++    const environmentId = EnvironmentId.make("cloud-environment");
++    const threadId = ThreadId.make("thread-1");
++    const requestKey = JSON.stringify([environmentId, threadId, "request-1"]);
++    const answers = () => appAtomRegistry.get(userInputDraftsByRequestKeyAtom)[requestKey];
++    const answer = (value: NonNullable<ReturnType<typeof answers>>) =>
++      appAtomRegistry.set(userInputDraftsByRequestKeyAtom, { [requestKey]: value });
++    const restart = () => {
++      appAtomRegistry.set(composerDraftsAtom, {});
++      resetComposerDraftsLoadState();
++    };
++    const pictureKey = questionAttachmentDraftKey(environmentId, threadId, "request-1", "why");
++    const picture = {
++      id: "shade",
++      type: "image" as const,
++      name: "shade.png",
++      mimeType: "image/png",
++      sizeBytes: 5,
++      fileUri: "file:///shade.png",
++      previewUri: "file:///shade.png",
++    };
++
++    it("survives a restart, and joins what is typed after a read that failed", async () => {
++      await waitForComposerDraftsLoaded();
++      appendComposerDraftAttachments(pictureKey, [picture]);
++      answer({
++        why: { customAnswer: "Because of\n\nthe tests " },
++        which: { customAnswer: "", selectedOptionValues: ["B", "C"] },
++      });
++      await flushComposerDrafts();
++
++      restart();
++      expect(answers()).toBeUndefined();
++      expect(appAtomRegistry.get(savedAnswersReadAtom)).toBe(false);
++      await waitForComposerDraftsLoaded();
++      expect(appAtomRegistry.get(savedAnswersReadAtom)).toBe(true);
++      expect(answers()).toEqual({
++        why: { customAnswer: "Because of\n\nthe tests " },
++        which: { customAnswer: "", selectedOptionValues: ["B", "C"] },
++      });
++
++      restart();
++      composerDraftFileMocks.setReadError(new Error("unreadable"));
++      expect(appAtomRegistry.get(savedAnswersReadAtom)).toBe(false);
++      await expect(waitForComposerDraftsLoaded()).rejects.toThrow();
++      expect(appAtomRegistry.get(savedAnswersReadAtom)).toBe(true);
++      answer({ why: { customAnswer: "and speed" }, which: { customAnswer: "" } });
++      composerDraftFileMocks.setReadError(null);
++      await waitForComposerDraftsLoaded();
++      const joined = {
++        why: { customAnswer: "Because of\n\nthe tests and speed" },
++        which: { customAnswer: "", selectedOptionValues: ["B", "C"] },
++      };
++      expect(answers()).toEqual(joined);
++      answer(joined);
++      expect(answers()).toEqual(joined);
++      expect(getComposerDraftSnapshot(pictureKey).attachments).toEqual([picture]);
++
++      appAtomRegistry.set(userInputDraftsByRequestKeyAtom, {});
++      await flushComposerDrafts();
++      restart();
++      await waitForComposerDraftsLoaded();
++      expect(answers()).toBeUndefined();
++      expect(getComposerDraftSnapshot(pictureKey).attachments).toEqual([picture]);
++    });
++
++    it("leaves with its account and comes back with it alone", async () => {
++      const load = vi.spyOn(threadOutboxManager, "load").mockResolvedValue(true);
++      onTestFinished(() => load.mockRestore());
++      await waitForComposerDraftsLoaded();
++      answer({ why: { customAnswer: "Private words" }, which: { customAnswer: "" } });
++      await archiveCloudComposerDrafts("account-a", new Set([environmentId]), [environmentId]);
++      expect(answers()).toBeUndefined();
++      restart();
++      await restoreCloudComposerDrafts("account-b");
++      expect(answers()).toBeUndefined();
++      const chosen = { customAnswer: "", selectedOptionValues: ["C"] };
++      answer({ why: { customAnswer: "More" }, which: chosen });
++      await restoreCloudComposerDrafts("account-a");
++      expect(answers()).toEqual({ why: { customAnswer: "More Private words" }, which: chosen });
++      await clearComposerDraftsEnvironment(environmentId);
++      expect(composerDraftFileMocks.getDocument()).not.toContain("Private words");
++    });
++  });
++
+   it("releases a selected file when replaced by attachment", async () => {
+diff --git a/apps/mobile/src/state/use-selected-thread-requests.ts b/apps/mobile/src/state/use-selected-thread-requests.ts
+index 96cc9dd9d29437254ee68abff37c2bd2a51def20..95880ec799ecc1050140d82a7c7703d507189451 100644
+--- a/apps/mobile/src/state/use-selected-thread-requests.ts
++++ b/apps/mobile/src/state/use-selected-thread-requests.ts
+@@ -4,2 +4,7 @@ import { useMessages, msg } from "gt-react-native";
+ import { useEnvironmentServerConfig } from "./entities";
++import {
++  onQuestionsResolved,
++  savedAnswersReadAtom,
++  userInputDraftsByRequestKeyAtom,
++} from "./question-answer-drafts";
+ import {
+@@ -38,3 +43,2 @@ import {
+   displacedCustomAnswer,
+-  onThreadRequestsResolved,
+   pruneResolvedUserInputDrafts,
+@@ -46,3 +50,2 @@ import {
+ } from "@t3tools/client-runtime/state/thread-requests";
+-import * as Atom from "effect/reactivity/Atom";
+ 
+@@ -64,6 +67,2 @@ const EMPTY_PENDING_REQUESTS: PendingThreadRequests = { approvals: [], userInput
+ 
+-const userInputDraftsByRequestKeyAtom = Atom.make<
+-  Record<string, Record<string, PendingUserInputDraftAnswer>>
+->({}).pipe(Atom.keepAlive, Atom.withLabel("mobile:user-input-drafts"));
+-
+ // Writes start from the suggested answer the user was looking at.
+@@ -187,3 +186,3 @@ function returnUnsentAnswersToThreadDraft(
+ // ending, or a reload over drafts for requests that resolved meanwhile.
+-onThreadRequestsResolved(({ environmentId, threadId, pendingRequestIds, unansweredRequestIds }) => {
++onQuestionsResolved(({ environmentId, threadId, pendingRequestIds, unansweredRequestIds }) => {
+   returnUnsentAnswersToThreadDraft(environmentId, threadId, unansweredRequestIds);
+@@ -232,2 +231,3 @@ export function useSelectedThreadRequests() {
+   const userInputDraftsByRequestKey = useAtomValue(userInputDraftsByRequestKeyAtom);
++  const savedAnswersRead = useAtomValue(savedAnswersReadAtom);
+   const userInputResponsesInFlight = useRef(new Set<string>());
+@@ -525,3 +525,6 @@ export function useSelectedThreadRequests() {
+     respondingApprovalId,
+-    respondingUserInputId,
++    // Disables the whole question.
++    respondingUserInputId: savedAnswersRead
++      ? respondingUserInputId
++      : (activePendingUserInput?.requestId ?? null),
+     onRespondToApproval,

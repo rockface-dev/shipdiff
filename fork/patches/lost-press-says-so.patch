@@ -1,0 +1,673 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 11:49:25 +0000
+Subject: [PATCH] web, mobile: a press that got no answer says so
+
+Intent: Stop, an approval, an answer to a question, its dismissal, 'remove from queue', the Stop of a workflow and the cancel of a worktree setup say in one sentence when they never reached the computer or when their answer was lost, and can be pressed again. A dropped connection interrupts the request, and callers keep silent about an interrupt. The sentence does not claim a failure when nobody knows the outcome. A page or screen that itself goes away stays silent.
+
+Kind: temporary. Goes when upstream's commands give a lost request a reason of its own and the phone shows it for these presses.
+
+Check: toldWhenLost.test.ts and 'a press that got no answer' in threadCommands.test.ts (packages/client-runtime/src/state), 'says that a removal got no answer' in QueuedRunsControl.browser.test.tsx and 'says that the cancel of a worktree setup got no answer' in ChatView.browser.test.tsx (apps/web), and 'says so for an approval' in thread-task-permissions.test.ts (apps/mobile). By hand: stop the server while a turn runs, press Stop in the browser, and read the banner.
+Fork-Patch: lost-press-says-so.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/mobile/src/features/threads/ThreadDetailScreen.tsx b/apps/mobile/src/features/threads/ThreadDetailScreen.tsx
+index 1ca16301b3e24d8c222ab997d3665309986b6692..eed1424fbd407da02358d924d737ed481a383eb6 100644
+--- a/apps/mobile/src/features/threads/ThreadDetailScreen.tsx
++++ b/apps/mobile/src/features/threads/ThreadDetailScreen.tsx
+@@ -11,4 +11,5 @@ import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
+ import {
+   isAtomCommandInterrupted,
++  isEnvironmentRpcUnavailable,
+   settlePromise,
+   squashAtomCommandFailure,
+@@ -879,8 +880,9 @@ function ThreadDetailBody(
+     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+       const error = squashAtomCommandFailure(result);
+-      Dialog.alert(
+-        gt`Could not update thread`,
+-        errorDisplayMessage(error, messages) ?? gt`Try again.`,
+-      );
++      const sentence = errorDisplayMessage(error, messages) ?? gt`Try again.`;
++      // Without an answer, the Stop may have worked.
++      if (isEnvironmentRpcUnavailable(error) && error.outcomeUnknown === true) {
++        Dialog.alert(sentence);
++      } else Dialog.alert(gt`Could not update thread`, sentence);
+     }
+   };
+diff --git a/apps/mobile/src/features/threads/ThreadQueueControl.tsx b/apps/mobile/src/features/threads/ThreadQueueControl.tsx
+index a6f3d124883d7c12d8e26eff92bf92671874ff60..b45939031b3636d7138dc568690053d44beaf494 100644
+--- a/apps/mobile/src/features/threads/ThreadQueueControl.tsx
++++ b/apps/mobile/src/features/threads/ThreadQueueControl.tsx
+@@ -59,4 +59,5 @@ import {
+ } from "../../state/queued-run-edit";
+ import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
++import { sayWhenNotReached } from "../../state/say-when-not-reached";
+ import { useAtomCommand } from "../../state/use-atom-command";
+ import {
+@@ -256,4 +257,5 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
+     busyRef.current = false;
+     setBusyRunId(null);
++    if (action === "remove" && result) sayWhenNotReached(result, m);
+     if (action !== "remove" && result?._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+       const error = squashAtomCommandFailure(result);
+diff --git a/apps/mobile/src/features/threads/ThreadRouteScreen.tsx b/apps/mobile/src/features/threads/ThreadRouteScreen.tsx
+index 6668a2e8e17ca83e0eed64b52fdb3dc98344c7e4..c4077d1a161f91072d5b1cc87f9cb97599ad3474 100644
+--- a/apps/mobile/src/features/threads/ThreadRouteScreen.tsx
++++ b/apps/mobile/src/features/threads/ThreadRouteScreen.tsx
+@@ -60,4 +60,5 @@ import { restoredNewTaskDraftKey } from "../../state/new-task-draft-key";
+ import { clearPendingThreadCreationOutcome } from "../../state/pending-thread-creation";
+ import { recoverFailedThreadDraft } from "../../state/recover-failed-thread-draft";
++import { sayWhenNotReached } from "../../state/say-when-not-reached";
+ import { useEnvironmentQuery } from "../../state/query";
+ import { dismissGitActionResult, useGitActionProgress } from "../../state/use-vcs-action-state";
+@@ -1146,5 +1147,5 @@ function ThreadRouteContent(
+         runId: composer.interruptibleRunId,
+       },
+-    });
++    }).then((result) => sayWhenNotReached(result, m));
+   });
+ 
+@@ -1377,5 +1378,5 @@ function ThreadRouteContent(
+       environmentId: selectedThread.environmentId,
+       input: { threadId: selectedThread.id },
+-    });
++    }).then((result) => sayWhenNotReached(result, m));
+   };
+   const stopTarget =
+diff --git a/apps/mobile/src/state/say-when-not-reached.ts b/apps/mobile/src/state/say-when-not-reached.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..972c0fedc4ee8401050ca6eacb677057923f8bb0
+--- /dev/null
++++ b/apps/mobile/src/state/say-when-not-reached.ts
+@@ -0,0 +1,26 @@
++import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
++import {
++  type AtomCommandResult,
++  isEnvironmentRpcUnavailable,
++  squashAtomCommandFailure,
++} from "@t3tools/client-runtime/state/runtime";
++import { type M, msg } from "gt-react-native";
++
++import * as Dialog from "../components/ui/Dialog";
++
++/**
++ * Tells the person that a press did not reach the computer, or that nobody knows whether it did.
++ * What the server itself refused is left alone: it knows the press, and the screen follows it.
++ */
++export function sayWhenNotReached<A, E>(
++  result: AtomCommandResult<A, E>,
++  m: M,
++): AtomCommandResult<A, E> {
++  if (result._tag !== "Failure") return result;
++  const error = squashAtomCommandFailure(result);
++  if (!isEnvironmentRpcUnavailable(error)) return result;
++  const sentence = errorDisplayMessage(error, m) ?? error.message;
++  if (error.outcomeUnknown === true) Dialog.alert(sentence);
++  else Dialog.alert(m(msg("Not sent")), sentence);
++  return result;
++}
+diff --git a/apps/mobile/src/state/thread-task-permissions.test.ts b/apps/mobile/src/state/thread-task-permissions.test.ts
+index bc62e5246eebb43f14bf659a370e26ca0f2ebaea..504c744791f44254ad8789ce9be11d6efaedac03 100644
+--- a/apps/mobile/src/state/thread-task-permissions.test.ts
++++ b/apps/mobile/src/state/thread-task-permissions.test.ts
+@@ -24,4 +24,6 @@ import type { QueuedRunEdit } from "./queued-run-edit";
+ import type { PendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
+ import { sendApprovalFeedback } from "@t3tools/client-runtime/state/thread-requests";
++import { EnvironmentRpcUnavailableError } from "@t3tools/client-runtime/rpc";
++import * as Cause from "effect/Cause";
+ import * as DateTime from "effect/DateTime";
+ import * as AsyncResult from "effect/reactivity/AsyncResult";
+@@ -652,4 +654,36 @@ describe("mobile task permissions", () => {
+   });
+ 
++  it.each([
++    [
++      "whose answer was lost",
++      { message: "The connection dropped before this finished.", outcomeUnknown: true as const },
++      ["The connection dropped before this finished."],
++    ],
++    [
++      "that never left the phone",
++      { message: "Reconnect to this environment and try again." },
++      ["Not sent", "Reconnect to this environment and try again."],
++    ],
++  ])("says so for an approval %s", async (_case, error, alert) => {
++    state.grantedEnvironments.add("secondary");
++    const lost = AsyncResult.failure(
++      Cause.fail(new EnvironmentRpcUnavailableError({ environmentId: "secondary", ...error })),
++    );
++    state.approve.mockResolvedValue(lost);
++    const requests = useSelectedThreadRequests();
++    expect(await requests.onRespondToApproval(RuntimeRequestId.make("approval"), "accept")).toBe(
++      lost,
++    );
++    expect(vi.mocked(Alert.alert).mock.calls).toEqual([alert]);
++  });
++
++  it("says nothing when the screen that asked for the approval went away", async () => {
++    state.grantedEnvironments.add("secondary");
++    state.approve.mockResolvedValue(AsyncResult.failure(Cause.interrupt()));
++    const requests = useSelectedThreadRequests();
++    await requests.onRespondToApproval(RuntimeRequestId.make("approval"), "accept");
++    expect(Alert.alert).not.toHaveBeenCalled();
++  });
++
+   it.each([
+     ["a typed", "Maybe this shade"],
+diff --git a/apps/mobile/src/state/use-selected-thread-requests.ts b/apps/mobile/src/state/use-selected-thread-requests.ts
+index 011320f78c9f2edc27c7cf2fd4a484dd4ac4e628..96cc9dd9d29437254ee68abff37c2bd2a51def20 100644
+--- a/apps/mobile/src/state/use-selected-thread-requests.ts
++++ b/apps/mobile/src/state/use-selected-thread-requests.ts
+@@ -59,4 +59,5 @@ import { useThreadSelection } from "./use-thread-selection";
+ import { useAtomCommand } from "./use-atom-command";
+ import { readEnvironmentScope } from "./session";
++import { sayWhenNotReached } from "./say-when-not-reached";
+ 
+ const EMPTY_PENDING_REQUESTS: PendingThreadRequests = { approvals: [], userInputs: [] };
+@@ -404,5 +405,5 @@ export function useSelectedThreadRequests() {
+     });
+     setRespondingApprovalId((current) => (current === requestId ? null : current));
+-    return result;
++    return sayWhenNotReached(result, m);
+   };
+ 
+@@ -490,5 +491,5 @@ export function useSelectedThreadRequests() {
+       );
+     }
+-    return result;
++    return sayWhenNotReached(result, m);
+   };
+ 
+@@ -513,5 +514,5 @@ export function useSelectedThreadRequests() {
+       current === activePendingUserInput.requestId ? null : current,
+     );
+-    return result;
++    return sayWhenNotReached(result, m);
+   };
+ 
+diff --git a/apps/web/src/components/ChatView.browser.test.tsx b/apps/web/src/components/ChatView.browser.test.tsx
+index a47d26d6d7a4a94ffa040f45a9937cb7bbd4d84e..1954d87a5c1efa1e6edc9def47d103e7788916c1 100644
+--- a/apps/web/src/components/ChatView.browser.test.tsx
++++ b/apps/web/src/components/ChatView.browser.test.tsx
+@@ -30,4 +30,5 @@ import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/provi
+ import { WS_METHODS } from "@t3tools/contracts/rpc";
+ import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
++import { pendingWorktreeSetupStage } from "@t3tools/contracts/worktreeSetup";
+ import {
+   COMPOSER_CONTEXT_CLIPBOARD_MIME,
+@@ -836,4 +837,39 @@ it("Escape in the empty composer dismisses usage limits before stopping the turn
+ });
+ 
++it("says that the cancel of a worktree setup got no answer", async () => {
++  const history = threadWithHistory("setting-up", 1);
++  const preparingRun = { ...history.runs[0]!, status: "preparing" as const, completedAt: null };
++  const thread = { ...history, runs: [preparingRun] };
++  using _setup = answerRpc(WS_METHODS.subscribeWorktreeSetup, () =>
++    Stream.concat(
++      Stream.succeed({
++        threadId: thread.id,
++        phase: "running",
++        startedAt: "2026-03-17T19:12:28.000Z",
++        endedAt: null,
++        branch: null,
++        baseRef: null,
++        worktreePath: null,
++        setupScript: null,
++        stages: [{ ...pendingWorktreeSetupStage("setup-script"), status: "running" }],
++        error: null,
++        sequence: 0,
++      }),
++      Stream.never,
++    ),
++  );
++  // A connection that drops interrupts the request.
++  using _cancel = answerRpc(WS_METHODS.worktreeSetupCancel, () => Effect.interrupt);
++  using _environment = installFakeEnvironment([thread]);
++  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
++  await page
++    .getByRole("region", { name: "Worktree setup" })
++    .getByRole("button", { name: "Cancel" })
++    .click();
++  await expect
++    .element(page.getByText("The connection dropped before this finished.").first())
++    .toBeVisible();
++});
++
+ it("/side sends the draft's attachments and context, and keeps them when it does not start", async () => {
+   await page.viewport(1400, 900);
+diff --git a/apps/web/src/components/chat/QueuedRunsControl.browser.test.tsx b/apps/web/src/components/chat/QueuedRunsControl.browser.test.tsx
+index 1183c1e07cbb1b4f8984d374a0ce8202f647ddbf..f41e34e9789a92624fbc2d75ecf94aa986b9d948 100644
+--- a/apps/web/src/components/chat/QueuedRunsControl.browser.test.tsx
++++ b/apps/web/src/components/chat/QueuedRunsControl.browser.test.tsx
+@@ -2,4 +2,5 @@ import { RegistryContext } from "@effect/atom-react";
+ import type { EnvironmentThreadState } from "@t3tools/client-runtime/state/threads";
+ import { RunId } from "@t3tools/contracts/baseSchemas";
++import * as Cause from "effect/Cause";
+ import * as Option from "effect/Option";
+ import * as AsyncResult from "effect/reactivity/AsyncResult";
+@@ -108,4 +109,5 @@ import { EMPTY_ENVIRONMENT_THREAD_STATE } from "@t3tools/client-runtime/state/th
+ import { act, render as renderUi } from "../../../test/render";
+ import { makeStreamingTimelineFixture, makeThreadProjectionFixture } from "../../test-fixtures";
++import { toastManager } from "../ui/toast";
+ import { QueuedRunsControl, type QueuedRunsControlHandle } from "./QueuedRunsControl";
+ 
+@@ -233,4 +235,35 @@ it("keeps the send shortcut without sending while editing the first queued messa
+ });
+ 
++it("says that a removal got no answer and lets the person press it again", async () => {
++  setup();
++  state.workflow = {
++    activeRun: { id: "run:active" },
++    canPromoteToSteer: false,
++    queuedRuns: [
++      {
++        run: { id: RunId.make("run:queued"), userMessageId: "message:queued" },
++        text: "Run the tests next",
++        attachments: [],
++        stopBlocksPromotion: false,
++      },
++    ],
++  };
++  state.commandResult = AsyncResult.failure(
++    Cause.fail(new Error("The connection dropped before this finished.")),
++  );
++  using notify = vi.spyOn(toastManager, "add").mockReturnValue("test");
++  await using _screen = await renderQueue();
++
++  const remove = page.getByRole("button", { name: "Remove queued message" });
++  await remove.click();
++  await vi.waitFor(() =>
++    expect(notify).toHaveBeenCalledExactlyOnceWith({
++      type: "error",
++      title: "The connection dropped before this finished.",
++    }),
++  );
++  await expect.element(remove).toBeEnabled();
++});
++
+ it("shows a queued code fragment with its first line's indentation", async () => {
+   setup();
+diff --git a/apps/web/src/components/chat/QueuedRunsControl.tsx b/apps/web/src/components/chat/QueuedRunsControl.tsx
+index fd1c379bf5977e452a978b5f51c2356d0b6687d5..4cb4ebd0463bfec961e619d9a13c76c6830eec59 100644
+--- a/apps/web/src/components/chat/QueuedRunsControl.tsx
++++ b/apps/web/src/components/chat/QueuedRunsControl.tsx
+@@ -274,9 +274,17 @@ export function QueuedRunsControl({
+   const remove = async (runId: RunId) => {
+     setBusyRunId(runId);
+-    await cancel({
++    const result = await cancel({
+       environmentId: props.environmentId,
+       input: { threadId: props.threadId, runId },
+     });
+     setBusyRunId(null);
++    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
++      toastManager.add({
++        type: "error",
++        title:
++          errorDisplayMessage(squashAtomCommandFailure(result), messages) ??
++          messages(msg("An error occurred.")),
++      });
++    }
+   };
+ 
+diff --git a/apps/web/src/components/chat/SideThreadPane.tsx b/apps/web/src/components/chat/SideThreadPane.tsx
+index 4868c8c99733d847b3064065b35496da4f232092..451d94a068cb6b36616123d646620b2283a267ab 100644
+--- a/apps/web/src/components/chat/SideThreadPane.tsx
++++ b/apps/web/src/components/chat/SideThreadPane.tsx
+@@ -1,5 +1,5 @@
+ import { useAtomValue } from "@effect/atom-react";
+ import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
++import { errorDisplayMessage, thrownErrorMessage } from "@t3tools/client-runtime/errors";
+ import { sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
+ import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
+@@ -11,4 +11,5 @@ import {
+ import {
+   isAtomCommandInterrupted,
++  isEnvironmentRpcUnavailable,
+   settlePromise,
+   squashAtomCommandFailure,
+@@ -322,10 +323,14 @@ export default function SideThreadPane(props: {
+     setStopping(false);
+     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
++      const error = squashAtomCommandFailure(result);
++      // Without an answer, the Stop may have worked.
++      const unanswered = isEnvironmentRpcUnavailable(error) && error.outcomeUnknown === true;
+       toastManager.add({
+         type: "error",
+         title:
+-          stopTarget.kind === "workflow"
++          (unanswered ? errorDisplayMessage(error, m) : null) ??
++          (stopTarget.kind === "workflow"
+             ? gt`Could not stop workflow`
+-            : gt`Could not stop subagent`,
++            : gt`Could not stop subagent`),
+       });
+     }
+diff --git a/apps/web/src/components/chat/useWorktreeSetup.ts b/apps/web/src/components/chat/useWorktreeSetup.ts
+index d72b0fba427783a9f161cf193229c0f919e0de59..e0354d807a8926f290105f14f11c822f924ce957 100644
+--- a/apps/web/src/components/chat/useWorktreeSetup.ts
++++ b/apps/web/src/components/chat/useWorktreeSetup.ts
+@@ -1,3 +1,8 @@
+ import { toServerClock } from "@t3tools/client-runtime/clock";
++import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
++import {
++  isAtomCommandInterrupted,
++  squashAtomCommandFailure,
++} from "@t3tools/client-runtime/state/runtime";
+ import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
+ import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+@@ -8,4 +13,5 @@ import {
+   type WorktreeSetupSnapshot,
+ } from "@t3tools/contracts/worktreeSetup";
++import { msg, useMessages } from "gt-react";
+ import { useState } from "react";
+ import { useStableCallback } from "../../hooks/useStableCallback";
+@@ -26,4 +32,5 @@ import {
+ } from "../ChatView.logic";
+ import { worktreeSetupAgentStarted } from "@t3tools/client-runtime/worktree-setup";
++import { toastManager } from "../ui/toast";
+ 
+ // Share in-flight preparation retries across ChatView instances.
+@@ -57,4 +64,5 @@ export function useWorktreeSetup(input: {
+     userMessages,
+   } = input;
++  const messages = useMessages();
+   const cancelWorktreeSetup = useAtomCommand(vcsEnvironment.cancelWorktreeSetup, {
+     reportFailure: false,
+@@ -191,4 +199,12 @@ export function useWorktreeSetup(input: {
+       input: { threadId: worktreeSetup.threadId },
+     });
++    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
++      toastManager.add({
++        type: "error",
++        title:
++          errorDisplayMessage(squashAtomCommandFailure(result), messages) ??
++          messages(msg("An error occurred.")),
++      });
++    }
+     return result._tag === "Success" && result.value.cancelled;
+   });
+diff --git a/packages/client-runtime/src/state/orchestration.ts b/packages/client-runtime/src/state/orchestration.ts
+index 1e8aa9537992fa5c61cbf060399cf2446a717983..0b2099a43429556c2288b9faa94e8d783215fcaf 100644
+--- a/packages/client-runtime/src/state/orchestration.ts
++++ b/packages/client-runtime/src/state/orchestration.ts
+@@ -48,4 +48,5 @@ import type { RpcSession } from "../rpc/session.ts";
+ import type { EnvironmentShellState } from "./shell.ts";
+ import { fetchEnvironmentThreadTranscript } from "./threadTranscriptHttp.ts";
++import { toldWhenLost } from "./toldWhenLost.ts";
+ 
+ const loadThreadLinkMetadata = Effect.fn("orchestration.loadThreadLinkMetadata")(function* (
+@@ -143,4 +144,8 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
+     idleTtlMs: 5 * 60_000,
+   });
++  const stopWorkflow = createEnvironmentRpcCommand(runtime, {
++    label: "environment-data:orchestration:stop-workflow",
++    tag: ORCHESTRATION_V2_WS_METHODS.stopWorkflow,
++  });
+   const refreshThreadLookup = ({
+     environmentId,
+@@ -257,8 +262,5 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
+       idleTtlMs: 0,
+     }),
+-    stopWorkflow: createEnvironmentRpcCommand(runtime, {
+-      label: "environment-data:orchestration:stop-workflow",
+-      tag: ORCHESTRATION_V2_WS_METHODS.stopWorkflow,
+-    }),
++    stopWorkflow: { ...stopWorkflow, ...toldWhenLost(stopWorkflow) },
+     forceStopThread: createEnvironmentRpcCommand(runtime, {
+       label: "environment-data:orchestration:force-stop-thread",
+diff --git a/packages/client-runtime/src/state/threadCommands.test.ts b/packages/client-runtime/src/state/threadCommands.test.ts
+index d6a6dd508d9db66231892790b3f2e88bd4de6ba7..5c6cb6723fd958ded5474cb0fe9a303995b8aa0d 100644
+--- a/packages/client-runtime/src/state/threadCommands.test.ts
++++ b/packages/client-runtime/src/state/threadCommands.test.ts
+@@ -473,4 +473,35 @@ describe("interrupt turn", () => {
+ });
+ 
++describe("a press that got no answer", () => {
++  const presses = [
++    ["interruptTurn", { runId: RunId.make("run") }],
++    ["respondToApproval", { requestId: "request", decision: "accept" }],
++    ["respondToUserInput", { requestId: "request", answers: {} }],
++    ["dismissUserInput", { requestId: "request" }],
++    ["cancelQueuedRun", { runId: RunId.make("run") }],
++  ] as const;
++
++  it.effect.each(presses)("%s fails with a reason when the line drops", ([action, input]) =>
++    Effect.gen(function* () {
++      const h = yield* makeHarness();
++      const result = yield* Effect.forkChild(
++        Effect.exit(
++          h.commands[action].run(h.registry, {
++            environmentId: ENVIRONMENT_ID,
++            input: { threadId: THREAD_ID, ...input } as never,
++          }),
++        ),
++        { startImmediately: true },
++      );
++      yield* Deferred.interrupt((yield* Queue.take(h.requests)).reply);
++      const exit = yield* Fiber.join(result);
++      expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toMatchObject({
++        message: "The connection dropped before this finished.",
++        outcomeUnknown: true,
++      });
++    }),
++  );
++});
++
+ describe("remote thread lifecycle commands", () => {
+   const actions = [
+diff --git a/packages/client-runtime/src/state/threadCommands.ts b/packages/client-runtime/src/state/threadCommands.ts
+index ee1dd850b8e08b66009ba75d07cd84454fa3bd77..0e690633b7601d2a56ee8b2aad81f479dc0d32cc 100644
+--- a/packages/client-runtime/src/state/threadCommands.ts
++++ b/packages/client-runtime/src/state/threadCommands.ts
+@@ -33,4 +33,5 @@ import {
+ } from "./runtime.ts";
+ import { waitForTitleRegenerationOutcome } from "./threadTitleRegeneration.ts";
++import { toldWhenLost } from "./toldWhenLost.ts";
+ import {
+   type InterruptThreadTurnInput,
+@@ -519,4 +520,9 @@ export function createThreadEnvironmentAtoms<R, E>(
+   return {
+     ...commands,
++    interruptTurn: toldWhenLost(commands.interruptTurn),
++    respondToApproval: toldWhenLost(commands.respondToApproval),
++    respondToUserInput: toldWhenLost(commands.respondToUserInput),
++    dismissUserInput: toldWhenLost(commands.dismissUserInput),
++    cancelQueuedRun: toldWhenLost(commands.cancelQueuedRun),
+     regenerateTitle,
+     rowActionsAtom,
+diff --git a/packages/client-runtime/src/state/toldWhenLost.test.ts b/packages/client-runtime/src/state/toldWhenLost.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..65230ffae6c6ce9229611ca590b365f79152232d
+--- /dev/null
++++ b/packages/client-runtime/src/state/toldWhenLost.test.ts
+@@ -0,0 +1,111 @@
++import { describe, expect, it } from "@effect/vitest";
++import { EnvironmentId, NodeId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import * as Cause from "effect/Cause";
++import * as Deferred from "effect/Deferred";
++import * as Effect from "effect/Effect";
++import * as Exit from "effect/Exit";
++import * as Fiber from "effect/Fiber";
++import * as Layer from "effect/Layer";
++import * as Atom from "effect/reactivity/Atom";
++import * as AtomRegistry from "effect/reactivity/AtomRegistry";
++
++import { EnvironmentRegistry } from "../connection/registry.ts";
++import { sanitizeThreadErrorMessage } from "../errors/transport.ts";
++import { EnvironmentRpcUnavailableError } from "../rpc/client.ts";
++import { createOrchestrationEnvironmentAtoms } from "./orchestration.ts";
++import { toldWhenLost } from "./toldWhenLost.ts";
++import { createVcsEnvironmentAtoms } from "./vcs.ts";
++
++const target = { environmentId: EnvironmentId.make("remote") };
++
++const failureOf = <A, E>(run: Effect.Effect<A, E>) =>
++  Effect.gen(function* () {
++    const registry = AtomRegistry.make();
++    const exit = yield* Effect.exit(
++      toldWhenLost({ label: "stop", run: () => run }).run(registry, target),
++    );
++    registry.dispose();
++    return Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined;
++  });
++
++describe("a command without an answer", () => {
++  it.effect("says the connection dropped, and not that the command failed", () =>
++    Effect.gen(function* () {
++      const reply = yield* Deferred.make<void>();
++      yield* Deferred.interrupt(reply);
++      expect(yield* failureOf(Deferred.await(reply))).toMatchObject({
++        message: "The connection dropped before this finished.",
++        outcomeUnknown: true,
++      });
++    }),
++  );
++
++  it.effect("asks to reconnect when it was never sent, in words the thread's banner shows", () =>
++    Effect.gen(function* () {
++      const error = yield* failureOf(
++        Effect.fail(
++          new EnvironmentRpcUnavailableError({
++            environmentId: "remote",
++            message: "Work Mac is not connected.",
++          }),
++        ),
++      );
++      expect(error).toMatchObject({ message: "Reconnect to this environment and try again." });
++      expect(error).not.toHaveProperty("outcomeUnknown");
++      const shown = (error as EnvironmentRpcUnavailableError).message;
++      expect(sanitizeThreadErrorMessage(shown)).toBe(shown);
++    }),
++  );
++
++  it.effect("keeps the server's own refusal", () =>
++    Effect.gen(function* () {
++      const refusal = new Error("Run is not interruptible");
++      expect(yield* failureOf(Effect.fail(refusal))).toBe(refusal);
++    }),
++  );
++
++  const lineDrops = { run: () => Effect.failCause(Cause.interrupt()) };
++  const runtime = Atom.runtime(Layer.succeed(EnvironmentRegistry, lineDrops as never));
++  const { cancelWorktreeSetup } = createVcsEnvironmentAtoms<never, never>(runtime as never);
++  const { stopWorkflow } = createOrchestrationEnvironmentAtoms<never, never>(runtime as never);
++  const threadId = ThreadId.make("thread");
++
++  it.effect.each([
++    {
++      name: "while a worktree is set up",
++      stop: (registry: AtomRegistry.AtomRegistry) =>
++        cancelWorktreeSetup.run(registry, { ...target, input: { threadId } }),
++    },
++    {
++      name: "of a workflow",
++      stop: (registry: AtomRegistry.AtomRegistry) =>
++        stopWorkflow.run(registry, {
++          ...target,
++          input: { threadId, subagentId: NodeId.make("subagent") },
++        }),
++    },
++  ])("is what a lost Stop is $name", ({ stop }) =>
++    Effect.gen(function* () {
++      const registry = AtomRegistry.make();
++      const exit = yield* Effect.exit(stop(registry));
++      registry.dispose();
++      expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toMatchObject({
++        message: "The connection dropped before this finished.",
++      });
++    }),
++  );
++
++  it.effect("stays an interrupt when the caller itself goes away", () =>
++    Effect.gen(function* () {
++      const registry = AtomRegistry.make();
++      const fiber = yield* Effect.forkChild(
++        toldWhenLost({ label: "stop", run: () => Effect.never }).run(registry, target),
++        { startImmediately: true },
++      );
++      yield* Fiber.interrupt(fiber);
++      const exit = yield* Fiber.await(fiber);
++      registry.dispose();
++      expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
++    }),
++  );
++});
+diff --git a/packages/client-runtime/src/state/toldWhenLost.ts b/packages/client-runtime/src/state/toldWhenLost.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..7fa6c10d3343c6396d655545e13ebb88989b6ac4
+--- /dev/null
++++ b/packages/client-runtime/src/state/toldWhenLost.ts
+@@ -0,0 +1,45 @@
++import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
++import * as Cause from "effect/Cause";
++import * as Effect from "effect/Effect";
++import { msg } from "gt-i18n";
++
++import { translatableMessage } from "../errors/translatable.ts";
++import { EnvironmentRpcUnavailableError, isLostTransportCause } from "../rpc/client.ts";
++import { type AtomCommand, isEnvironmentRpcUnavailable } from "./runtime.ts";
++
++/**
++ * Gives a command that got no answer a reason to show. A dropped connection interrupts the request,
++ * and callers say nothing about an interrupt; "is not connected" is held back as connection noise.
++ * An interrupt of the caller itself, such as a page that closes, skips this and stays silent.
++ */
++export function toldWhenLost<W extends { readonly environmentId: EnvironmentId }, A, E>(
++  command: AtomCommand<W, A, E>,
++): AtomCommand<W, A, E | EnvironmentRpcUnavailableError> {
++  return {
++    label: command.label,
++    run: (registry, target) =>
++      command.run(registry, target).pipe(
++        Effect.catchCause((cause): Effect.Effect<never, E | EnvironmentRpcUnavailableError> => {
++          const { environmentId } = target;
++          if (isLostTransportCause(cause)) {
++            return Effect.fail(
++              new EnvironmentRpcUnavailableError({
++                environmentId,
++                outcomeUnknown: true,
++                ...translatableMessage(msg("The connection dropped before this finished.")),
++              }),
++            );
++          }
++          const error = Cause.squash(cause);
++          return isEnvironmentRpcUnavailable(error) && error.outcomeUnknown !== true
++            ? Effect.fail(
++                new EnvironmentRpcUnavailableError({
++                  environmentId,
++                  ...translatableMessage(msg("Reconnect to this environment and try again.")),
++                }),
++              )
++            : Effect.failCause(cause);
++        }),
++      ),
++  };
++}
+diff --git a/packages/client-runtime/src/state/vcs.ts b/packages/client-runtime/src/state/vcs.ts
+index f5976a9ce2e12c7212d5483250fde4c052a19b8f..3b423d30470ac0e6b80e8d139162619ac4ca1623 100644
+--- a/packages/client-runtime/src/state/vcs.ts
++++ b/packages/client-runtime/src/state/vcs.ts
+@@ -34,4 +34,5 @@ import {
+ } from "../rpc/client.ts";
+ import { type AtomCommand, followStreamInEnvironment, runAtomCommand } from "./runtime.ts";
++import { toldWhenLost } from "./toldWhenLost.ts";
+ import { resolveDefaultWorktreeBaseBranch } from "./vcsRef.ts";
+ import { vcsCommandConcurrency, vcsCommandScheduler } from "./vcsCommandScheduler.ts";
+@@ -468,8 +469,10 @@ export function createVcsEnvironmentAtoms<R, E>(
+       idleTtlMs: VCS_STATUS_IDLE_TTL_MS,
+     }),
+-    cancelWorktreeSetup: createEnvironmentRpcCommand(runtime, {
+-      label: "environment-data:vcs:cancel-worktree-setup",
+-      tag: WS_METHODS.worktreeSetupCancel,
+-    }),
++    cancelWorktreeSetup: toldWhenLost(
++      createEnvironmentRpcCommand(runtime, {
++        label: "environment-data:vcs:cancel-worktree-setup",
++        tag: WS_METHODS.worktreeSetupCancel,
++      }),
++    ),
+     removeWorktree: createEnvironmentRpcCommand(runtime, {
+       label: "environment-data:vcs:remove-worktree",

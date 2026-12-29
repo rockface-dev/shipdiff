@@ -1,0 +1,91 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 11:32:21 +0000
+Subject: [PATCH] web: Esc keeps a typed commit message
+
+Intent: Esc or a click beside "Commit changes" threw the typed message and the choice of files away. Both now go, also when the message is empty and only files are left out, where the message of a failed commit already waits for the next time the window opens in that folder. Cancel and the X still throw them away, and a commit that worked clears them.
+
+Kind: temporary. Goes when upstream keeps the message itself.
+
+Check: 'keeps the message and left-out files of a commit closed with Esc, not with Cancel' in ThreadDetailsPanel.browser.test.tsx (apps/web/src/components/chat)
+Fork-Patch: esc-keeps-commit-message.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/components/GitActionsControl.tsx b/apps/web/src/components/GitActionsControl.tsx
+index fca4de984906a468f088d172793b73c862f3898d..a0c6a6d8f7a5e0b9273a473a0be4b0906feb6acf 100644
+--- a/apps/web/src/components/GitActionsControl.tsx
++++ b/apps/web/src/components/GitActionsControl.tsx
+@@ -1940,4 +1940,14 @@ function CheckoutGitActionsControl({
+         open={isCommitDialogOpen}
+-        onOpenChange={(open) => {
+-          if (!open) closeCommitDialog();
++        onOpenChange={(open, { reason }) => {
++          if (open) return;
++          closeCommitDialog();
++          // Esc and a click outside keep message and left-out files for the next time; Cancel and the X do not.
++          if (reason === "close-press") return;
++          if (!dialogCommitMessage.trim() && excludedFiles.size === 0) return;
++          failedCommits.set(failedCommitKey, {
++            message: dialogCommitMessage,
++            excludedFiles,
++            selectionBranch,
++            createdBranch: featureCommitSelection?.createdBranch ?? undefined,
++          });
+         }}
+diff --git a/apps/web/src/components/chat/ThreadDetailsPanel.browser.test.tsx b/apps/web/src/components/chat/ThreadDetailsPanel.browser.test.tsx
+index c390f00cc2ec900be5002d8ae9873a804f1e7abd..cd60796394fc20e92dee8de8187d82f6f2619327 100644
+--- a/apps/web/src/components/chat/ThreadDetailsPanel.browser.test.tsx
++++ b/apps/web/src/components/chat/ThreadDetailsPanel.browser.test.tsx
+@@ -15,3 +15,3 @@ import * as Atom from "effect/reactivity/Atom";
+ import { expect, it, vi } from "vite-plus/test";
+-import { page } from "vite-plus/test/browser";
++import { page, userEvent } from "vite-plus/test/browser";
+ 
+@@ -531,2 +531,47 @@ it("keeps the message and left-out files of a commit that fails after you left t
+ 
++it("keeps the message and left-out files of a commit closed with Esc, not with Cancel", async () => {
++  const folder = "/work/escaped-commit";
++  using _fixture = setup({
++    workspaceRoot: folder,
++    folder,
++    repo: { currentBranch: "feature", refs: [] },
++    workingTree: { insertions: 2, deletions: 0, files: ["now.txt", "later.txt"] },
++  });
++  await using _screen = await render(
++    <RegistryContext.Provider value={appAtomRegistry}>
++      <GitActionsControl
++        target={{ key: folder, cwd: folder, name: "repo" }}
++        threadRef={threadRef}
++      />
++    </RegistryContext.Provider>,
++  );
++  const openCommitDialog = async () => {
++    await page.getByRole("button", { name: "Git action options" }).click();
++    await page.getByRole("menuitem", { name: "Commit", exact: true }).click();
++  };
++  const message = page.getByPlaceholder("Leave empty to auto-generate");
++  await openCommitDialog();
++  await page.getByRole("button", { name: "Edit", exact: true }).click();
++  await page.getByRole("checkbox", { name: "Include later.txt" }).click();
++  await message.fill("Explain the change");
++  await userEvent.keyboard("{Escape}");
++  await expect.element(message).not.toBeInTheDocument();
++
++  await openCommitDialog();
++  await expect.element(message).toHaveValue("Explain the change");
++  await expect.element(page.getByText("Excluded", { exact: true })).toBeInTheDocument();
++  await page.getByRole("button", { name: "Cancel", exact: true }).click();
++  await expect.element(message).not.toBeInTheDocument();
++  await openCommitDialog();
++  await expect.element(message).toHaveValue("");
++
++  // An empty message is written for the user, so the files left out count without one.
++  await page.getByRole("button", { name: "Edit", exact: true }).click();
++  await page.getByRole("checkbox", { name: "Include later.txt" }).click();
++  await userEvent.keyboard("{Escape}");
++  await expect.element(message).not.toBeInTheDocument();
++  await openCommitDialog();
++  await expect.element(page.getByText("Excluded", { exact: true })).toBeInTheDocument();
++});
++
+ it("lists a linked issue when the project root is not a repository", async () => {
