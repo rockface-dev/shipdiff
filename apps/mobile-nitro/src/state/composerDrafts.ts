@@ -35,6 +35,7 @@ import {
   SavedDraftAttachment,
 } from "./attachmentCache.ts";
 import { appAtomRegistry } from "./registry.ts";
+import { sayDraftSave } from "./sayDraftSave.ts";
 import { clearWhenEnvironmentRemoved } from "../connection/environmentOwnedData.ts";
 
 /**
@@ -249,7 +250,10 @@ function save() {
         .then(() => keepDraftFiles(Object.values(drafts)));
     })
     // A failed write leaves the draft in memory; the next edit writes again.
-    .catch(() => undefined);
+    .then(
+      () => void sayDraftSave(true),
+      () => void sayDraftSave(false),
+    );
 }
 
 function scheduleSave() {
