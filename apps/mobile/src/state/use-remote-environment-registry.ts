@@ -25,6 +25,7 @@ import {
   createSavedEnvironmentLabelsAtom,
 } from "./remote-environment-projections";
 import { serverEnvironment } from "./server";
+import { unsentWorkNote } from "./unsent-work";
 import { relayEnvironmentDiscovery } from "./relay";
 import { connectPairingUrl as connectPairingUrlCommand } from "../connection/onboarding";
 import { openAccount as openAccountSheet } from "../features/layout/account-presentation";
@@ -194,13 +195,14 @@ export function useRemoteConnections() {
     updates: { readonly displayUrl: string },
   ) => controller.updateEnvironment(environmentId, updates);
 
-  const onRemoveEnvironmentPress = (environmentId: EnvironmentId, onRemoved?: () => void) => {
+  const onRemoveEnvironmentPress = async (environmentId: EnvironmentId, onRemoved?: () => void) => {
     const environment = connectedEnvironments.find(
       (candidate) => candidate.environmentId === environmentId,
     );
     if (!environment) {
       return;
     }
+    const unsent = await unsentWorkNote(environmentId, m);
     const remove = {
       text: m(msg("Remove")),
       style: "destructive",
@@ -224,7 +226,7 @@ export function useRemoteConnections() {
         m(msg("Remove from this device?")),
         `${m(
           msg`Forget ${{ name: environment.environmentLabel }} and its cached threads on this device.`,
-        )}\n\n${m(RELAY_REMOVAL_ACCOUNT_NOTE[registration])}`,
+        )}${unsent}\n\n${m(RELAY_REMOVAL_ACCOUNT_NOTE[registration])}`,
         registration === "unregistered" || !hasCloudPublicConfig()
           ? [cancel, remove]
           : [cancel, openAccount, remove],
@@ -233,9 +235,9 @@ export function useRemoteConnections() {
     }
     Dialog.alert(
       m(msg("Remove from this device?")),
-      m(
+      `${m(
         msg`Forget ${{ name: environment.environmentLabel }} and its cached threads on this device. Switch it off instead to keep it saved.`,
-      ),
+      )}${unsent}`,
       [{ text: m(msg("Cancel")), style: "cancel" }, remove],
     );
   };

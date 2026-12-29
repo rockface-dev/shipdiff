@@ -114,6 +114,16 @@ export function clearIssueCommentDraftsEnvironment(
   if (remaining.size !== drafts.size) registry.set(commentDrafts, remaining);
 }
 
+export function hasIssueCommentDraft(
+  registry: AtomRegistry.AtomRegistry,
+  environmentId: EnvironmentId,
+) {
+  const prefix = commentDraftEnvironmentPrefix(environmentId);
+  return [...registry.get(commentDrafts)].some(
+    ([key, draft]) => key.startsWith(prefix) && draft.body.trim() !== "",
+  );
+}
+
 type IssueCommentDraftAtom = ReturnType<typeof issueCommentDraftAtom>;
 
 export function editIssueCommentDraft(
