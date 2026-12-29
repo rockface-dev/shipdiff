@@ -40,6 +40,7 @@ import {
   threadEnvironment,
 } from "../../state/threads.ts";
 import { alert, chooseOption, confirm, impactHaptic, pickDate, prompt } from "../../ui/uikit.ts";
+import { confirmArchive } from "./confirmArchive.ts";
 import { showThreadUndoNotice } from "./threadUndoNotice.ts";
 
 // apps/mobile's useThreadListActions, as plain functions: Nitro's list rows call them from
@@ -339,8 +340,8 @@ function offerBulkUndo(
   });
 }
 
-export function archiveThread(thread: Thread) {
-  return executeAction("archive", liveThread(thread));
+export async function archiveThread(thread: Thread) {
+  return (await confirmArchive([thread])) && executeAction("archive", liveThread(thread));
 }
 
 export async function confirmDeleteThread(thread: Thread) {
@@ -1485,6 +1486,7 @@ export async function markThreadsUnread(inputThreads: ReadonlyArray<Thread>): Pr
 }
 
 export async function archiveThreads(inputThreads: ReadonlyArray<Thread>): Promise<number> {
+  if (!(await confirmArchive(inputThreads))) return 0;
   const threads = deduplicateLiveThreads(inputThreads);
   if (threads.length === 0) return 0;
   const failures: string[] = [];
