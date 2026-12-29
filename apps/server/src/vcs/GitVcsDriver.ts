@@ -75,6 +75,7 @@ import {
 } from "./gitIndexStat.ts";
 import * as CheckpointTargetedRestore from "./checkpointTargetedRestore.ts";
 import { findEnvFilesToKeep, isEnvFile, KEEP_ENV_FILES } from "./restoreKeepsEnv.ts";
+import * as RestoreKeepsUnreadable from "./restoreKeepsUnreadable.ts";
 import { releaseIndexLock } from "./gitIndexLock.ts";
 import { indexRefreshCreatedAt } from "./gitIndexRefreshCopy.ts";
 import { EXCLUDE_NUL_FILES, isNulFileFailure } from "./gitNulFiles.ts";
@@ -2772,6 +2773,10 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         );
 
         let captureIncomplete = false;
+        let skipped: ReadonlyArray<string> = [];
+        const noteSkipped = (stderr: string) => {
+          skipped = RestoreKeepsUnreadable.findSkipped(stderr, prefix);
+        };
         const addFiles = (exclusions: ReadonlyArray<string>, ignoreErrors: boolean) =>
           gitCommand(
             vcsProcess,
@@ -2797,14 +2802,17 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
               ...exclusions,
             ],
             {
-              env: commitEnv,
+              // Not LC_ALL, which would also change how a clean filter reads its input.
+              env: { ...commitEnv, LC_MESSAGES: "C" },
+              maxOutputBytes: WORKSPACE_FILES_MAX_OUTPUT_BYTES,
               ...(preparing ? { timeoutMs: CHECKPOINT_PREPARATION_TIMEOUT_MS } : {}),
               classifyFailure: (stderr) => {
+                noteSkipped(stderr);
                 if (isNulFileFailure(stderr, hostPlatform)) nulFileFolders.add(input.cwd);
                 return null;
               },
             },
-          );
+          ).pipe(Effect.tap(({ stderr }) => Effect.sync(() => noteSkipped(stderr))));
         const stageFiles = (exclusions: ReadonlyArray<string>, ignoreErrors = false) =>
           Effect.suspend(() => {
             const excluded = nulFileFolders.has(input.cwd);
@@ -3147,7 +3155,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
 
         const message = `t3 checkpoint ref=${input.checkpointRef}\n\n${CAPTURED_AT_TRAILER}: ${treeWrittenAt}${
           headMark === undefined ? "" : `\n${HEAD_MARK_TRAILER}: ${headMark}`
-        }`;
+        }${RestoreKeepsUnreadable.skippedTrailers(skipped)}`;
         // Git before 2.31 leaves `head` unread; a range names the parent the commit got.
         const parentHead =
           !headExists || head !== undefined
@@ -3165,9 +3173,10 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             treeOid,
             ...(headExists ? ["-p", parentHead || "HEAD"] : []),
             ...(turnStart === null ? [] : ["-p", turnStart.commit]),
-            "-m",
-            message,
+            "-F",
+            "-",
           ],
+          stdin: `${message}\n`,
           env: commitEnv,
         });
         const commitOid = commitTreeResult.stdout.trim();
@@ -3717,7 +3726,8 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         maxOutputBytes: 4_096,
         outputMode: "truncate",
       });
-      if (status.stdoutTruncated) return null;
+      // Git only warns about a folder it cannot read, and HEAD would not say that it was there.
+      if (status.stdoutTruncated || status.stderr !== "") return null;
       const lines = status.stdout.split("\n").filter((line) => line.length > 0);
       if (lines.some((line) => !line.startsWith("# "))) return null;
       const head = lines.find((line) => line.startsWith("# branch.oid "))?.slice(13);
@@ -4050,8 +4060,27 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       (effect) => effect.pipe(Effect.orElseSucceed(() => undefined)),
     ),
 
-    restoreCheckpoint: Effect.fn("GitVcsDriver.checkpoints.restoreCheckpoint")(function* (input) {
+    restoreCheckpoint: Effect.fn("GitVcsDriver.checkpoints.restoreCheckpoint")(function* (asked) {
       const operation = "GitVcsDriver.checkpoints.restoreCheckpoint";
+      const { cwd, checkpointRef, unreadableIn = asked.currentCheckpointRef } = asked;
+      const skipped = yield* RestoreKeepsUnreadable.findSkippedToKeep(
+        fileSystem,
+        cwd,
+        execute({
+          operation,
+          cwd,
+          // Passes over a ref that does not exist.
+          args: [
+            "for-each-ref",
+            "--format=%(contents)",
+            checkpointRef,
+            unreadableIn ?? checkpointRef,
+          ],
+          maxOutputBytes: WORKSPACE_FILES_MAX_OUTPUT_BYTES,
+          outputMode: "error",
+        }),
+      );
+      const input = { ...asked, excludePaths: [...(asked.excludePaths ?? []), ...skipped] };
       const excludeKey = (input.excludePaths ?? []).join("\0");
       const rawPrepared =
         input.prepared === undefined ? undefined : preparedRestores.get(input.prepared);
@@ -4076,8 +4105,17 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       if (!commitOid) {
         return false;
       }
+      const blocked = yield* RestoreKeepsUnreadable.findFilesAbove(skipped, (folders) =>
+        execute({
+          operation,
+          cwd,
+          args: ["ls-tree", "-z", commitOid, "--", ...folders],
+          maxOutputBytes: WORKSPACE_FILES_MAX_OUTPUT_BYTES,
+          outputMode: "error",
+        }),
+      );
       // Folders with checkpoints of their own are another restore's to change.
-      const scope = [".", ...excludedPathspecs(input.excludePaths)];
+      const scope = [".", ...excludedPathspecs([...input.excludePaths, ...blocked])];
 
       // Restoring away the last tracked file can remove a nested workspace directory.
       const recreateWorkspace = fileSystem.makeDirectory(input.cwd, { recursive: true }).pipe(
@@ -4188,6 +4226,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
                   .restoreCheckpoint({
                     cwd,
                     checkpointRef: input.checkpointRef,
+                    unreadableIn,
                     fallbackToHead: false,
                   })
                   .pipe(
@@ -4205,7 +4244,8 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       });
 
       const checkpointIgnores = yield* Effect.cached(
-        listIgnoredAtCheckpoint(operation, input.cwd, commitOid, input.excludePaths, prepared),
+        // Also by an ignore file that is left alone: one that is locked now hides nothing.
+        listIgnoredAtCheckpoint(operation, input.cwd, commitOid, asked.excludePaths, prepared),
       );
       // Right after an exact capture, the two trees and the prepared rewrites name every path to
       // change, so the restore need not scan the whole repository.
@@ -4267,7 +4307,8 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           prepared.cleanDryRunDirs === undefined ||
           linked ||
           diff?.stdoutTruncated ||
-          keptEnvFiles.size > 0
+          keptEnvFiles.size > 0 ||
+          skipped.length > 0
             ? undefined
             : CheckpointTargetedRestore.planTargetedRestore({
                 diff: diff?.stdout ?? "",
@@ -4578,10 +4619,17 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       }
       // No checkpoint holds an ignored .env, and restoring .gitignore can make one look like any
       // new file, now or at the next restore. So env files stay, even one that the turn made.
+      const keepUntracked = [
+        ...KEEP_ENV_FILES,
+        ...RestoreKeepsUnreadable.keepWhenCleaning(skipped, prepared?.prefix),
+        "--",
+        ".",
+        ...excludedPathspecs(asked.excludePaths),
+      ];
       const clean = execute({
         operation,
         cwd: input.cwd,
-        args: [...longPaths, "clean", "-fd", ...keepDeviceFiles, ...KEEP_ENV_FILES, "--", ...scope],
+        args: [...longPaths, "clean", "-fd", ...keepDeviceFiles, ...keepUntracked],
         env: { LC_ALL: "C" },
         allowNonZeroExit: true,
         onSpawn,
@@ -4600,15 +4648,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         const remaining = yield* execute({
           operation,
           cwd: input.cwd,
-          args: [
-            ...longPaths,
-            "clean",
-            "-dn",
-            ...keepDeviceFiles,
-            ...KEEP_ENV_FILES,
-            "--",
-            ...scope,
-          ],
+          args: [...longPaths, "clean", "-dn", ...keepDeviceFiles, ...keepUntracked],
           env: { LC_ALL: "C" },
         });
         if (/^Would remove /m.test(remaining.stdout)) {
