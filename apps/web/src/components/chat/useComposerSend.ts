@@ -1,4 +1,5 @@
 import * as Equal from "effect/Equal";
+import * as Predicate from "effect/Predicate";
 import { type M, useMessages, msg } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
@@ -58,6 +59,7 @@ import { type SetStateAction, useLayoutEffect, useRef } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import {
   isAtomCommandInterrupted,
+  isAtomCommandOutcomeUnknown,
   settlePromise,
   squashAtomCommandFailure,
   type AtomCommandResult,
@@ -1882,11 +1884,19 @@ export function useComposerSend(input: ComposerSendInput) {
       });
       // A restored draft clones its images, so the sent copies are no longer used.
       optimisticBlobPreviews.release(optimisticMessage);
-      if (
-        composerDraftHasUserContent(
-          useComposerDraftStore.getState().getComposerDraft(composerDraftTarget),
-        )
-      ) {
+      const fieldTaken = composerDraftHasUserContent(
+        useComposerDraftStore.getState().getComposerDraft(composerDraftTarget),
+      );
+      // Nobody looks at the field of a thread that is no longer on screen, or gone.
+      const unseen = !draftId && !isCurrentRouteThread();
+      // The check takes every dispatch error for an unknown outcome, but a refusal is an answer.
+      const unanswered =
+        isAtomCommandOutcomeUnknown(failure) &&
+        !Predicate.isTagged(
+          squashAtomCommandFailure(failure),
+          "OrchestrationV2DispatchCommandError",
+        );
+      if (fieldTaken || unseen) {
         // A draft typed meanwhile keeps the composer, so the failed text stays reachable here.
         const hasText = sendSnapshot.draftText.trim().length > 0;
         // Its attachments copy as context records, so pasting the message brings them back.
@@ -1942,12 +1952,14 @@ export function useComposerSend(input: ComposerSendInput) {
         toastManager.add(
           stackedThreadToast({
             type: "error",
-            title: isAtomCommandInterrupted(failure)
+            title: unanswered
               ? m(msg("Message may not have been sent"))
               : m(msg("Message not sent")),
-            description: hasText
-              ? m(msg("Your new draft was kept. Copy the failed message to send it again."))
-              : m(msg("Your new draft was kept.")),
+            description: unseen
+              ? sendSnapshot.draftText.trim() || undefined
+              : hasText
+                ? m(msg("Your new draft was kept. Copy the failed message to send it again."))
+                : m(msg("Your new draft was kept.")),
             // The toast holds the only trace of the failed message, so it stays until dismissed.
             timeout: 0,
             data: { hideCopyButton: true },
@@ -1990,7 +2002,8 @@ export function useComposerSend(input: ComposerSendInput) {
               : {}),
           }),
         );
-      } else {
+      }
+      if (!fieldTaken) {
         const retryComposerImages = restoreComposerDraft(composerDraftTarget, sendSnapshot);
         if (wasFollowUpDraft) markFollowUpDraft(composerDraftTarget);
         const cursor = collapseExpandedComposerCursor(
