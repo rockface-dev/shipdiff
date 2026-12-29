@@ -5,6 +5,7 @@ import {
   changeRequestTerminologyFor,
   createVcsStatusRevalidationAtomFamily,
   type DefaultBranchConfirmableAction,
+  gitActionDoneTitle,
   type GitActionRequestInput,
   requiresDefaultBranchConfirmation,
   type RunVcsStackedActionInput,
@@ -146,8 +147,8 @@ function showResult(title: string, description?: string, prUrl?: string, onOpen?
   setTimeout(dismiss, RESULT_DISMISS_MS);
 }
 
-function showFailure(message: string) {
-  void showAlert(m(msg("Git action failed")), message);
+function showFailure(message: string, title = m(msg("Git action failed"))) {
+  void showAlert(title, message);
 }
 
 function failureMessage(result: AtomCommandResult<unknown, unknown>, fallback: string): string {
@@ -213,7 +214,10 @@ async function mutate<T>(
           execute,
         );
   if (AsyncResult.isFailure(result)) {
-    showFailure(failureMessage(result, m(msg("Git action failed."))));
+    showFailure(
+      failureMessage(result, m(msg("Git action failed."))),
+      gitActionDoneTitle(result, m) ?? undefined,
+    );
     return null;
   }
   return result.value;
