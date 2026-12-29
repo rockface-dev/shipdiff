@@ -5,6 +5,7 @@ import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { recordingFile } from "../files/voiceWaveform";
 import { attachStoredVoiceRecording } from "./attachStoredVoiceRecording";
 import { readVoiceRecording, saveVoiceRecording } from "../../lib/voiceRecordingStore";
+import { savePastedTexts } from "../../lib/pastedTextStore";
 import { VoiceInputSetup } from "./VoiceInputSetup";
 import { useComposerTypingGuard } from "./useComposerTypingGuard";
 import { insertAttachmentReferencesForDraft } from "./composerAttachmentReferences";
@@ -1303,6 +1304,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         }
       });
     }
+    savePastedTexts(composerFiles);
     if (!attachmentUploadsCapabilityKnown) {
       return cancel;
     }
