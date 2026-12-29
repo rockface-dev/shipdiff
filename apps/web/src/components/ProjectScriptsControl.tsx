@@ -1,7 +1,7 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { ThreadDetailsControl } from "./chat/ThreadDetailsControl";
 import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ProjectScript } from "@t3tools/contracts/project";
 import type { T3ProjectFileScript } from "@t3tools/contracts/t3ProjectFile";
 import { useAtomValue } from "@effect/atom-react";
@@ -20,6 +20,7 @@ import { textDirection } from "~/textDirection";
 import { shortcutLabelForCommand } from "~/keybindings";
 import { serverEnvironment } from "~/state/server";
 import { readEnvironmentScope } from "~/state/session";
+import { newActionRequest } from "./keptAction";
 import {
   EMPTY_PROJECT_SCRIPT_INPUT,
   editorRequestForScript,
@@ -61,6 +62,7 @@ const NO_FILE_SCRIPTS: ReadonlyArray<T3ProjectFileScript> = [];
 interface ProjectScriptsControlProps {
   displayMode?: "toolbar" | "panel";
   environmentId: EnvironmentId;
+  projectId: ProjectId;
   scripts: ReadonlyArray<ProjectScript>;
   fileScripts?: ReadonlyArray<T3ProjectFileScript>;
   onActionsMenuOpen?: () => void;
@@ -81,6 +83,7 @@ interface ProjectScriptsControlProps {
 export default function ProjectScriptsControl({
   displayMode = "toolbar",
   environmentId,
+  projectId,
   scripts,
   fileScripts = NO_FILE_SCRIPTS,
   onActionsMenuOpen,
@@ -125,7 +128,7 @@ export default function ProjectScriptsControl({
 
   const openAddDialog = () => {
     editorRequestIdRef.current += 1;
-    setEditorRequest({ scriptId: null, initial: EMPTY_PROJECT_SCRIPT_INPUT });
+    setEditorRequest(newActionRequest(`${environmentId}:${projectId}`, EMPTY_PROJECT_SCRIPT_INPUT));
   };
 
   const openEditDialog = (script: ProjectScript) => {
