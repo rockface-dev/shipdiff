@@ -5075,6 +5075,7 @@ export const make = Effect.gen(function* () {
       const progress = yield* createProgressEmitter(input, options);
       const currentPhase = yield* Ref.make<Option.Option<GitActionProgressPhase>>(Option.none());
       const createdBranch = yield* Ref.make<string | undefined>(undefined);
+      const done: GitActionProgressPhase[] = [];
       const wantsPr = input.action === "create_pr" || input.action === "commit_push_pr";
       // A feature branch moves the checkout on purpose; otherwise later steps keep the same branch.
       const stepBranch = input.featureBranch ? undefined : input.expectedBranch;
@@ -5242,6 +5243,7 @@ export const make = Effect.gen(function* () {
           textGenerationSettings,
         } = yield* options?.withLocalChanges ? options.withLocalChanges(prepare()) : prepare();
         const { indexSyncFailed, ...commit } = { indexSyncFailed: false, ...commitStep };
+        if (commit.status === "created") done.push("commit");
 
         const push = wantsPush
           ? yield* progress
@@ -5262,6 +5264,7 @@ export const make = Effect.gen(function* () {
                 ),
               )
           : { status: "skipped_not_requested" as const };
+        if (push.status === "pushed") done.push("push");
 
         const pr = wantsPr
           ? yield* progress
@@ -5324,6 +5327,7 @@ export const make = Effect.gen(function* () {
             yield* progress.emit({
               kind: "action_failed",
               phase: Option.getOrNull(phase),
+              ...(done.length > 0 ? { done } : {}),
               message: error.message,
               ...(branch !== undefined ? { createdBranch: branch } : {}),
             });
