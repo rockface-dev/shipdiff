@@ -11,6 +11,7 @@ import {
   managedPolicyDeniedMessage,
   managedRuntimeModeDenial,
 } from "@t3tools/contracts/managedPolicy";
+import { isRuntimeModeAbove } from "@t3tools/contracts/providerPolicy";
 import {
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
   type OrchestrationV2Run,
@@ -2585,9 +2586,17 @@ export const layer = Layer.effect(
       }
       // Preserve a concurrent toggle or departure disable on an unrelated edit.
       const enabled =
-        initial?.enabled === input.enabled && existingTask !== null
+        existingTask !== null &&
+        (initial?.enabled === input.enabled || input.unedited?.includes("enabled") === true)
           ? existingTask.enabled
           : input.enabled;
+      // An unedited mode may be an old one: it can lower the task's mode, never raise it.
+      const runtimeMode =
+        existingTask !== null &&
+        input.unedited?.includes("runtimeMode") === true &&
+        isRuntimeModeAbove(input.runtimeMode, existingTask.runtimeMode)
+          ? existingTask.runtimeMode
+          : input.runtimeMode;
       if (enabled && input.schedule.type === "webhook" && webhookPolicyBlock !== undefined) {
         return yield* taskError(webhookPolicyBlock, { taskId: id });
       }
@@ -2606,7 +2615,7 @@ export const layer = Layer.effect(
       // the save consumes a webhook secret.
       const modeDenial =
         enabled && threadId === null
-          ? managedRuntimeModeDenial(managedPolicy.summary, input.runtimeMode)
+          ? managedRuntimeModeDenial(managedPolicy.summary, runtimeMode)
           : undefined;
       if (modeDenial !== undefined) return yield* taskError(modeDenial, { taskId: id });
       // Keep the existing next_run_at when the schedule itself is untouched:
@@ -2697,7 +2706,7 @@ export const layer = Layer.effect(
         sendMode: input.sendMode ?? existingTask?.sendMode ?? "queue",
         workspaceStrategy: input.workspaceStrategy,
         modelSelection: input.modelSelection,
-        runtimeMode: input.runtimeMode,
+        runtimeMode,
         interactionMode: input.interactionMode,
         createdBy: existingTask?.createdBy ?? initial?.createdBy ?? input.createdBy ?? "user",
         creationSource: input.creationSource ?? "web",
