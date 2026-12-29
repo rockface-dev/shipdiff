@@ -119,6 +119,7 @@ import { isMacPlatform } from "~/lib/utils";
 import { readLocalApi } from "../localApi";
 import { configuredHostedAppUrl } from "../hostedPairing";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
+import { tellStoppedDelete, threadNameLines } from "./sidebar/bulkDelete";
 import { SidebarFolderDrop } from "./sidebar/SidebarFolderDrop";
 import {
   pickableProjectGroups,
@@ -3331,6 +3332,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   other: part`Delete ${{ count }} threads?`,
                 },
               )}`,
+              ...threadNameLines(selectedThreads),
               gt`This permanently clears conversation history for these threads.`,
               ...deletedTaskLines(
                 threadKeys.flatMap((key) => parseScopedThreadKey(key) ?? []),
@@ -3372,7 +3374,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             description: thrownErrorMessage(firstError, messages) ?? gt`An error occurred.`,
           }),
         );
-      }
+      } else tellStoppedDelete(deletedThreadKeys.size, count, messages);
       removeFromSelection(
         getThreadKeysToDeselectAfterDelete(selectedThreadKeys, deletedThreadKeys, (threadKey) => {
           const threadRef = parseScopedThreadKey(threadKey);
