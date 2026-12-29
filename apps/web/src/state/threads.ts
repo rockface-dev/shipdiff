@@ -35,6 +35,7 @@ import { connectionAtomRuntime } from "../connection/runtime";
 import { serverEnvironment } from "./server";
 import { environmentShell } from "./shell";
 import { environmentPresentations } from "./presentation";
+import { keepUntilAnswered } from "./waitingMessages";
 
 export const threadFamilies = createThreadFamilyAtoms(
   connectionAtomRuntime,
@@ -57,7 +58,7 @@ export const environmentThreadDetails = createEnvironmentThreadDetailAtoms(
 
 // The host can finish a message's run before its dispatch reply arrives. An ended run proves the
 // host took the message, so the send settles instead of holding the composer and the thread's queue.
-export const startComposerTurn: typeof threadEnvironment.startTurn = {
+const startTurnUntilRunEnds: typeof threadEnvironment.startTurn = {
   label: threadEnvironment.startTurn.label,
   run: (registry, target) => {
     const dispatch = threadEnvironment.startTurn.run(registry, target);
@@ -85,6 +86,10 @@ export const startComposerTurn: typeof threadEnvironment.startTurn = {
     return Effect.raceFirst(dispatch, runEnded);
   },
 };
+export const startComposerTurn = keepUntilAnswered(
+  startTurnUntilRunEnds,
+  environmentThreadDetails.stateAtom,
+);
 
 export const environmentThreadShells = createEnvironmentThreadShellAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
