@@ -3,7 +3,7 @@ import { type M, useMessages, msg } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
 import {
-  isClearComposerCommand,
+  clearComposerCommandRest,
   isForkComposerCommand,
   parseSideChatCommand,
 } from "@t3tools/shared/composerTrigger";
@@ -1051,10 +1051,15 @@ export function useComposerSend(input: ComposerSendInput) {
       composerThreadContexts.length === 0 &&
       composerEnvironmentContexts.length === 0 &&
       replyTo === null;
-    if (freshSessionAvailable && composerHoldsOnlyText && isClearComposerCommand(trimmed)) {
+    const clearRest =
+      freshSessionAvailable && composerHoldsOnlyText
+        ? clearComposerCommandRest(trimmed, ctxSelectedProvider)
+        : null;
+    if (clearRest !== null) {
       armFreshSession(routeThreadKey);
       clearComposerDraftContent(composerDraftTarget);
-      writeToEditor("");
+      setComposerDraftPrompt(composerDraftTarget, clearRest);
+      writeToEditor(clearRest);
       return;
     }
     // Read once: an arm made while this send is in flight belongs to the next message.

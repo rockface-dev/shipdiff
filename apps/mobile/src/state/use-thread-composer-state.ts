@@ -112,7 +112,7 @@ import {
   useComposerDraft,
   useComposerDraftSettings,
 } from "./use-composer-drafts";
-import { isClearComposerCommand, parseSideChatCommand } from "@t3tools/shared/composerTrigger";
+import { clearComposerCommandRest, parseSideChatCommand } from "@t3tools/shared/composerTrigger";
 import { orchestrationV2WorktreePending } from "@t3tools/shared/orchestrationV2ThreadError";
 import {
   compactionBlocksSteering,
@@ -854,6 +854,10 @@ export function useThreadComposerState(input: {
       }
       return null;
     }
+    const provider = serverConfig?.providers.find(
+      (entry) => entry.instanceId === modelSelection.instanceId,
+    );
+    const clearRest = clearComposerCommandRest(text, provider?.driver);
     // A redirect's text answers its approval, so /clear there is that text, not the command.
     if (
       beforeDispatch === undefined &&
@@ -861,10 +865,11 @@ export function useThreadComposerState(input: {
       thread.latestRun != null &&
       attachments.length === 0 &&
       draft.context === undefined &&
-      isClearComposerCommand(text)
+      clearRest !== null
     ) {
       setFreshSessionPending(threadKey, true);
       clearComposerDraftContent(threadKey);
+      setComposerDraftText(threadKey, clearRest);
       return null;
     }
 
@@ -872,9 +877,6 @@ export function useThreadComposerState(input: {
       alertModelUnavailable();
       return null;
     }
-    const provider = serverConfig?.providers.find(
-      (entry) => entry.instanceId === modelSelection.instanceId,
-    );
     const feedbackCommand =
       attachments.length === 0 && provider?.driver === "codex"
         ? parseCodexFeedbackCommand(text)

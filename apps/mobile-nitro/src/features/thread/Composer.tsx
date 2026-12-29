@@ -66,7 +66,7 @@ import {
 } from "@t3tools/shared/composerInlineTokens";
 import {
   type ComposerTrigger,
-  isClearComposerCommand,
+  clearComposerCommandRest,
   isForkComposerCommand,
   isTriggerAtPromptStart,
   parseSideChatCommand,
@@ -1238,6 +1238,7 @@ export const Composer = memo(function Composer(props: {
     codexFeedback: local.codexFeedback && !redirectsApproval,
     fork: local.handlesFork,
     freshSession: local.offersFreshSession && !redirectsApproval,
+    driver: local.provider?.driver,
   });
   const presentation = resolveComposerSendPresentation(
     {
@@ -1335,15 +1336,17 @@ export const Composer = memo(function Composer(props: {
         return;
       }
     }
+    const clearRest = clearComposerCommandRest(text, local.provider?.driver);
     if (
       threadCommand &&
       local.offersFreshSession &&
       sending.length === 0 &&
       records.length === 0 &&
-      isClearComposerCommand(text)
+      clearRest !== null
     ) {
       setFreshSessionPending(composerKey, true);
       clearDraft();
+      replaceDraft(clearRest);
       return;
     }
     const feedbackCommand =

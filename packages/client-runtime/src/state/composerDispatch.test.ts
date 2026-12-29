@@ -69,6 +69,8 @@ it("treats only the commands the composer runs itself as local", () => {
     expect(composerRunsDraftLocally({ ...all, text })).toBe(true);
     expect(composerRunsDraftLocally({ ...none, text })).toBe(false);
   }
+  expect(composerRunsDraftLocally({ ...all, text: "/new", driver: "claudeAgent" })).toBe(true);
+  expect(composerRunsDraftLocally({ ...all, text: "/new", driver: "codex" })).toBe(false);
   expect(composerRunsDraftLocally({ ...all, text: "fix the bug" })).toBe(false);
   expect(composerRunsDraftLocally({ ...all, holdsOnlyText: false, text: "/clear" })).toBe(false);
   expect(composerRunsDraftLocally({ ...all, holdsOnlyText: false, text: "/side why?" })).toBe(true);
