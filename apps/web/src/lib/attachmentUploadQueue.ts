@@ -39,6 +39,7 @@ import { assetEnvironment } from "../state/assets";
 import { attachmentEnvironment } from "../state/attachments";
 import { readEnvironmentScope, readPreparedConnection } from "../state/session";
 import type { AttachmentUploadState, ReadyAttachmentUpload } from "./attachmentUploadState";
+import { readKeptPicture } from "./keptPictures";
 import { forgetVoiceRecording, readVoiceRecording } from "./voiceRecordingStore";
 
 const UPLOAD_STALL_TIMEOUT_MS = 5 * 60_000;
@@ -269,6 +270,9 @@ const uploadJob = Effect.fn("WebAttachmentUploads.upload")(function* (job: Uploa
   if (!mimeType) return yield* failUpload(job, msg("Unsupported image type"));
   if (!file && job.image.type === "file") {
     file = yield* Effect.promise(() => readVoiceRecording(job.image));
+  }
+  if (job.image.type === "image" && file?.size === 0) {
+    file = yield* Effect.promise(() => readKeptPicture(job.image));
   }
   if (!file) return yield* failUpload(job, msg("Original file is no longer available"));
   if (!canOperate(job.environmentId)) {
