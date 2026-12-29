@@ -11,6 +11,7 @@ import type { Dispatch } from "react";
 import type { ComposerThreadTarget, DraftSessionState } from "../../composerDraftStore";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { useApplyThreadModelPick } from "./useApplyThreadModelPick";
+import { pickThreadAccessMode } from "../../state/threadAccessMode";
 import type { deriveThreadStructureRuntime } from "@t3tools/client-runtime/state/thread-execution";
 import { type SetStateAction } from "react";
 import { useNavigate } from "@tanstack/react-router";
@@ -100,7 +101,11 @@ export function useComposerSelection(input: ComposerSelectionInput) {
   const handleRuntimeModeChange = (mode: RuntimeMode) => {
     if (mode === runtimeMode) return;
     cancelHeldComposerSend(composerTargetKey(composerDraftTarget));
-    setComposerDraftRuntimeMode(composerDraftTarget, mode);
+    if (!isLocalDraftThread && activeThread) {
+      void pickThreadAccessMode({ environmentId, threadId: activeThread.id }, mode);
+    } else {
+      setComposerDraftRuntimeMode(composerDraftTarget, mode);
+    }
     if (isLocalDraftThread) {
       setDraftThreadContext(composerDraftTarget, { runtimeMode: mode });
     }
