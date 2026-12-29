@@ -105,6 +105,7 @@ import {
   canSuggestPrompt,
   offerablePromptSuggestion,
 } from "@t3tools/provider-core/server/promptSuggestion";
+import { acpApprovalPrompt, acpRequestFileChange } from "./approvalFileChange.ts";
 import {
   makeAcpMcpOverAcpBridge,
   toAcpRequestError,
@@ -8872,6 +8873,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           params: EffectAcpSchema.RequestPermissionRequest,
           generation: number,
           transportRequestId: string,
+          fileChange: () => ReturnType<typeof acpRequestFileChange>,
         ) {
           yield* closeTextStreams(context);
           const parsed = parsePermissionRequest(params);
@@ -8900,7 +8902,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           const now = yield* DateTime.now;
           const nodeId = idAllocator.derive.approvalNode({ requestId });
           const requestKind = presentation?.requestKind ?? providerRequestKind(parsed.kind);
-          const prompt = presentation?.prompt ?? parsed.detail;
+          const prompt = presentation?.prompt ?? acpApprovalPrompt(parsed, params.toolCall);
           const nativeItemRef = { driver, nativeId: nativeRequestId, strength: "weak" as const };
           const ordinal = yield* resolveItemOrdinal(
             context,
@@ -8957,6 +8959,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             requestKind,
             ...(prompt === undefined ? {} : { prompt }),
             ...(approvalOptions === undefined ? {} : { options: approvalOptions }),
+            ...(requestKind === "file-change" ? fileChange() : {}),
           };
           yield* Ref.update(pendingRuntimeRequests, (current) => {
             const updated = new Map(current);
@@ -9937,6 +9940,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   }
                   const approvalContext = yield* activeContext;
                   yield* applySteerBoundaryPermissionRequest(approvalContext, params);
+                  const tools =
+                    params.sessionId === (yield* Ref.get(activeSessionId))
+                      ? approvalContext.tools
+                      : new Map<string, AcpToolCallState>();
                   return {
                     _tag: "Pending" as const,
                     pending: yield* beginApprovalRequest(
@@ -9944,6 +9951,15 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                       params,
                       handlerGeneration,
                       transportRequestId,
+                      () =>
+                        acpRequestFileChange({
+                          driver,
+                          request: nativeParams,
+                          named: policyRequest(tools.get(params.toolCall.toolCallId)).toolCall,
+                          tools,
+                          unread: (id) => unreadToolCalls.has(params.sessionId, id),
+                          cwd: approvalContext.input.runtimePolicy.cwd,
+                        }),
                     ),
                   };
                 }),
