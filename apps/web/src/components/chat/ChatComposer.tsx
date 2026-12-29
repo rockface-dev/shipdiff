@@ -314,6 +314,7 @@ import {
   resolveComposerMenuActiveItemId,
   useComposerMenuActiveItemId,
 } from "./composerMenuHighlight";
+import { isSlashDescriptionHit } from "./slashDescriptionHit";
 import { buildPullRequestReferenceContext } from "../pullRequest/pullRequestDetail.logic";
 import { getComposerPromptInjectionState, getComposerReasoningStep } from "./composerProviderState";
 import { readPromptUltrathink } from "./TraitsPicker";
@@ -719,15 +720,17 @@ function ComposerMenuPromptEditor({
   highlight,
   suggestions,
   searchKey,
+  marksFirst,
   suggestionListId,
   ...editor
 }: Omit<ComposerPromptEditorProps, "activeSuggestionId" | "suggestionListId"> & {
   highlight: ComposerMenuHighlight;
   suggestions: ReadonlyArray<ComposerCommandItem>;
   searchKey: string | null;
+  marksFirst: boolean;
   suggestionListId: string;
 }) {
-  const activeItemId = useComposerMenuActiveItemId(highlight, suggestions, searchKey);
+  const activeItemId = useComposerMenuActiveItemId(highlight, suggestions, searchKey, marksFirst);
   return (
     <ComposerPromptEditor
       {...editor}
@@ -1685,11 +1688,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const composerMenuSearchKey = composerTrigger
     ? `${composerSessionKey}:${composerTrigger.kind}:${composerTrigger.query.trim().toLowerCase()}`
     : null;
+  const marksFirstMenuItem = !isSlashDescriptionHit(composerTrigger, composerMenuItems[0]);
   /** Reads past the last render: a key can follow the highlight before React commits it. */
   const readActiveComposerMenuItemId = () =>
     resolveComposerMenuActiveItemId({
       items: composerMenuItems,
       currentSearchKey: composerMenuSearchKey,
+      marksFirst: marksFirstMenuItem,
       ...composerMenuHighlight.getState(),
     });
 
@@ -5496,6 +5501,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   emptyStateText={composerMenuEmptyState}
                   highlight={composerMenuHighlight}
                   searchKey={composerMenuSearchKey}
+                  marksFirst={marksFirstMenuItem}
                   onSelect={onSelectComposerItemStable}
                   onDismiss={onDismissComposerMenuStable}
                 />
@@ -5535,6 +5541,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     highlight={composerMenuHighlight}
                     suggestions={composerSuggestionsVisible ? composerMenuItems : NO_SUGGESTIONS}
                     searchKey={composerMenuSearchKey}
+                    marksFirst={marksFirstMenuItem}
                     draftKey={composerDraftTargetKey}
                     answeringQuestion={activePendingProgress !== null}
                     // Switching threads lands focus here, so the label names the thread.

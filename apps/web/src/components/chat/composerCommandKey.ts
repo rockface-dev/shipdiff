@@ -19,6 +19,7 @@ import {
   isComposerMenuShown,
 } from "../../composer-logic";
 import { promptSuggestionToAccept } from "./usePromptSuggestion";
+import { isSlashDescriptionHit } from "./slashDescriptionHit";
 import type {
   EnvironmentContextRecord,
   ThreadContextRecord,
@@ -301,7 +302,10 @@ export function composerCommandKeyHandler(input: {
       if (key === "Enter" || key === "Tab") {
         const activeItemId = readActiveComposerMenuItemId();
         const selectedItem =
-          currentItems.find((item) => item.id === activeItemId) ?? currentItems[0];
+          currentItems.find((item) => item.id === activeItemId) ??
+          (key === "Tab" || !isSlashDescriptionHit(trigger, currentItems[0])
+            ? currentItems[0]
+            : undefined);
         if (selectedItem) {
           onSelectComposerItem(selectedItem);
           return true;

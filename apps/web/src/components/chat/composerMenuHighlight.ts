@@ -21,6 +21,8 @@ export function resolveComposerMenuActiveItemId(input: {
   highlightedItemId: string | null;
   currentSearchKey: string | null;
   highlightedSearchKey: string | null;
+  /** False when the first row is shown but must not be taken for what was typed. */
+  marksFirst?: boolean | undefined;
 }): string | null {
   if (input.items.length === 0) {
     return null;
@@ -34,15 +36,16 @@ export function resolveComposerMenuActiveItemId(input: {
     return input.highlightedItemId;
   }
 
-  return input.items[0]?.id ?? null;
+  return input.marksFirst === false ? null : (input.items[0]?.id ?? null);
 }
 
 export function useComposerMenuActiveItemId(
   highlight: ComposerMenuHighlight,
   items: ReadonlyArray<{ id: string }>,
   currentSearchKey: string | null,
+  marksFirst?: boolean,
 ) {
   return useStore(highlight, (state) =>
-    resolveComposerMenuActiveItemId({ items, currentSearchKey, ...state }),
+    resolveComposerMenuActiveItemId({ items, currentSearchKey, marksFirst, ...state }),
   );
 }
