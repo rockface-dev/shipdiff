@@ -58,6 +58,7 @@ import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
 import { checkpointRefForScopeOrdinal } from "./orchestration-v2/CheckpointService.ts";
+import { isScopeOfMovedThread } from "./orchestration-v2/deletedThreadWork.ts";
 import { providerThreadLogPath } from "./provider/EventNdjsonLogger.ts";
 import * as PendingSettleScripts from "./orchestration-v2/PendingSettleScripts.ts";
 import * as ThreadCommandExecutor from "./orchestration-v2/ThreadCommandExecutor.ts";
@@ -3300,6 +3301,7 @@ const make = Effect.gen(function* () {
             DELETE FROM orchestration_v2_projection_checkpoint_scopes
             WHERE ${sql.in("scope_id", batch)}
               AND ${stillDeleted("orchestration_v2_projection_checkpoint_scopes")}
+              AND NOT ${isScopeOfMovedThread(sql)}
           `;
         }),
       );
