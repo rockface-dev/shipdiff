@@ -1,5 +1,5 @@
 import {
-  isClearComposerCommand,
+  clearComposerCommandRest,
   isForkComposerCommand,
   parseSideChatCommand,
 } from "@t3tools/shared/composerTrigger";
@@ -75,6 +75,8 @@ export function composerRunsDraftLocally(input: {
   readonly usageLimits: boolean;
   readonly codexFeedback: boolean;
   readonly freshSession: boolean;
+  /** The selected provider's driver; Claude has more names for `/clear`. */
+  readonly driver?: string | null | undefined;
   readonly fork: boolean;
 }): boolean {
   if (input.sideChat && parseSideChatCommand(input.text) !== null) return true;
@@ -84,6 +86,6 @@ export function composerRunsDraftLocally(input: {
     (input.usageLimits && isUsageLimitsCommand(input.text)) ||
     (input.codexFeedback && parseCodexFeedbackCommand(commandText) !== null) ||
     (input.fork && isForkComposerCommand(commandText)) ||
-    (input.freshSession && isClearComposerCommand(commandText))
+    (input.freshSession && clearComposerCommandRest(commandText, input.driver) !== null)
   );
 }
