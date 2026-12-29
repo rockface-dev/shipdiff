@@ -78,6 +78,7 @@ import {
   ThreadPullRequestWatch,
   PullRequestWatchUntil,
 } from "./threadPullRequest.ts";
+import { ProviderApprovalFileChange } from "./approvalFileChange.ts";
 import {
   ProviderApprovalDecision,
   ProviderApprovalFullAccessOverride,
@@ -2437,6 +2438,7 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       fullAccessOverride: Schema.optional(ProviderApprovalFullAccessOverride),
       appName: Schema.optional(Schema.String),
       pushHooks: Schema.optional(ProviderApprovalPushHooks),
+      fileChange: Schema.optional(ProviderApprovalFileChange),
       options: Schema.optional(Schema.Array(ProviderApprovalOption)),
     }),
     Schema.Struct({
