@@ -114,6 +114,8 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
         movedSubagentBranches: _movedSubagentBranches,
         // The source's rewind is not the fork's to wait on.
         rollbackRequestId: _rollbackRequestId,
+        // A stricter mode kept for the source's next message holds here from the first one.
+        nextRuntimeMode,
         // A side chat or a hidden fork joins no group, and no fork does while Thread groups is off.
         group: _group,
         ...inherited
@@ -121,6 +123,7 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
       const contextThreadId = input.sideChat ? null : sideChatContextThreadId(sourceLineage);
       const targetThread: OrchestrationV2AppThread = {
         ...inherited,
+        runtimeMode: nextRuntimeMode ?? inherited.runtimeMode,
         ...(input.group === undefined ? {} : { group: input.group }),
         // PR context follows the conversation; watches and review ownership stay with the source.
         pullRequests: input.sourceProjection.thread.pullRequests?.map(
