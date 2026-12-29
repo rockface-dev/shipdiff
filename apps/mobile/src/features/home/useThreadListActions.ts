@@ -42,6 +42,7 @@ import {
   createThreadMovePlanner,
   threadDropLifecycle,
 } from "../threads/threadOrder";
+import { confirmArchive } from "./confirm-archive";
 import { threadCanArchive } from "./threadArchive";
 import { resolveThreadTitleRename } from "../threads/thread-title-rename";
 import { useStableCallback } from "../../lib/useStableCallback";
@@ -348,7 +349,9 @@ export function useThreadListActions(): {
   const titleRegenerationInFlightThreadKeys = useRef(new Set<string>());
   const bulkDeleteInFlight = useRef(false);
 
-  const archiveThread = (thread: EnvironmentThreadShell) => executeAction("archive", thread);
+  // The thread can start to work while the question is open, so the guard reads its row afterwards.
+  const archiveThread = async (thread: EnvironmentThreadShell) =>
+    (await confirmArchive([thread], m)) && executeAction("archive", liveThread(thread));
   const runUndoPlan = async (
     thread: EnvironmentThreadShell,
     action: "Settled" | "Snoozed" | "Unpinned",
@@ -1577,6 +1580,7 @@ export function useThreadListActions(): {
   };
 
   const archiveThreads = async (inputThreads: ReadonlyArray<EnvironmentThreadShell>) => {
+    if (!(await confirmArchive(inputThreads, m))) return 0;
     const threads = deduplicateLiveThreads(inputThreads);
     if (threads.length === 0) return 0;
     const failures: string[] = [];
