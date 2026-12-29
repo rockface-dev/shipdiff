@@ -4,6 +4,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { connectionStatusTitle } from "@t3tools/client-runtime/connection";
 import { isServerConfigPending } from "@t3tools/client-runtime/state/shared-settings";
 import { scheduledTaskDestinationRows } from "@t3tools/client-runtime/scheduled-task-destination";
+import { uneditedTaskAccess } from "@t3tools/client-runtime/scheduled-task-draft-rebase";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import {
@@ -1916,7 +1917,13 @@ function ScheduledTaskEditorForm({
               startFromOrigin: draft.startFromOrigin,
             };
     const input: ScheduledTaskUpsertInput = {
-      ...(draft.editingId ? { id: draft.editingId as ScheduledTaskId, requireExisting: true } : {}),
+      ...(draft.editingId
+        ? {
+            id: draft.editingId as ScheduledTaskId,
+            requireExisting: true,
+            ...uneditedTaskAccess(base, draft),
+          }
+        : {}),
       title: draft.title.trim(),
       prompt: draft.prompt.trim(),
       enabled: draft.enabled,
