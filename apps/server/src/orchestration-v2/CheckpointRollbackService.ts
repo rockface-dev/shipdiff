@@ -309,6 +309,7 @@ export const layer: Layer.Layer<
         projections,
         projects,
         path,
+        restoredTo: checkpoint.capturedAt,
       });
       const sharedWorkspace = () =>
         new CheckpointRollbackExecutionError({
