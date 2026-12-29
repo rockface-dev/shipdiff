@@ -5423,6 +5423,29 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
     }),
   );
 
+  it.effect("local PR checkout refuses to leave a commit on no branch, until a branch has it", () =>
+    Effect.gen(function* () {
+      const { repoDir, manager, providerCalls } = yield* setUpLocalCheckoutPullRequest();
+      yield* runGit(repoDir, ["checkout", "--detach"]);
+      yield* runGit(repoDir, ["commit", "--allow-empty", "-m", "On no branch"]);
+      const commit = (yield* runGit(repoDir, ["rev-parse", "HEAD"])).stdout.trim();
+      const prepare = preparePullRequestThread(manager, {
+        cwd: repoDir,
+        reference: "91",
+        mode: "local",
+      });
+
+      const error = yield* prepare.pipe(Effect.flip);
+
+      expect(error.message).toContain(`in ${repoDir} is on no branch`);
+      expect((yield* runGit(repoDir, ["rev-parse", "HEAD"])).stdout.trim()).toBe(commit);
+      expect(providerCalls.some((call) => call.operation === "checkoutChangeRequest")).toBe(false);
+
+      yield* runGit(repoDir, ["branch", "kept"]);
+      expect(yield* prepare).toMatchObject({ branch: "feature/pr-safe" });
+    }),
+  );
+
   it.effect("local PR checkout refuses a diverged branch and keeps its extra commit", () =>
     Effect.gen(function* () {
       const { repoDir, manager, providerCalls } = yield* setUpLocalCheckoutPullRequest();
