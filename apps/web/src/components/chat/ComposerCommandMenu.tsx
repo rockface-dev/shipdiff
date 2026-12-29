@@ -147,13 +147,14 @@ export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
   emptyStateText?: string;
   highlight: ComposerMenuHighlight;
   searchKey: string | null;
+  marksFirst?: boolean;
   onSelect: (item: ComposerCommandItem) => void;
   onDismiss: () => void;
 }) {
   const gt = useGT();
   const m = useMessages();
-  const { highlight, searchKey } = props;
-  const activeItemId = useComposerMenuActiveItemId(highlight, props.items, searchKey);
+  const { highlight, searchKey, marksFirst } = props;
+  const activeItemId = useComposerMenuActiveItemId(highlight, props.items, searchKey, marksFirst);
   const listRef = useRef<HTMLDivElement>(null);
   const [scrollElement, setScrollElement] = useState<HTMLElement | null>(null);
   const highlightScrollTopRef = useRef<number | null>(null);
@@ -252,6 +253,7 @@ export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
       highlight={highlight}
       items={props.items}
       searchKey={searchKey}
+      marksFirst={marksFirst}
       index={index}
       itemCount={props.items.length}
       optionId={composerSuggestionOptionId(props.listId, item.id)}
@@ -359,19 +361,25 @@ function HighlightableMenuItem({
   highlight,
   items,
   searchKey,
+  marksFirst,
   ...row
 }: Omit<ComponentProps<typeof ComposerCommandMenuItem>, "isActive"> & {
   highlight: ComposerMenuHighlight;
   items: ReadonlyArray<ComposerCommandItem>;
   searchKey: string | null;
+  marksFirst: boolean | undefined;
 }) {
   const isActive = useStore(
     highlight,
     (state) =>
       // Only the picked row or the first can be active, so the others skip searching the list.
       (row.index === 0 || state.highlightedItemId === row.item.id) &&
-      resolveComposerMenuActiveItemId({ items, currentSearchKey: searchKey, ...state }) ===
-        row.item.id,
+      resolveComposerMenuActiveItemId({
+        items,
+        currentSearchKey: searchKey,
+        marksFirst,
+        ...state,
+      }) === row.item.id,
   );
   return <ComposerCommandMenuItem {...row} isActive={isActive} />;
 }
