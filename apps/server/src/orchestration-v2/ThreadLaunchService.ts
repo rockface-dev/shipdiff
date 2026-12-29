@@ -74,6 +74,7 @@ import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import { makeRequireUntouchedWorktree } from "./cancelledWorktree.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EventSink from "./EventSink.ts";
+import { recordBaseFallback } from "./launchBaseNotice.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -1080,6 +1081,14 @@ const make = Effect.gen(function* () {
         branch = worktree.refName;
         createdWorktreePath = worktreePath;
         createdBranch = branch;
+        if (runId !== null && !recordedBaseResolves && baseRefName !== requestedBaseRef) {
+          yield* recordBaseFallback(eventSink, ids, {
+            threadId,
+            runId,
+            requested: requestedBaseRef,
+            used: baseRefName,
+          });
+        }
         yield* setupTracker.update(threadId, (snapshot) => ({
           ...snapshot,
           worktreePath,
