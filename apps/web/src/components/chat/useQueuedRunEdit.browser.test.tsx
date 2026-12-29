@@ -763,6 +763,25 @@ describe("useQueuedRunEdit", () => {
   });
 
   it.each([
+    { left: "running", title: "Message sent without your edit", timeout: 0 },
+    { left: "cancelled", title: "Queued message is no longer queued", timeout: undefined },
+  ])("says what became of the edited message when its run is $left", async (expected) => {
+    const { hook } = setup();
+    await using _screen = await render(view(THREAD_A, "queued", hook));
+    await beginChangedEdit(hook);
+    using toast = vi.spyOn(toastManager, "add");
+
+    await act(() => setRuns(THREAD_A, expected.left));
+
+    expect(toast).toHaveBeenCalledTimes(1);
+    const shown = toast.mock.calls[0]![0];
+    expect(shown.title).toBe(expected.title);
+    expect(shown.timeout).toBe(expected.timeout);
+    expect(shown.description).toBe("Your unsaved edit was kept in the composer.");
+    expect(promptOf(THREAD_A)).toBe("changed");
+  });
+
+  it.each([
     {
       thread: THREAD_C,
       runStatus: "queued",
