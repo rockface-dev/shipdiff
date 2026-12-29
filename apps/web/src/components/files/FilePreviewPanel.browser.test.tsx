@@ -5,7 +5,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { StrictMode, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { cdp, userEvent } from "vite-plus/test/browser";
+import { cdp, page, userEvent } from "vite-plus/test/browser";
 import { act, fakeTimers, render } from "../../../test/render";
 import appCss from "~/index.css?inline";
 import { OwnerWindowContext } from "~/lib/ownerWindow";
@@ -896,6 +896,15 @@ describe("rendered Markdown task saves", () => {
     await act(async () => checkbox.click());
     expect(state.optimistic).toBeNull();
     expect(state.writeFile).not.toHaveBeenCalled();
+  });
+
+  it("says that the source of a file over 1 MB is read-only, and nothing for a smaller one", async () => {
+    using _settings = setup();
+    const notice = page.getByText("Files over 1 MB are read-only here.");
+    await using screen = await render(markdownPreview(true, "line\n", "big.txt"));
+    await expect.element(notice).toBeVisible();
+    await screen.rerender(markdownPreview(false, "line\n", "small.txt"));
+    await expect.element(notice).not.toBeInTheDocument();
   });
 
   it("still toggles and saves tasks from a complete read", async () => {
