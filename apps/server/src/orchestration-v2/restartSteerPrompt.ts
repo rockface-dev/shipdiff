@@ -9,6 +9,7 @@ import {
   type OrchestrationV2RunAttempt,
   withMessageSenderNote,
 } from "@t3tools/contracts/orchestrationV2";
+import { isRuntimeModeAbove, type RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { ProviderAdapterSessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
@@ -54,6 +55,7 @@ export const joinWaitingSteers = Effect.fn("ProviderTurnStartService.joinWaiting
     readonly promptText: string;
     readonly attachments: ReadonlyArray<ChatAttachment>;
     readonly session: ProviderAdapterSessionRuntime;
+    readonly runtimeMode: RuntimeMode;
   }) {
     const { run, session } = input;
     const store = yield* ProjectionStore.ProjectionStoreV2;
@@ -70,6 +72,10 @@ export const joinWaitingSteers = Effect.fn("ProviderTurnStartService.joinWaiting
       .filter((queued) => queued.steerWhenReadyRunId === run.id)
       .toSorted((a, b) => (a.queuePosition ?? a.ordinal) - (b.queuePosition ?? b.ordinal));
     if (waiting.length === 0) return { steers, promptText, attachments };
+    // The turn took its mode before this read; a stricter one chosen since is for a turn of its own.
+    if (isRuntimeModeAbove(input.runtimeMode, thread.nextRuntimeMode ?? thread.runtimeMode)) {
+      return { steers, promptText, attachments };
+    }
     const messages = yield* store.getMessagesById(
       run.threadId,
       waiting.map((queued) => queued.userMessageId),

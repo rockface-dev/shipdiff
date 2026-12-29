@@ -4701,6 +4701,7 @@ export const layer: Layer.Layer<
               promptText: userText,
               attachments: promptAttachments,
               session,
+              runtimeMode: projection.thread.runtimeMode,
             }).pipe(
               Effect.provideService(ProjectionStore.ProjectionStoreV2, projectionStore),
               // The run is already running; left queued, they are steered in once its turn starts.
