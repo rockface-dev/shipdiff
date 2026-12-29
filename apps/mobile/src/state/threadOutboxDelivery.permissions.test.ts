@@ -628,6 +628,33 @@ describe("settings of a message sent late", () => {
     expect(state.start.mock.calls[0]?.[0].input.runtimeMode).toBe("approval-required");
   });
 
+  it("sends no permission change beside a stricter one the server keeps", async () => {
+    setOperateGrant("secondary", true);
+    appAtomRegistry.set(state.threadShells, [
+      { ...state.thread, runtimeMode: "full-access", nextRuntimeMode: "approval-required" },
+    ]);
+    await state.manager.enqueue(message({ runtimeMode: "auto" }));
+    await runDrain();
+    expect(state.start).toHaveBeenCalledOnce();
+    expect(state.runtime).not.toHaveBeenCalled();
+  });
+
+  it("leaves a stricter permission that arrives while the message is confirmed", async () => {
+    setOperateGrant("secondary", true);
+    const confirming = vi.spyOn(state.manager, "confirmQueued").mockImplementationOnce(async () => {
+      appAtomRegistry.set(state.threadShells, [
+        { ...state.thread, nextRuntimeMode: "approval-required" },
+      ]);
+      return true;
+    });
+    await state.manager.enqueue(message({ runtimeMode: "auto-accept-edits" }));
+    await runDrain();
+    expect(confirming).toHaveBeenCalled();
+    confirming.mockRestore();
+    expect(state.start).toHaveBeenCalledOnce();
+    expect(state.runtime).not.toHaveBeenCalled();
+  });
+
   it("keeps a permission picked for the next message while this one was on its way", async () => {
     setOperateGrant("secondary", true);
     state.draftSettings = { runtimeMode: "auto" };

@@ -74,6 +74,15 @@ describe("resumeThread", () => {
     ]);
   });
 
+  it("leaves a stricter mode kept for the next message to the server", async () => {
+    const { calls, base } = setup();
+    const thread = { ...base.thread, nextRuntimeMode: "approval-required" } as const;
+    const older = { thread, runtimeMode: "auto" } as const;
+    await resumeThread({ ...base, ...older, resumableRunId: runId, queueHeld: false });
+
+    expect(calls.map((call) => call.command)).toEqual(["startTurn"]);
+  });
+
   it("resumes a held queue directly when no run needs continuing", async () => {
     const { calls, base } = setup();
     await resumeThread({ ...base, resumableRunId: null, queueHeld: true });
