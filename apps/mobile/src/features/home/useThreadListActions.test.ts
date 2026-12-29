@@ -33,6 +33,7 @@ const state = vi.hoisted(() => ({
     buttons?: { text: string; onPress?: () => void }[];
   }[],
   afterRequest: undefined as (() => void) | undefined,
+  whileAsked: undefined as (() => void) | undefined,
   unsettleValue: undefined as unknown,
   heldActions: new Map<string, Promise<void>>(),
 }));
@@ -62,6 +63,12 @@ vi.mock("../../components/ui/Dialog", () => ({
   alert: (title: string, _message: string, buttons?: { text: string; onPress?: () => void }[]) =>
     state.alerts.push({ title, buttons }),
   confirm: (dialog: { onConfirm: () => void; onCancel?: () => void }) => state.dialogs.push(dialog),
+}));
+vi.mock("./confirm-archive", () => ({
+  confirmArchive: async () => {
+    state.whileAsked?.();
+    return true;
+  },
 }));
 vi.mock("../archive/useArchivedThreadSnapshots", () => ({
   refreshArchivedThreadsForEnvironment: (environmentId: string) => {
@@ -252,6 +259,7 @@ beforeEach(() => {
   state.dialogs = [];
   state.alerts = [];
   state.afterRequest = undefined;
+  state.whileAsked = undefined;
   state.unsettleValue = undefined;
   state.heldActions = new Map();
 });
@@ -483,6 +491,14 @@ describe("thread archive guard", () => {
 
     // A list can hold a row from before the run started.
     state.shells = [thread];
+    expect(await useThreadListActions().archiveThread(makeThread())).toBe(false);
+    expect(state.requests).toEqual([]);
+
+    // The run starts while the question about a program is open.
+    state.shells = [makeThread()];
+    state.whileAsked = () => {
+      state.shells = [thread];
+    };
     expect(await useThreadListActions().archiveThread(makeThread())).toBe(false);
     expect(state.requests).toEqual([]);
   });

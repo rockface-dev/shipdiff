@@ -181,7 +181,7 @@ import { environmentProjects, projectIconFallbacksByKeyAtom } from "../state/pro
 import { isLatestPendingTriage, threadEnvironment } from "../state/threads";
 import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "../state/olderSettledShelf";
 import { useThreadSearch } from "../state/queries";
-import { deletedTaskLines } from "../state/deletedTasks";
+import { archivedProgramLines, asksBeforeStopping, deletedTaskLines } from "../state/deletedTasks";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
 import {
   readEnvironmentScope,
@@ -3688,9 +3688,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             copyThreadIdToClipboard(thread.id, { threadId: thread.id });
             return;
           case "archive": {
-            if (confirmThreadArchive) {
+            const stopped = archivedProgramLines(threadRef, messages);
+            if (confirmThreadArchive || asksBeforeStopping(stopped)) {
               const confirmed = await settlePromise(() =>
-                api.dialogs.confirm(gt`Archive thread "${{ title: thread.title }}"?`),
+                api.dialogs.confirm(
+                  [gt`Archive thread "${{ title: thread.title }}"?`, ...stopped].join("\n"),
+                ),
               );
               if (confirmed._tag === "Failure" || !confirmed.value) return;
             }
