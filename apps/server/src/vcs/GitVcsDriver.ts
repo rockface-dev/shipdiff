@@ -73,6 +73,7 @@ import {
   inspectIndex,
 } from "./gitIndexStat.ts";
 import * as CheckpointTargetedRestore from "./checkpointTargetedRestore.ts";
+import { findEnvFilesToKeep, isEnvFile, KEEP_ENV_FILES } from "./restoreKeepsEnv.ts";
 import { releaseIndexLock } from "./gitIndexLock.ts";
 import { indexRefreshCreatedAt } from "./gitIndexRefreshCopy.ts";
 import { EXCLUDE_NUL_FILES, isNulFileFailure } from "./gitNulFiles.ts";
@@ -3181,6 +3182,8 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     readonly cleanDryRunDirs: ReadonlyArray<string> | undefined;
     readonly rewritePaths: ReadonlyArray<string>;
     readonly untrackedPaths: ReadonlySet<string>;
+    /** Those of them that are env files, from the workspace folder. Undefined when not listed. */
+    readonly untrackedEnvFiles: ReadonlyArray<string> | undefined;
     /** Kept as an exit: failing the probe would drop the token, and with it the guard against links. */
     readonly capturedAt: Exit.Exit<number, VcsError>;
   }
@@ -3917,6 +3920,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           cleanDryRunDirs,
           rewritePaths: [...(touched ?? []), ...(untracked ?? [])],
           untrackedPaths: new Set(untracked),
+          untrackedEnvFiles: untracked?.map((file) => file.slice(prefix.length)).filter(isEnvFile),
           capturedAt,
         });
         return token;
@@ -4045,6 +4049,15 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         );
       });
 
+      const keptEnvFiles = yield* findEnvFilesToKeep({
+        cwd: input.cwd,
+        checkpointRef: input.checkpointRef,
+        untracked: prepared?.untrackedEnvFiles,
+        streamDiff: (args, onLine) =>
+          streamLines(operation, input.cwd, [...args, commitOid, "--", ...scope], onLine),
+        fileSystem,
+        filterIgnoredPaths,
+      });
       const checkpointIgnores = yield* Effect.cached(
         listIgnoredAtCheckpoint(operation, input.cwd, commitOid, input.excludePaths, prepared),
       );
@@ -4101,10 +4114,14 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             noteChange(fields[index]!, fields[index + 1]!);
           }
         }
+        for (const file of keptEnvFiles.values()) changedFolders.delete(prepared.prefix + file);
         const linked = yield* removeNewLinks(operation, input.cwd, prepared, changedFolders);
         const cleanDirs = prepared.cleanDryRunDirs ?? [];
         const plan =
-          prepared.cleanDryRunDirs === undefined || linked || diff?.stdoutTruncated
+          prepared.cleanDryRunDirs === undefined ||
+          linked ||
+          diff?.stdoutTruncated ||
+          keptEnvFiles.size > 0
             ? undefined
             : CheckpointTargetedRestore.planTargetedRestore({
                 diff: diff?.stdout ?? "",
@@ -4219,7 +4236,10 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       }
       // A nested restore leaves parent rules untouched. Keep these entries indexed through
       // clean so a rule removed outside the workspace cannot expose them to deletion.
-      const keepIndexed: string[] = [];
+      // The env files are not indexed; restore only has to pass over them.
+      const keepIndexed = excludedPathspecs([...new Set(keptEnvFiles.values())]).map(
+        quoteGitPatchPath,
+      );
       if (nestedIgnored !== undefined) {
         for (const entry of stagedIgnored) {
           if (!nestedIgnored.has(entry)) continue;
@@ -4247,7 +4267,8 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             operation,
             cwd: input.cwd,
             args: ["ls-files", "--cached", `--with-tree=${commitOid}`, "-z", "--", ...scope],
-            maxOutputBytes: 1,
+            // Room for the env files that stay: restore fails when it has nothing else to match.
+            maxOutputBytes: 1 + Buffer.byteLength([...keptEnvFiles.keys()].join("\0")),
             outputMode: "truncate",
           }),
           config:
@@ -4369,10 +4390,12 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           }
         }
       }
+      // No checkpoint holds an ignored .env, and restoring .gitignore can make one look like any
+      // new file, now or at the next restore. So env files stay, even one that the turn made.
       const clean = execute({
         operation,
         cwd: input.cwd,
-        args: [...longPaths, "clean", "-fd", ...keepDeviceFiles, "--", ...scope],
+        args: [...longPaths, "clean", "-fd", ...keepDeviceFiles, ...KEEP_ENV_FILES, "--", ...scope],
         env: { LC_ALL: "C" },
         allowNonZeroExit: true,
         onSpawn,
@@ -4391,7 +4414,15 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         const remaining = yield* execute({
           operation,
           cwd: input.cwd,
-          args: [...longPaths, "clean", "-dn", ...keepDeviceFiles, "--", ...scope],
+          args: [
+            ...longPaths,
+            "clean",
+            "-dn",
+            ...keepDeviceFiles,
+            ...KEEP_ENV_FILES,
+            "--",
+            ...scope,
+          ],
           env: { LC_ALL: "C" },
         });
         if (/^Would remove /m.test(remaining.stdout)) {
