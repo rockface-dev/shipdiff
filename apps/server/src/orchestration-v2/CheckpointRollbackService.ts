@@ -21,6 +21,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
+import { firstStart } from "../checkpointing/restoreBeforeTurn.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import type * as ServerConfig from "../config.ts";
 import type * as ServerSettings from "../serverSettings.ts";
@@ -564,6 +565,7 @@ export const layer: Layer.Layer<
           scopes: [scope, ...ownTargets],
           ...(input.requestId === undefined ? {} : { requestId: input.requestId }),
           ...(input.requestedAt === undefined ? {} : { requestedAt: input.requestedAt }),
+          turnStartedAt: yield* firstStart(context, checkpoint),
         });
       }
       // Lock against full-row thread writes that could restore the old native session after rollback.

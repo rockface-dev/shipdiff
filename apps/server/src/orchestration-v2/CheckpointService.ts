@@ -300,6 +300,8 @@ export interface CheckpointServiceV2Shape {
     readonly requestId?: CommandId;
     /** When the request was made. Tells whether an older server already began this rewind. */
     readonly requestedAt?: DateTime.Utc;
+    /** When the first turn that goes started, in epoch milliseconds: edits before it stay. */
+    readonly turnStartedAt?: number | undefined;
   }) => Effect.Effect<void, CheckpointServiceV2Error>;
   readonly deleteStaleRefs: (input: {
     readonly scope: OrchestrationV2CheckpointScope;
@@ -1270,6 +1272,15 @@ export const layer: Layer.Layer<
                   fallbackToHead: false,
                   ...(kept ? {} : { currentCheckpointRef: preRewindRef }),
                   ...(prepared === undefined ? {} : { prepared }),
+                  ...(input.turnStartedAt === undefined
+                    ? {}
+                    : {
+                        beforeTurn: {
+                          startedAt: input.turnStartedAt,
+                          // A kept snapshot is of an earlier rewind, not of the folder as it is now.
+                          ...(kept ? {} : { currentCheckpointRef: preRewindRef }),
+                        },
+                      }),
                 });
                 if (!restored) return yield* Effect.fail("Checkpoint ref is unavailable.");
               }),
