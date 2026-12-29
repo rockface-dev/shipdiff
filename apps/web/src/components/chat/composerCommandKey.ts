@@ -65,6 +65,8 @@ export function composerCommandKeyHandler(input: {
   readonly composerEditorRef: RefObject<ComposerPromptEditorHandle | null>;
   readonly composerMenuItemsRef: RefObject<ComposerCommandItem[]>;
   readonly readActiveComposerMenuItemId: () => string | null;
+  /** Whether a send now runs the typed command and clears. */
+  readonly enterClears?: boolean;
   readonly setComposerDraftPrompt: (
     target: ChatComposerProps["composerDraftTarget"],
     prompt: string,
@@ -121,6 +123,7 @@ export function composerCommandKeyHandler(input: {
     composerEditorRef,
     composerMenuItemsRef,
     readActiveComposerMenuItemId,
+    enterClears,
     setComposerDraftPrompt,
     setComposerDraftThreadContexts,
     setComposerDraftEnvironmentContexts,
@@ -303,7 +306,7 @@ export function composerCommandKeyHandler(input: {
         const activeItemId = readActiveComposerMenuItemId();
         const selectedItem =
           currentItems.find((item) => item.id === activeItemId) ??
-          (key === "Tab" || !isSlashDescriptionHit(trigger, currentItems[0])
+          (key === "Tab" || !isSlashDescriptionHit(trigger, currentItems[0], enterClears)
             ? currentItems[0]
             : undefined);
         if (selectedItem) {

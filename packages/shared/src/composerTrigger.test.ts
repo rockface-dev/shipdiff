@@ -4,6 +4,7 @@ import { unified } from "unified";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  clearComposerCommandRest,
   detectComposerTrigger,
   parseSideChatCommand,
   serializeComposerFileLink,
@@ -316,5 +317,25 @@ describe("parseSideChatCommand", () => {
     expect(parseSideChatCommand("/btw \n\n  retries: 3\n  timeout: 30")).toEqual({
       prompt: "  retries: 3\n  timeout: 30",
     });
+  });
+});
+
+describe("clearComposerCommandRest", () => {
+  it.each([
+    ["/clear", "codex", ""],
+    ["/clear", undefined, ""],
+    ["/clear", "claudeAgent", ""],
+    ["/new", "claudeAgent", ""],
+    [" /Reset ", "claudeAgent", ""],
+    ["/new fix the bug\nin two files", "claudeAgent", "fix the bug\nin two files"],
+    ["/clear old name", "claudeAgent", "old name"],
+    // Other providers get these as text, and forget nothing.
+    ["/new", "codex", null],
+    ["/clear old name", "codex", null],
+    ["/newer", "claudeAgent", null],
+    ["/new-thing", "claudeAgent", null],
+    ["use /new", "claudeAgent", null],
+  ])("%j to %s leaves %j", (text, driver, rest) => {
+    expect(clearComposerCommandRest(text, driver)).toBe(rest);
   });
 });
