@@ -7,6 +7,7 @@ import {
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
 import type { TaskFolder } from "@t3tools/contracts/workspaceFolders";
+import type * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -19,7 +20,7 @@ const UNFINISHED_RUN_STATUSES = new Set(["queued", "preparing", "starting", "run
 const STOPPED_SUBAGENT_STATUSES = new Set(["completed", "interrupted", "cancelled"]);
 
 export const SHARED_WORKSPACE_RESTORE_MESSAGE =
-  "File restore requires an isolated worktree. This workspace may contain changes from another thread or a side chat. Rewind the conversation without restoring files instead, or delete side chats you no longer need.";
+  "File restore requires an isolated worktree. This workspace may contain changes from another thread, even a deleted one, or a side chat. Rewind the conversation without restoring files instead, or delete side chats you no longer need.";
 
 // Check isolation at admission and rollback; checkpoints restore whole checkouts, which may become shared.
 export const isCheckpointRestoreIsolated = Effect.fn("orchestrationV2.isCheckpointRestoreIsolated")(
@@ -33,6 +34,8 @@ export const isCheckpointRestoreIsolated = Effect.fn("orchestrationV2.isCheckpoi
       readonly projections: ProjectionStoreV2["Service"];
       readonly projects: ProjectStore.ProjectStoreV2["Service"];
       readonly path: Path.Path;
+      /** When the checkpoint was captured. Without it, every deleted thread that worked counts. */
+      readonly restoredTo?: DateTime.Utc;
     },
   ) {
     const { fileSystem, projections, projects, path } = dependencies;
@@ -82,6 +85,7 @@ export const isCheckpointRestoreIsolated = Effect.fn("orchestrationV2.isCheckpoi
         const { threads, peers } = yield* projections.getRestoreIsolationThreads(
           thread.id,
           worktreePath,
+          dependencies.restoredTo,
         );
         const scopeCwds = yield* projections.getCheckpointScopeCwds();
         const threadsById = new Map(threads.map((candidate) => [candidate.id, candidate]));
