@@ -627,6 +627,17 @@ describe("settings of a message sent late", () => {
     expect(state.draftSettings.runtimeMode).toBeUndefined();
   });
 
+  it("keeps the stricter permission another device chose after the message was written", async () => {
+    setOperateGrant("secondary", true);
+    appAtomRegistry.set(state.threadShells, [
+      { ...state.thread, runtimeMode: "approval-required" },
+    ]);
+    await state.manager.enqueue(message({ runtimeMode: "full-access" }));
+    await runDrain();
+    expect(state.runtime).not.toHaveBeenCalled();
+    expect(state.start.mock.calls[0]?.[0].input.runtimeMode).toBe("approval-required");
+  });
+
   it("keeps a permission picked for the next message while this one was on its way", async () => {
     setOperateGrant("secondary", true);
     state.draftSettings = { runtimeMode: "auto" };
