@@ -1,3 +1,4 @@
+import "~/index.css";
 import { act, render, type Screen } from "../../test/render";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ProjectScript } from "@t3tools/contracts/project";
@@ -12,6 +13,7 @@ vi.mock(import("~/state/session"), async (original) => ({
   useEnvironmentScope: () => true,
 }));
 
+import { newActionRequest } from "./keptAction";
 import {
   EMPTY_PROJECT_SCRIPT_INPUT,
   ProjectScriptEditorDialog,
@@ -191,4 +193,33 @@ describe("project action editor removed elsewhere", () => {
     await expect.element(page.getByRole("alert").getByText("Script not found.")).toBeVisible();
     expect(onSubmit).not.toHaveBeenCalled();
   });
+});
+
+it("keeps a new action's form over Escape, for its own project, until Cancel", async () => {
+  setup();
+  const add = (project: string) => newActionRequest(project, EMPTY_PROJECT_SCRIPT_INPUT);
+  const name = page.getByRole("textbox", { name: "Name" });
+  const command = page.getByRole("textbox", { name: "Command" });
+  await using screen = await render(null);
+  await open(screen, add("one"));
+  await name.fill("Serve");
+  await command.fill("npm run dev");
+  await userEvent.keyboard("{Escape}");
+  expect(onClose).toHaveBeenCalledTimes(1);
+
+  await open(screen, add("two"));
+  await expect.element(name).toHaveValue("");
+  await open(screen, add("one"));
+  await expect.element(name).toHaveValue("Serve");
+  await expect.element(command).toHaveValue("npm run dev");
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await open(screen, add("one"));
+  await expect.element(name).toHaveValue("");
+
+  // The action exists already, though a later step of its save failed: "Add" must not change it.
+  await open(screen, { ...add("three"), createdScriptId: "serve" });
+  await name.fill("Serve");
+  await userEvent.keyboard("{Escape}");
+  await open(screen, add("three"));
+  await expect.element(name).toHaveValue("");
 });
