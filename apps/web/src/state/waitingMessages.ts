@@ -22,6 +22,7 @@ import {
   useComposerDraftStore,
 } from "../composerDraftStore";
 import { writeTextToClipboard } from "../hooks/useCopyToClipboard";
+import { keepPicturesWithoutBytes, recordEveryPicture } from "../lib/keptPictures";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 
 const KEY_PREFIX = "t3code:waiting-message:v1:";
@@ -117,7 +118,7 @@ function saveWaitingMessage(
   // Nobody sees what waits here, so its pictures take little room, and the text is kept without.
   const withoutPictures: SavedDraft = {
     ...draft,
-    attachments: [],
+    attachments: recordEveryPicture(sent, []),
     ...(draft.previewAnnotations && {
       previewAnnotations: draft.previewAnnotations.map((note) => ({ ...note, screenshot: null })),
     }),
@@ -130,6 +131,7 @@ function saveWaitingMessage(
         saved.length,
       );
       if (kept === draft && total > MAX_WITH_PICTURES) continue;
+      keepPicturesWithoutBytes(sent.images, kept.attachments);
       localStorage.setItem(KEY_PREFIX + messageId, saved);
       return;
     } catch {}
