@@ -77,6 +77,8 @@ export interface VcsRestoreCheckpointInput {
   readonly excludePaths?: ReadonlyArray<string>;
   /** Checkpoint ref just captured from the workspace under the same lock, for diff-based restore. */
   readonly currentCheckpointRef?: CheckpointRef;
+  /** A snapshot of the workspace as it is now, for what it could not read. Default: the one above. */
+  readonly unreadableIn?: CheckpointRef | undefined;
   /** Read-only workspace probe collected under the same lock by `prepareRestore`. */
   readonly prepared?: VcsPreparedRestore;
 }
