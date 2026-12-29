@@ -203,14 +203,16 @@ export function keepUntilAnswered<
   };
 }
 
-type Answer = "arrived" | "missing" | "no-thread" | "unknown";
+type Answer = "arrived" | "missing" | "archived" | "no-thread" | "unknown";
 
 function answerOf(state: EnvironmentThreadState, waiting: WaitingMessage): Answer | null {
   if (state.status === "deleted") return "no-thread";
   const thread = Option.getOrNull(state.data);
   if (state.status !== "live" || thread === null) return null;
   if (userMessageIds(thread).includes(waiting.messageId)) return "arrived";
-  return coversSend(state.history, waiting.lastOrdinal) ? "missing" : "unknown";
+  if (!coversSend(state.history, waiting.lastOrdinal)) return "unknown";
+  // Nobody looks at the field of an archived thread, so its message is offered for copying too.
+  return thread.thread.archivedAt === null ? "missing" : "archived";
 }
 
 /**
@@ -327,7 +329,7 @@ async function offerCopy(
     ...stackedThreadToast({
       type: "error",
       title:
-        answer === "missing"
+        answer === "missing" || answer === "archived"
           ? m(msg("Message not sent"))
           : m(msg("Message may not have been sent")),
       description:
@@ -371,9 +373,17 @@ async function giveBack(messageId: MessageId, threadStateAtom: ThreadStateAtom):
   const answer = await nextAnswer(waiting, atom, () => true);
   const isDraft = readDrafts().draftThreadsByThreadKey[waiting.draftKey] !== undefined;
   const target =
-    answer === "missing" || (answer === "no-thread" && isDraft) ? putBack(waiting) : null;
-  if (target !== null) void takeBackOnArrival(waiting, atom, target);
-  else if (answer !== null && answer !== "arrived") await offerCopy(waiting, atom, answer);
+    answer === "missing" || answer === "archived" || (answer === "no-thread" && isDraft)
+      ? putBack(waiting)
+      : null;
+  if (target !== null) {
+    void takeBackOnArrival(waiting, atom, target);
+    // Its field keeps it from here on. A reload while the notice stands must not put it back again.
+    forgetWaitingMessage(messageId);
+  }
+  if (answer === "archived" || (target === null && answer !== null && answer !== "arrived")) {
+    await offerCopy(waiting, atom, answer);
+  }
   forgetWaitingMessage(messageId);
 }
 
