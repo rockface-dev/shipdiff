@@ -66,6 +66,7 @@ import { resolveProjectFileBackedSetting } from "@t3tools/shared/projectSettings
 import { gitCommandDuration, gitCommandsTotal, withMetrics } from "../observability/Metrics.ts";
 import { collapseBinaryFormatPatches, isBinaryFormat } from "./binaryFormatDiff.ts";
 import { gitBool } from "./checkpointCaptureIndex.ts";
+import { watchCommitHooks } from "./commitHookRefused.ts";
 import { indexLockIdentity, releaseIndexLock } from "./gitIndexLock.ts";
 import { indexRefreshCopyPath, removeIndexRefreshCopy } from "./gitIndexRefreshCopy.ts";
 import { IN_PROCESS_INDEX_MAX_BYTES, inspectIndex } from "./gitIndexStat.ts";
@@ -7071,12 +7072,13 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                     options.progress?.onOutputLine?.({ stream: "stderr", text: line }) ??
                     Effect.void,
                 };
+          const hooks = watchCommitHooks(progress);
           const result = yield* executeGit("GitVcsDriver.commit.commit", cwd, args, {
             maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES,
             stdin: selection?.stdin,
             ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
-            ...(progress ? { progress } : {}),
-          });
+            progress: hooks.progress,
+          }).pipe(Effect.mapError(hooks.nameRefusal));
           return { selection, result };
         }).pipe(Effect.onError(() => snapshot?.restore ?? Effect.void));
       }),
