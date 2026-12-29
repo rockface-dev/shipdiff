@@ -2404,6 +2404,11 @@ function FilePreviewPanelContent({
           )}`}
         </div>
       ) : null}
+      {showsLargeText && !renderMarkdown && !renderTable ? (
+        <div role="status" className="shrink-0 border-b px-3 py-1.5 text-2xs text-muted-foreground">
+          <T>Files over 1 MB are read-only here.</T>
+        </div>
+      ) : null}
       <div
         className={cn(
           "flex min-h-0 flex-1 overflow-hidden",
