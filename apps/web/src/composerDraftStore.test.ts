@@ -959,7 +959,8 @@ describe("composerDraftStore context persistence", () => {
       const key = scopedThreadKey(threadRef);
       expect(readSavedDrafts(sharedStorage)[key]).toMatchObject({
         prompt: expect.stringContaining("text beside it"),
-        attachments: [],
+        // A record without bytes: the picture itself stands in the browser database.
+        attachments: [{ id, name, dataUrl: "data:image/png;base64," }],
       });
       expect(store.getState().draftsByThreadKey[key]?.nonPersistedImageIds).toEqual([id]);
       expect(notify).not.toHaveBeenCalled();
