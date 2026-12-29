@@ -439,6 +439,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     fork: handlesFork && draftContext === undefined,
     freshSession: props.onFreshSession !== undefined && draftContext === undefined,
     captain: props.onBecomeCaptain !== undefined && draftContext === undefined,
+    driver: selectedProviderStatus?.driver,
   });
   const sendPresentation = resolveComposerSendPresentation(
     {
