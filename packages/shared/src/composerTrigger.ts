@@ -291,9 +291,16 @@ export function isSlashCommand(message: {
   return message.attachments.length === 0 && /^\/[\w:-]+(?:\s|$)/u.test(message.text.trim());
 }
 
-/** `/clear` as the whole message arms a fresh session instead of sending. */
-export function isClearComposerCommand(text: string): boolean {
-  return /^\/clear\s*$/i.test(text.trim());
+/**
+ * What is left of a message that arms a fresh session instead of being sent, else null: `/clear`
+ * alone. Claude forgets the conversation for `/new` and `/reset` too, and with a text behind.
+ */
+export function clearComposerCommandRest(text: string, driver?: string | null): string | null {
+  const command = /^\/(clear|new|reset)(?:\s+([^]*))?$/i.exec(text.trim());
+  if (command === null) return null;
+  const rest = command[2] ?? "";
+  if (driver === "claudeAgent") return rest;
+  return command[1]?.toLowerCase() === "clear" && rest === "" ? "" : null;
 }
 
 /**

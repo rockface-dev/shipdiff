@@ -1,5 +1,5 @@
 import {
-  isClearComposerCommand,
+  clearComposerCommandRest,
   isForkComposerCommand,
   parseCaptainCommand,
   parseSideChatCommand,
@@ -111,6 +111,8 @@ export function composerRunsDraftLocally(input: {
   readonly usageLimits: boolean;
   readonly codexFeedback: boolean;
   readonly freshSession: boolean;
+  /** The selected provider's driver; Claude has more names for `/clear`. */
+  readonly driver?: string | null | undefined;
   readonly fork: boolean;
   readonly captain: boolean;
 }): boolean {
@@ -122,6 +124,6 @@ export function composerRunsDraftLocally(input: {
     (input.codexFeedback && parseCodexFeedbackCommand(commandText) !== null) ||
     (input.fork && isForkComposerCommand(commandText)) ||
     (input.captain && parseCaptainCommand(commandText)?.prompt === "") ||
-    (input.freshSession && isClearComposerCommand(commandText))
+    (input.freshSession && clearComposerCommandRest(commandText, input.driver) !== null)
   );
 }
