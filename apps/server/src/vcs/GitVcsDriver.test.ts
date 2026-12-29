@@ -3410,7 +3410,7 @@ it.effect(
       assert.strictEqual(lockedError._tag, "VcsProcessExitError");
       yield* fileSystem.remove(lockPath, { force: true });
 
-      // 5. Unreadable modified file forces `--ignore-errors` recovery capture, which must fall back.
+      // 5. An unreadable modified file is in no capture, so a restore could not give it back: it stays.
       const platform = yield* HostProcess.Platform;
       if (platform !== "win32" && process.getuid?.() !== 0) {
         const swapPath = path.join(cwd, "swap");
@@ -3419,7 +3419,7 @@ it.effect(
         yield* prepareAndRestore.pipe(
           Effect.ensuring(fileSystem.chmod(swapPath, 0o644).pipe(Effect.ignore)),
         );
-        assert.strictEqual(yield* fileSystem.readFileString(swapPath), "file-version\n");
+        assert.strictEqual(yield* fileSystem.readFileString(swapPath), "unreadable-edit\n");
       }
 
       // 6. A global ignore file inside the workspace hides files until it is removed.
