@@ -2707,6 +2707,9 @@ export function threadShellFromProjection(
     providerInstanceId: projection.thread.providerInstanceId,
     modelSelection: projection.thread.modelSelection,
     runtimeMode: projection.thread.runtimeMode,
+    ...(projection.thread.nextRuntimeMode === undefined
+      ? {}
+      : { nextRuntimeMode: projection.thread.nextRuntimeMode }),
     interactionMode: projection.thread.interactionMode,
     branch: projection.thread.branch,
     worktreePath: projection.thread.worktreePath,
@@ -3024,6 +3027,9 @@ function shellFromState(input: {
     providerInstanceId: input.state.thread.providerInstanceId,
     modelSelection: input.state.thread.modelSelection,
     runtimeMode: input.state.thread.runtimeMode,
+    ...(input.state.thread.nextRuntimeMode === undefined
+      ? {}
+      : { nextRuntimeMode: input.state.thread.nextRuntimeMode }),
     interactionMode: input.state.thread.interactionMode,
     branch: input.state.thread.branch,
     worktreePath: input.state.thread.worktreePath,

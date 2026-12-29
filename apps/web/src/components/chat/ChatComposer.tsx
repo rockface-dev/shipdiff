@@ -356,7 +356,12 @@ import {
   type ForkLatest,
 } from "@t3tools/client-runtime/state/composer-dispatch";
 import type { AttachmentAddition } from "@t3tools/client-runtime/state/attachments";
-import { parseCodexFeedbackCommand } from "@t3tools/client-runtime/state/threads";
+import {
+  goalReachesTurn,
+  isRuntimeModeAhead,
+  labelRuntimeModeAhead,
+  parseCodexFeedbackCommand,
+} from "@t3tools/client-runtime/state/threads";
 import {
   providerSkillHasFile,
   providerSkillInstructions,
@@ -590,6 +595,8 @@ export interface ChatComposerProps {
   respondingRequestIds: RuntimeRequestId[];
 
   runtimeMode: RuntimeMode;
+  /** The mode picked on this device while the server has not taken it yet. */
+  heldRuntimeMode: RuntimeMode | null;
   defaultRuntimeMode?: RuntimeMode;
 
   lockedProvider: ProviderDriverKind | null;
@@ -797,7 +804,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     isRevertingCheckpoint = false,
     sendDisabledReason: externalSendDisabledReason,
     isPreparingWorktree,
-    canSteer,
+    canSteer: canSteerText,
     environmentUnavailable,
     activePendingApproval: incomingPendingApproval,
     pendingApprovals,
@@ -985,6 +992,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   }, []);
   const questionPreparations = useQuestionAttachmentPreparation((state) => state.counts);
   const prompt = composerDraft.prompt;
+  const canSteer = canSteerText || goalReachesTurn(activeThread, prompt);
   const composerImages = attachmentDraft.images;
   const composerFiles = attachmentDraft.files;
   const inlineFileIdSet = (() => {
@@ -1377,12 +1385,22 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     );
   // Modes above an administrator's ceiling, or that the provider cannot run in this folder,
   // stay listed, disabled with the reason.
-  const compatibleRuntimeModeOptions = resolveRuntimeModeOptions(
+  const resolvedRuntimeModeOptions = resolveRuntimeModeOptions(
     compatibleRuntimeModes,
     managedPolicy,
     m,
     runtimeModeLimits,
   );
+  const runtimeModeAhead = routeKind === "server" && isRuntimeModeAhead(activeThread, runtimeMode);
+  const compatibleRuntimeModeOptions = runtimeModeAhead
+    ? labelRuntimeModeAhead(
+        resolvedRuntimeModeOptions,
+        compatibleRuntimeMode,
+        activeThread,
+        props.heldRuntimeMode,
+        m,
+      )
+    : resolvedRuntimeModeOptions;
   // A thread or draft already above the ceiling would be refused; offer the broadest mode left.
   const runtimeModeCeilingDenial = runtimeModeDenial(managedPolicy, compatibleRuntimeMode, m);
   const runtimeModeCeilingFallback =
@@ -3555,7 +3573,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         promptUltrathink={promptUltrathink}
         onPromptEdit={editPromptFromTraitsStable}
         compatibleRuntimeMode={compatibleRuntimeMode}
-        defaultRuntimeMode={props.defaultRuntimeMode}
+        defaultRuntimeMode={runtimeModeAhead ? undefined : props.defaultRuntimeMode}
         compatibleRuntimeModeOptions={compatibleRuntimeModeOptions}
         handleRuntimeModeChange={handleRuntimeModeChange}
         composerControlsCollapsed={composerControlsCollapsed}

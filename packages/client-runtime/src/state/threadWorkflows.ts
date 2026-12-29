@@ -190,6 +190,8 @@ export function threadCanSteer(
   const turns = projection && resolveThreadProviderSession(projection)?.capabilities.turns;
   // A steer submitted before the session attaches can wait for its provider turn.
   if (turns && !supportsSteering(turns)) return false;
+  // The server queues it: the turn does not have the stricter mode chosen for the next message.
+  if (projection?.thread.nextRuntimeMode !== undefined) return false;
   const turnItems = projection?.turnItems;
   if (
     input.stopRequested ??
@@ -253,7 +255,10 @@ export function deriveThreadQueueWorkflowState(
   const activeRun = resolveActiveThreadRun(projection);
   const session = resolveThreadProviderSession(projection, activeRun);
   const capabilities = session?.capabilities.turns;
-  const canSteer = capabilities !== undefined && supportsSteering(capabilities);
+  const canSteer =
+    capabilities !== undefined &&
+    supportsSteering(capabilities) &&
+    projection.thread.nextRuntimeMode === undefined;
   const activeMessage =
     activeRun === null
       ? undefined

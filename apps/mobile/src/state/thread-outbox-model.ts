@@ -31,6 +31,7 @@ import {
   shouldRetryThreadOutboxDelivery,
   type ThreadOutboxDeliveryAction,
 } from "@t3tools/client-runtime/state/thread-outbox";
+import { chosenRuntimeMode } from "@t3tools/client-runtime/state/threads";
 import * as Schema from "effect/Schema";
 import { normalizeQueuedCodexEffort } from "@t3tools/shared/model";
 
@@ -135,6 +136,7 @@ export interface QueuedThreadMessage {
 export interface ThreadSettingsSnapshot {
   readonly modelSelection: ModelSelectionType;
   readonly runtimeMode: RuntimeModeType;
+  readonly nextRuntimeMode?: RuntimeModeType | undefined;
   readonly interactionMode: ProviderInteractionModeType;
 }
 
@@ -171,9 +173,9 @@ export function resolveQueuedThreadSettings(
     // Picked for this message, maybe long ago: it may narrow what another device chose since.
     runtimeMode:
       message.runtimeMode !== undefined &&
-      isRuntimeModeAbove(thread.runtimeMode, message.runtimeMode)
+      isRuntimeModeAbove(chosenRuntimeMode(thread), message.runtimeMode)
         ? message.runtimeMode
-        : thread.runtimeMode,
+        : chosenRuntimeMode(thread),
     interactionMode: resolveProviderInteractionMode(
       provider,
       message.interactionMode ?? thread.interactionMode,

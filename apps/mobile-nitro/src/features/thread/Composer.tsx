@@ -34,7 +34,7 @@ import type {
   ThreadPendingUserInput,
 } from "@t3tools/client-runtime/state/thread-requests";
 import { isBackgroundWorkRefusal } from "@t3tools/client-runtime/state/thread-execution";
-import { parseCodexFeedbackCommand } from "@t3tools/client-runtime/state/threads";
+import { goalReachesTurn, parseCodexFeedbackCommand } from "@t3tools/client-runtime/state/threads";
 import {
   pastedTextDisposition,
   replaceTextSelection,
@@ -1289,7 +1289,7 @@ export const Composer = memo(function Composer(props: {
     {
       editingQueuedMessage: queuedEdit !== null,
       running: controls?.busy === true && !draftRunsLocally,
-      canSteer: controls?.canSteer === true,
+      canSteer: controls?.canSteer === true || goalReachesTurn(local.shell, draft),
       followUpBehavior: redirectsApproval ? "steer" : followUpBehavior,
       deliveryDeferred: !draftRunsLocally && (!connected || (controls?.queuedCount ?? 0) > 0),
     },
@@ -1514,7 +1514,6 @@ export const Composer = memo(function Composer(props: {
         draftAttachments: sending,
         context: sideRecords.length > 0 ? { version: 1, records: sideRecords } : undefined,
         modelSelection: picks.selection,
-        runtimeMode: picks.runtimeMode,
       });
       if (started._tag === "Failed") {
         settle(started.message ?? "Could not start a side chat.", reviewComments.restore);
