@@ -98,6 +98,7 @@ import {
   newTaskDraftKey,
   parseLegacyNewTaskDraftKey,
 } from "./new-task-draft-key";
+import { sayDraftSave } from "./say-draft-save";
 import {
   decodeQueuedThreadMessage,
   encodeQueuedThreadMessage,
@@ -1073,6 +1074,7 @@ async function writePersistedComposerState(
     const encoded = JSON.stringify(document);
     operation = "write";
     await writeFileAtomically(file, encoded);
+    void sayDraftSave(true);
   } catch (cause) {
     throw new ComposerDraftPersistenceError({
       operation,
@@ -1105,6 +1107,8 @@ export async function flushComposerDrafts(): Promise<void> {
         );
       } catch (error) {
         persistRetryNeeded = true;
+        // This write took the place of the delayed one, and not every caller reports it.
+        void sayDraftSave(false);
         throw error;
       }
     }
@@ -1340,6 +1344,7 @@ export function schedulePersistComposerState(): void {
         // Failed debounces leave no timer; final flush must retry after reading persisted ownership.
         persistRetryNeeded = true;
         console.warn("[composer-drafts] failed to persist drafts", error);
+        void sayDraftSave(false);
       }
     });
   }, PERSIST_DEBOUNCE_MS);

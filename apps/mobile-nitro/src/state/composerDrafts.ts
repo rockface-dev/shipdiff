@@ -31,6 +31,7 @@ import { readDocumentFileMovedFromCache } from "../platform/documentFile.ts";
 import { t3Platform } from "../platform/native.ts";
 import { discardAttachmentFiles, SavedDraftAttachment } from "./attachmentCache.ts";
 import { appAtomRegistry } from "./registry.ts";
+import { sayDraftSave } from "./sayDraftSave.ts";
 import { clearWhenEnvironmentRemoved } from "../connection/environmentOwnedData.ts";
 
 /**
@@ -231,7 +232,10 @@ function save() {
       );
     })
     // A failed write leaves the draft in memory; the next edit writes again.
-    .catch(() => undefined);
+    .then(
+      () => void sayDraftSave(true),
+      () => void sayDraftSave(false),
+    );
 }
 
 function scheduleSave() {
