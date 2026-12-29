@@ -35,6 +35,7 @@ export { threadErrorText } from "./environmentThreads.ts";
 export * as EnvironmentThreads from "./environmentThreads.ts";
 export * as ThreadCommandQueue from "./threadCommandQueue.ts";
 export * as ThreadShellUpdates from "./threadShellUpdates.ts";
+export * from "./accessModePicks.ts";
 export * from "./archivedThreads.ts";
 export * from "./checkpointDiff.ts";
 export * as BoundedThreadSnapshotLoader from "./boundedThreadSnapshotHttp.ts";
