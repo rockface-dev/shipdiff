@@ -16,6 +16,7 @@ import { useState } from "react";
 import { useT3ProjectFileState } from "../../hooks/useT3ProjectFileScripts";
 import { textDirection } from "../../textDirection";
 import { useEnvironments } from "../../state/environments";
+import { newActionRequest } from "../keptAction";
 import {
   EMPTY_PROJECT_SCRIPT_INPUT,
   editorRequestForScript,
@@ -81,6 +82,13 @@ export function ProjectActionsSettings() {
     }),
   );
 
+  // Kept for exactly the projects and environments the settings show.
+  const keptAs = `settings:${JSON.stringify(
+    targets.map((candidate) => [
+      candidate.environmentId,
+      scopedSettingsTargetMember(scope, candidate)?.id,
+    ]),
+  )}`;
   const representativeMember = target ? scopedSettingsTargetMember(scope, target) : undefined;
   const t3File = useT3ProjectFileState(
     representativeMember?.environmentId ?? EnvironmentId.make("none"),
@@ -229,7 +237,7 @@ export function ProjectActionsSettings() {
             size="sm"
             variant="outline"
             disabled={saving || !canWriteSettings || targets.length === 0}
-            onClick={() => setRequest({ scriptId: null, initial: EMPTY_PROJECT_SCRIPT_INPUT })}
+            onClick={() => setRequest(newActionRequest(keptAs, EMPTY_PROJECT_SCRIPT_INPUT))}
           >
             <PlusIcon className="size-3.5" />
             {gt({ context: "verb, adds a project action" })`Add`}

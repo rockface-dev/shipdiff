@@ -26,6 +26,7 @@ import {
 import { keybindingFromKeyboardEvent } from "~/components/settings/KeybindingsSettings.logic";
 import { commandForProjectScript, nextProjectScriptId } from "~/projectScripts";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
+import { keepAction, type ReadActionForm } from "./keptAction";
 import { useComposerMenuState } from "./chat/useComposerMenuState";
 import {
   AlertDialog,
@@ -122,6 +123,8 @@ export interface ProjectScriptEditorRequest {
   initial: NewProjectScriptInput;
   createdScriptId?: string;
   error?: string;
+  /** Escape keeps the form under this name. */
+  keptAs?: string;
 }
 
 export function editorRequestForScript(
@@ -191,6 +194,7 @@ export function ProjectScriptEditorDialog({
   const [deleteName, setDeleteName] = useState("");
   // Not autoFocus: that runs before Base UI records the opener, so closing would send focus to <body>.
   const nameInputRef = useRef<HTMLInputElement>(null);
+  const readFormRef = useRef<ReadActionForm>(null);
 
   return (
     <>
@@ -198,7 +202,8 @@ export function ProjectScriptEditorDialog({
         open={request !== null}
         // A stray click outside would discard the unsaved draft; Escape and Cancel still close it.
         disablePointerDismissal
-        onOpenChange={(open) => {
+        onOpenChange={(open, { reason }) => {
+          if (!open && reason === "escape-key") keepAction(request, readFormRef.current?.());
           if (!open) onClose();
         }}
       >
@@ -208,6 +213,7 @@ export function ProjectScriptEditorDialog({
             <ProjectScriptEditorForm
               key={shown.key}
               nameInputRef={nameInputRef}
+              readFormRef={readFormRef}
               environmentId={environmentId}
               editScope={editScope}
               request={shown.request}
@@ -275,6 +281,7 @@ function ProjectScriptEditorForm({
   onRequestDelete,
   onClose,
   nameInputRef,
+  readFormRef,
 }: {
   environmentId: EnvironmentId;
   editScope: typeof AuthOrchestrationOperateScope | typeof AuthSettingsWriteScope;
@@ -286,6 +293,7 @@ function ProjectScriptEditorForm({
   onRequestDelete: (name: string) => void;
   onClose: () => void;
   nameInputRef: React.Ref<HTMLInputElement>;
+  readFormRef: React.Ref<ReadActionForm>;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -308,6 +316,11 @@ function ProjectScriptEditorForm({
   const [isSaving, setIsSaving] = useState(false);
   const createdScriptIdRef = useRef(request.createdScriptId ?? null);
   const pendingSubmissionRef = useRef<object | null>(null);
+  React.useImperativeHandle(readFormRef, () => () => {
+    if (pendingSubmissionRef.current !== null || createdScriptIdRef.current !== null) return null;
+    const actions = { runOnWorktreeCreate, waitForSetup, runOnSettle, stopOnSettle };
+    return { name, command, icon, ...actions, keybinding, previewUrl, autoOpenPreview };
+  });
   // A save that settles after this form is replaced must not close or error
   // the request that replaced it.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drops the pending save on unmount so a late result cannot close or fail the next request

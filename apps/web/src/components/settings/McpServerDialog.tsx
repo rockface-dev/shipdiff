@@ -22,7 +22,7 @@ import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { useAtomValue } from "@effect/atom-react";
 import { T, useGT, useMessages } from "gt-react";
 import { PlusIcon, XIcon } from "lucide-react";
-import { useId, useRef, useState } from "react";
+import { useId, useImperativeHandle, useRef, useState, type Ref } from "react";
 
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { useManagedPolicy } from "../../state/managedPolicy";
@@ -57,15 +57,23 @@ export function useMcpServerDialog(options: {
   const [session, setSession] = useState<{
     readonly mode: McpServerFormMode;
     readonly id: number;
+    readonly draft?: McpServerDraft | null;
   } | null>(null);
   // Never reset, so a save that finishes late can't match a dialog opened after it.
   const sessions = useRef(0);
   const open = (mode: McpServerFormMode) => setSession({ mode, id: ++sessions.current });
+  // A new server's form that was closed unsent, while this page is open. Cancel and the X drop it.
+  const kept = useRef<McpServerDraft | null>(null);
+  const readDraft = useRef<() => McpServerDraft | null>(null);
   const dialog = (
     <Dialog
       open={session !== null}
-      onOpenChange={(next) => {
-        if (!next) setSession(null);
+      onOpenChange={(next, { reason }) => {
+        if (next) return;
+        if (session?.mode.kind === "add") {
+          kept.current = reason === "close-press" ? null : (readDraft.current?.() ?? null);
+        }
+        setSession(null);
       }}
     >
       <DialogPopup className="max-w-xl">
@@ -73,6 +81,8 @@ export function useMcpServerDialog(options: {
           <McpServerForm
             key={session.id}
             mode={session.mode}
+            keptDraft={session.draft}
+            readDraft={readDraft}
             environmentId={options.environmentId}
             {...(options.onAdded === undefined ? {} : { onAdded: options.onAdded })}
             // A save that finishes after this dialog was replaced leaves the new one open.
@@ -83,7 +93,11 @@ export function useMcpServerDialog(options: {
     </Dialog>
   );
   return {
-    add: () => open({ kind: "add" }),
+    add: () => {
+      const draft = kept.current;
+      kept.current = null;
+      setSession({ mode: { kind: "add" }, id: ++sessions.current, draft });
+    },
     edit: (name: string, config: McpServerConfig, projectId?: ProjectId) =>
       open({ kind: "edit", name, config, projectId }),
     importServer: (server: AgentMcpServer, name: string) => open({ kind: "import", name, server }),
@@ -93,11 +107,15 @@ export function useMcpServerDialog(options: {
 
 function McpServerForm({
   mode,
+  keptDraft,
+  readDraft,
   environmentId,
   onAdded,
   onClose,
 }: {
   readonly mode: McpServerFormMode;
+  readonly keptDraft: McpServerDraft | null | undefined;
+  readonly readDraft: Ref<() => McpServerDraft | null>;
   readonly environmentId: EnvironmentId;
   readonly onAdded?: (name: string, config: McpServerConfig) => void;
   readonly onClose: () => void;
@@ -108,10 +126,12 @@ function McpServerForm({
   const signOut = useAtomCommand(serverEnvironment.mcpGatewaySignOut, { reportFailure: false });
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
   const names = new Set(Object.keys(siblingServers(settings, mode)));
-  const [draft, setDraft] = useState(() => initialDraft(mode, settings));
+  const [draft, setDraft] = useState(() => keptDraft ?? initialDraft(mode, settings));
   const canSetStartup = canSetMcpStartup(useManagedPolicy(environmentId));
   const [attempted, setAttempted] = useState(false);
   const [saving, setSaving] = useState(false);
+  // While it is being saved there is nothing to keep: the server may exist a moment later.
+  useImperativeHandle(readDraft, () => () => (saving ? null : draft), [saving, draft]);
   const [failure, setFailure] = useState<string | null>(null);
   const taken = takenServerNames(mode, names);
   // Another client or an agent can remove the server while this is open, and saving would add it
