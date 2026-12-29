@@ -7,6 +7,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { useContext } from "react";
 
+import { noteOwnRemoval } from "./ownRemovals";
 import { sayWhenSilent } from "./sayWhenSilent";
 
 export function useAtomCommand<A, E, W>(
@@ -25,6 +26,7 @@ export function useAtomCommand<A, E, W>(
       reportDefect,
       ...call,
     });
+    noteOwnRemoval(command.label, value, run);
     if (reportFailure) void run.then((result) => sayWhenSilent(label, result, call?.signal));
     return run;
   };
