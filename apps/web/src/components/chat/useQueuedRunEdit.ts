@@ -32,7 +32,6 @@ import {
   restoreAttachmentOnlyBootstrapPrompt,
   stripAttachmentOnlyBootstrapPrompt,
 } from "@t3tools/shared/composerContextReferences";
-import * as Atom from "effect/reactivity/Atom";
 import { useEffect, type RefObject } from "react";
 import { useAssetUrls } from "../../assets/assetUrls";
 import {
@@ -89,6 +88,7 @@ import {
 } from "./queuedMessageEdit";
 import type { EditQueuedRunRequest } from "./QueuedRunsControl";
 import type { QueuedMessageStashMove } from "./useComposerStash";
+import { watchQueuedRun } from "./watchQueuedRun";
 
 interface EditingQueuedRun {
   readonly threadId: ThreadId;
@@ -420,6 +420,10 @@ export function useQueuedRunEdit(input: {
             return chips.length === 0 || chips.some((contextId) => savedChipIds.has(contextId));
           });
     const threadRef = { environmentId, threadId: activeThreadId };
+    const queuedRun = watchQueuedRun(
+      environmentThreadDetails.quietThreadAtom(threadRef),
+      request.runId,
+    );
     queuedRunEdits.begin(
       editKey,
       {
@@ -442,10 +446,7 @@ export function useQueuedRunEdit(input: {
           threadId: activeThreadId,
           snapshot: threadEnvironment.snapshotAtom(environmentId),
           detailStatus: environmentThreadDetails.statusAtom(threadRef),
-          runs: Atom.make(
-            (get) =>
-              get(environmentThreadDetails.quietThreadAtom(threadRef))?.projection.runs ?? null,
-          ),
+          runs: queuedRun.runs,
         }),
         // The run started or was cancelled from another client. A changed
         // edit moves into the thread's own draft when that draft is empty;
@@ -470,13 +471,18 @@ export function useQueuedRunEdit(input: {
             ),
           });
           if (recovery === "clean") return;
+          const sent = queuedRun.wasSent();
           const title = appAtomRegistry.get(
             environmentThreadShells.threadShellAtom(threadRef),
           )?.title;
           toastManager.add(
             stackedThreadToast({
               type: recovery === "kept" ? "info" : "warning",
-              title: m(msg("Queued message is no longer queued")),
+              title: sent
+                ? m(msg("Message sent without your edit"))
+                : m(msg("Queued message is no longer queued")),
+              // The agent works on the old words by now, so this stays until it is read.
+              ...(sent ? { timeout: 0 } : {}),
               description:
                 title === undefined
                   ? recovery === "kept"
