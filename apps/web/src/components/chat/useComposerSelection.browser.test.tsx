@@ -1,12 +1,15 @@
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { OrchestrationV2DispatchCommandError } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { DEFAULT_UNIFIED_SETTINGS, type UnifiedSettings } from "@t3tools/contracts/settings";
 import { createModelSelection } from "@t3tools/shared/model";
 import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { expect, it, vi } from "vite-plus/test";
@@ -14,6 +17,7 @@ import { page } from "vite-plus/test/browser";
 
 const mocks = vi.hoisted(() => ({
   setModelSelection: null as ((value: unknown) => Promise<AtomCommandResult<void, unknown>>) | null,
+  setRuntimeMode: vi.fn(),
 }));
 
 vi.mock(import("../../state/use-orchestration-command"), async (importOriginal) => ({
@@ -29,12 +33,21 @@ vi.mock(import("../../state/threads"), async (original) => {
       ...actual.environmentThreadShells,
       threadShellAtom: ((ref: { threadId: string }) => shellAtom(ref.threadId)) as never,
     },
+    threadEnvironment: {
+      ...actual.threadEnvironment,
+      setRuntimeMode: {
+        label: "mode",
+        run: (_registry: unknown, target: unknown) => mocks.setRuntimeMode(target),
+      } as never,
+    },
   };
 });
 
 import { render } from "../../../test/render";
 import { queuedRunEditDraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { AppAtomRegistryProvider, appAtomRegistry } from "../../rpc/atomRegistry";
+import { followThreadAccessModes } from "../../state/threadAccessMode";
+import { ToastProvider } from "../ui/toast";
 import { useComposerSelection } from "./useComposerSelection";
 
 // Kept alive so a shell set before the hook mounts is still there when it saves a pick.
@@ -68,7 +81,13 @@ const providers: ReadonlyArray<ServerProvider> = [
 
 // The hook reads only the thread's identity and stored selection.
 function cursorThread(id: string) {
-  return { environmentId, id: ThreadId.make(id), modelSelection: stored } as EnvironmentThreadShell;
+  return {
+    environmentId,
+    id: ThreadId.make(id),
+    modelSelection: stored,
+    pendingBackgroundTasks: [],
+    source: { activeRunId: null },
+  } as unknown as EnvironmentThreadShell;
 }
 
 function Picker(props: {
@@ -78,8 +97,11 @@ function Picker(props: {
   settings?: UnifiedSettings;
   providers?: ReadonlyArray<ServerProvider>;
   draftTarget?: Parameters<typeof useComposerSelection>[0]["composerDraftTarget"];
+  runtimeMode?: RuntimeMode;
+  isLocalDraftThread?: boolean;
+  pickMode?: RuntimeMode;
 }) {
-  const { onProviderModelSelectStable } = useComposerSelection({
+  const { onProviderModelSelectStable, handleRuntimeModeChangeStable } = useComposerSelection({
     environmentId,
     composerDraftTarget: props.draftTarget ?? scopeThreadRef(environmentId, props.thread.id),
     draftThread: null,
@@ -91,13 +113,17 @@ function Picker(props: {
     lockedProvider: null,
     supportsProviderSwitchingViaHandoff: true,
     multipleModelSelections: null,
-    runtimeMode: "full-access",
-    isLocalDraftThread: false,
+    runtimeMode: props.runtimeMode ?? "full-access",
+    isLocalDraftThread: props.isLocalDraftThread ?? false,
     canOverrideServerThreadEnvMode: false,
     setPendingServerThreadEnvModeEntry: () => {},
     setPendingServerThreadStartFromOriginByThreadId: () => {},
     scheduleComposerFocus: () => {},
   });
+  const { pickMode } = props;
+  if (pickMode) {
+    return <button onClick={() => handleRuntimeModeChangeStable(pickMode)}>Pick the mode</button>;
+  }
   return (
     <button
       type="button"
@@ -202,4 +228,88 @@ it("keeps a started thread's hidden model when its checked row is picked again",
   for (const [call] of setModelSelection.mock.calls) {
     expect(call).not.toMatchObject({ input: { modelSelection: { model: "gpt-6-astra" } } });
   }
+});
+
+const heldMode = (threadId: ThreadId) =>
+  useComposerDraftStore.getState().getComposerDraft(scopeThreadRef(environmentId, threadId))
+    ?.runtimeMode ?? null;
+
+it("saves the access mode on the thread at once, also while a queued message is edited", async () => {
+  mocks.setRuntimeMode.mockReset().mockReturnValue(Effect.succeed({ sequence: 1 }));
+  const thread = cursorThread("thread-mode");
+  appAtomRegistry.set(shellAtom(thread.id), { ...thread, runtimeMode: "full-access" });
+  const threadRef = scopeThreadRef(environmentId, thread.id);
+  await using _screen = await render(
+    <Picker
+      thread={thread}
+      runtime={null}
+      pickMode="approval-required"
+      draftTarget={queuedRunEditDraftId(threadRef, RunId.make("queued-run"))}
+    />,
+  );
+  await page.getByRole("button", { name: "Pick the mode" }).click();
+  await vi.waitFor(() =>
+    expect(mocks.setRuntimeMode).toHaveBeenCalledExactlyOnceWith({
+      environmentId,
+      input: { threadId: thread.id, runtimeMode: "approval-required" },
+    }),
+  );
+  await vi.waitFor(() => expect(heldMode(thread.id)).toBeNull(), { timeout: 5_000 });
+});
+
+it("says that a refused access mode is not saved, and keeps only a stricter one", async () => {
+  mocks.setRuntimeMode.mockReset().mockReturnValue(
+    Effect.fail(
+      new OrchestrationV2DispatchCommandError({
+        commandId: CommandId.make("mode"),
+        commandType: "thread.runtime-mode.set",
+        message: "Stop the current turn to change the runtime mode.",
+      }),
+    ),
+  );
+  const strict = cursorThread("thread-mode-refused");
+  const wide = cursorThread("thread-mode-refused-wide");
+  appAtomRegistry.set(shellAtom(strict.id), { ...strict, runtimeMode: "full-access" });
+  appAtomRegistry.set(shellAtom(wide.id), { ...wide, runtimeMode: "approval-required" });
+  await using _screen = await render(
+    <ToastProvider timeout={0}>
+      <Picker thread={strict} runtime={null} pickMode="approval-required" />
+      <Picker thread={wide} runtime={null} runtimeMode="approval-required" pickMode="full-access" />
+    </ToastProvider>,
+  );
+  for (const button of page.getByRole("button", { name: "Pick the mode" }).elements()) {
+    (button as HTMLButtonElement).click();
+  }
+  await expect.element(page.getByText("Setting not saved")).toBeVisible();
+  await expect.element(page.getByText(/Stop the current turn/)).toBeVisible();
+  expect(heldMode(strict.id)).toBe("approval-required");
+  expect(heldMode(wide.id)).toBeNull();
+});
+
+it("lets go of a wider mode an old draft of the thread holds, and leaves local drafts", async () => {
+  mocks.setRuntimeMode.mockReset();
+  const [old, local] = [cursorThread("thread-old-mode"), cursorThread("thread-local-mode")];
+  for (const thread of [old, local]) {
+    appAtomRegistry.set(shellAtom(thread.id), { ...thread, runtimeMode: "approval-required" });
+    useComposerDraftStore
+      .getState()
+      .setRuntimeMode(scopeThreadRef(environmentId, thread.id), "full-access");
+  }
+  const localKey = scopedThreadKey(scopeThreadRef(environmentId, local.id));
+  useComposerDraftStore.setState({ draftThreadsByThreadKey: { [localKey]: {} as never } });
+  const stop = followThreadAccessModes();
+  try {
+    await vi.waitFor(() => expect(heldMode(old.id)).toBeNull());
+    expect(heldMode(local.id)).toBe("full-access");
+  } finally {
+    stop();
+    useComposerDraftStore.setState({ draftThreadsByThreadKey: {} });
+  }
+  // A thread that is not started has nothing on the server to save the mode on.
+  await using _screen = await render(
+    <Picker thread={local} runtime={null} pickMode="auto" isLocalDraftThread />,
+  );
+  await page.getByRole("button", { name: "Pick the mode" }).click();
+  expect(heldMode(local.id)).toBe("auto");
+  expect(mocks.setRuntimeMode).not.toHaveBeenCalled();
 });
