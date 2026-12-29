@@ -257,6 +257,7 @@ describe("scheduled task batched edits", () => {
       schedule: { type: "interval", everyMs: 3_600_000 },
       prompt: live.prompt,
       enabled: false,
+      unedited: ["enabled", "runtimeMode"],
     });
   });
   it("waits for the project's default branch while a failed lookup retries", async () => {

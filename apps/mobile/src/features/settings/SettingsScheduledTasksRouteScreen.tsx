@@ -43,6 +43,7 @@ import {
   type WebhookFilterDraft,
   cannotInheritWebhookSettings,
 } from "@t3tools/client-runtime/scheduled-task-webhook";
+import { uneditedTaskAccess } from "@t3tools/client-runtime/scheduled-task-draft-rebase";
 import { scheduledTaskDefaultModel } from "@t3tools/client-runtime/scheduled-task-model";
 import {
   SCHEDULED_TASK_TEMPLATES,
@@ -799,6 +800,7 @@ function TaskForm({
     if (!current || current.environmentId !== environmentId) return;
     const draft = current.draft;
     const base = appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.initial?.draft;
+    const kept = appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.kept;
     if (
       !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) ||
       submissionPending.current ||
@@ -875,7 +877,13 @@ function TaskForm({
       return;
     }
     const input: ScheduledTaskUpsertInput = {
-      ...(draft.task ? { id: draft.task.id, requireExisting: true } : {}),
+      ...(draft.task
+        ? {
+            id: draft.task.id,
+            requireExisting: true,
+            ...(base ? uneditedTaskAccess(base, draft, kept) : {}),
+          }
+        : {}),
       title: draft.title.trim(),
       prompt: draft.prompt.trim(),
       projectId: draft.projectId,
