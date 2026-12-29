@@ -88,6 +88,7 @@ import {
   usageLimitRecoveryResetAt,
 } from "@t3tools/shared/orchestrationV2ThreadError";
 import { MAX_OVERDUE_ARM_MS } from "../orchestration-v2/usageLimitRecovery.ts";
+import { projectWasRemoved } from "./removedProject.ts";
 import {
   currentFixedTimeSlot,
   isMissedFixedTimeRun,
@@ -1795,7 +1796,11 @@ export const layer = Layer.effect(
           }
         }
         // Run now and webhook deliveries are explicit requests, so only timed runs check first.
-        if (trigger === "scheduled" && active.gateScript !== undefined) {
+        if (
+          trigger === "scheduled" &&
+          active.gateScript !== undefined &&
+          !(yield* projectWasRemoved(sql, active))
+        ) {
           const gate = yield* checkGate(active, active.gateScript);
           if (gate !== "passed") {
             yield* rescheduleMissedRun(
@@ -1968,7 +1973,9 @@ export const layer = Layer.effect(
         const lastRunError = runSucceeded ? null : dispatchErrorMessage(result.cause);
         const threadId = runSucceeded ? result.value.threadId : null;
         const lastRunQueued = runSucceeded && result.value.queued;
-        const moved = result._tag === "Failure" && threadMovedAway(result.cause);
+        const moved =
+          result._tag === "Failure" &&
+          (threadMovedAway(result.cause) || (yield* projectWasRemoved(sql, active)));
         // One transaction, so an edit cannot land between reading the schedule and
         // writing the next run computed from it. The origin is read first: it reads
         // files, and the transaction holds SQLite's writer lock.
@@ -1997,7 +2004,10 @@ export const layer = Layer.effect(
           const keepIntervalSlot =
             trigger === "scheduled" || !isSameSchedule(active.schedule, scheduleSource.schedule);
           // A save that pointed the task at another thread mid-run is not refused by this move.
-          const movedOff = moved && scheduleSource.threadId === active.threadId;
+          const movedOff =
+            moved &&
+            scheduleSource.threadId === active.threadId &&
+            scheduleSource.projectId === active.projectId;
           const completed: ScheduledTask = {
             ...scheduleSource,
             enabled: scheduleSource.enabled && !movedOff,
