@@ -85,12 +85,12 @@ import { scopedThreadKey } from "../../lib/scopedEntities";
 import { useThreadReportedModelSelection } from "../../state/entities";
 import {
   setComposerDraftText,
-  updateComposerDraftSettings,
   useComposerDraft,
   useComposerDraftSettings,
 } from "../../state/use-composer-drafts";
 import { useQuietThreadStructure } from "../../state/use-thread-detail";
 import { activeComposerDraftKey, useQueuedRunEdit } from "../../state/queued-run-edit";
+import { pickThreadAccessMode } from "../../state/thread-access-mode";
 import { selectThreadModel } from "../../state/thread-model-selection";
 import { useThreadSelection } from "../../state/use-thread-selection";
 import { useSelectedThreadWorktree } from "../../state/use-selected-thread-worktree";
@@ -1463,7 +1463,7 @@ export function ExistingThreadSettingsRouteScreen({
         updateModelSelection(selection);
       }}
       runtimeMode={threadDraftSettings.runtimeMode ?? selectedThread.runtimeMode}
-      onUpdateRuntimeMode={(runtimeMode) => updateComposerDraftSettings(threadKey, { runtimeMode })}
+      onUpdateRuntimeMode={(mode) => void pickThreadAccessMode(route.params, mode)}
       onClose={() => navigation.goBack()}
     />
   );

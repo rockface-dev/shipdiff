@@ -20,6 +20,7 @@ import {
 import { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
 import {
   DEFAULT_PROVIDER_INTERACTION_MODE,
+  isRuntimeModeAbove,
   ProviderInteractionMode,
   RuntimeMode,
   type ProviderInteractionMode as ProviderInteractionModeType,
@@ -170,7 +171,12 @@ export function resolveQueuedThreadSettings(
             provider.models.find((model) => model.slug === selection.model)?.capabilities,
           )
         : withImplicitFastModeSelection(selection, providers),
-    runtimeMode: message.runtimeMode ?? thread.runtimeMode,
+    // Picked for this message, maybe long ago: it may narrow what another device chose since.
+    runtimeMode:
+      message.runtimeMode !== undefined &&
+      isRuntimeModeAbove(thread.runtimeMode, message.runtimeMode)
+        ? message.runtimeMode
+        : thread.runtimeMode,
     interactionMode: resolveProviderInteractionMode(
       provider,
       message.interactionMode ?? thread.interactionMode,
