@@ -145,6 +145,7 @@ import { useSettingsScope } from "./SettingsScopeContext";
 import { EnvironmentRow, useEnvironmentTransportLabel } from "./EnvironmentRow";
 import { SettingsGroup } from "./SettingsGroup";
 import { settingsScopeEnvironmentLabel, settingsScopeEnvironmentLabels } from "./settingsScopeAxis";
+import { draftToOpen, forgetNewTask, useKeepNewTask } from "./keptNewTask";
 import {
   WEBHOOK_SIGNATURE_DEFAULTS,
   changeDraftProject,
@@ -1504,7 +1505,8 @@ function ScheduledTaskEditorDialog({
       open
       // A stray click outside would discard the unsaved draft; Escape and Cancel still close it.
       disablePointerDismissal
-      onOpenChange={(open) => {
+      onOpenChange={(open, { reason }) => {
+        if (!open && !saving && reason === "close-press") forgetNewTask(task, template);
         if (!open && !saving) onClose();
       }}
     >
@@ -1751,9 +1753,11 @@ function ScheduledTaskEditorForm({
           ...template,
           projectId: defaultScheduledTaskProjectId(scopedProjects, scope),
         };
-    return { task, base: opened, draft: opened };
+    const formOf = { task, template, environmentId: initialEnvironmentId };
+    return { task, base: opened, draft: draftToOpen(formOf, opened, scopedProjects) };
   });
   const { base, draft } = session;
+  useKeepNewTask({ task, template, environmentId }, session);
   const setDraft = (update: (current: DraftState) => DraftState) =>
     setSession((current) => ({ ...current, draft: update(current.draft) }));
   // Only a loaded list counts: while disconnected `liveTask` is the task as it was when opened.
@@ -1961,6 +1965,7 @@ function ScheduledTaskEditorForm({
       }
       return;
     }
+    forgetNewTask(task, template);
     onClose();
   };
 
