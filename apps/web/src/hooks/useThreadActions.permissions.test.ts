@@ -38,6 +38,7 @@ const state = vi.hoisted(() => ({
     };
     session: { status: "ready" | "stopped" } | null;
     runtime?: null;
+    pendingBackgroundTasks?: never[];
     latestTurn: null;
   }[],
   archivedThreads: [] as ReturnType<typeof archivedShell>[],
@@ -382,6 +383,7 @@ beforeEach(() => {
       worktreePath: null,
       lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: target.threadId },
       session: null,
+      pendingBackgroundTasks: [],
       latestTurn: null,
     },
   ];

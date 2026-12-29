@@ -56,7 +56,7 @@ import {
   readThreadShell,
 } from "../state/entities";
 import { usePrimaryEnvironmentId } from "../state/environments";
-import { deletedTaskLines } from "../state/deletedTasks";
+import { archivedProgramLines, asksBeforeStopping, deletedTaskLines } from "../state/deletedTasks";
 import { readLocalApi } from "../localApi";
 import { settleAndAdvance, snoozeAndAdvance } from "../settleAndAdvance";
 import { configuredHostedAppUrl } from "../hostedPairing";
@@ -475,9 +475,12 @@ export function useThreadActionMenu(input: {
           copyThreadIdToClipboard(thread.id, { threadId: thread.id });
           return;
         case "archive": {
-          if (confirmThreadArchive) {
+          const stopped = archivedProgramLines(threadRef, m);
+          if (confirmThreadArchive || asksBeforeStopping(stopped)) {
             const confirmed = await settlePromise(() =>
-              api.dialogs.confirm(m(msg`Archive thread "${{ title: thread.title }}"?`)),
+              api.dialogs.confirm(
+                [m(msg`Archive thread "${{ title: thread.title }}"?`), ...stopped].join("\n"),
+              ),
             );
             if (confirmed._tag === "Failure" || !confirmed.value) return;
           }
