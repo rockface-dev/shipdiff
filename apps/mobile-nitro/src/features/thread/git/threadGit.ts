@@ -1,6 +1,12 @@
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { resolveChangeRequestLinkTarget } from "@t3tools/client-runtime/change-request-links";
-import { type AtomCommandResult, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { isLostTransportCause } from "@t3tools/client-runtime/rpc";
+import {
+  type AtomCommandResult,
+  isEnvironmentRpcUnavailable,
+  runAtomCommand,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import {
   changeRequestTerminologyFor,
   createVcsStatusRevalidationAtomFamily,
@@ -151,6 +157,22 @@ function showFailure(message: string, title = m(msg("Git action failed"))) {
   void showAlert(title, message);
 }
 
+export function showGitFailure(
+  result: AsyncResult.Failure<unknown, unknown>,
+  fallback: string,
+  title = gitActionDoneTitle(result, m) ?? undefined,
+) {
+  const lost = isLostTransportCause(result.cause);
+  const message = lost
+    ? m(msg("The connection dropped before the answer came. Check whether it was done."))
+    : failureMessage(result, fallback);
+  const error = squashAtomCommandFailure(result);
+  // Without an answer it may have worked, so nothing says that it failed.
+  if (lost || (isEnvironmentRpcUnavailable(error) && error.outcomeUnknown === true))
+    void showAlert(message, "");
+  else showFailure(message, title);
+}
+
 function failureMessage(result: AtomCommandResult<unknown, unknown>, fallback: string): string {
   return commandError(result) ?? fallback;
 }
@@ -214,10 +236,7 @@ async function mutate<T>(
           execute,
         );
   if (AsyncResult.isFailure(result)) {
-    showFailure(
-      failureMessage(result, m(msg("Git action failed."))),
-      gitActionDoneTitle(result, m) ?? undefined,
-    );
+    showGitFailure(result, m(msg("Git action failed.")));
     return null;
   }
   return result.value;

@@ -75,6 +75,7 @@ import {
 import { toBranchActionErrorMessage } from "./BranchToolbar.logic";
 import { WizardPopup, WizardHeader, WizardSteps, WizardPanel, WizardFooter } from "./ui/wizard";
 import { StartTruncatedPath } from "./StartTruncatedPath";
+import { toastLostReply } from "./toastLostReply";
 import { Button } from "~/components/ui/button";
 import { Checkbox } from "~/components/ui/checkbox";
 import {
@@ -1358,7 +1359,7 @@ function CheckoutGitActionsControl({
 
     if (result._tag === "Failure") {
       onFailed?.(submittedSelection ? createdBranch : undefined);
-      if (isAtomCommandInterrupted(result)) {
+      if (isAtomCommandInterrupted(result) || toastLostReply(result, messages, scopedToastData)) {
         if (featureBranch && createdBranch && gitCwd !== null && branchFollower?.canFollow()) {
           const status = await refreshVcsStatus({
             environmentId: activeEnvironmentId,
@@ -1483,7 +1484,10 @@ function CheckoutGitActionsControl({
         setInlineSuccess(null);
         const result = await pullAction.run();
         if (result._tag === "Failure") {
-          if (isAtomCommandInterrupted(result)) {
+          if (
+            isAtomCommandInterrupted(result) ||
+            toastLostReply(result, messages, threadToastData)
+          ) {
             return;
           }
           const error = squashAtomCommandFailure(result);
