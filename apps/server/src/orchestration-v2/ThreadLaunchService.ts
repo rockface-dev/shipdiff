@@ -76,6 +76,7 @@ import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EventSink from "./EventSink.ts";
 import { recordBaseFallback } from "./launchBaseNotice.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { recordMissingSubmodules } from "./submoduleNotice.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as Orchestrator from "./Orchestrator.ts";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
@@ -975,6 +976,7 @@ const make = Effect.gen(function* () {
         yield* setupTracker.stageStatus(threadId, "checkout", "running");
         // Set when a repository the project only contains could not get its worktree.
         let leftOutDetail: string | undefined;
+        let submodulesMissing = false;
         let submoduleProgressReportedAt = Number.NEGATIVE_INFINITY;
         const progress: GitVcsDriver.CreateWorktreeProgress = {
           onWorktreeClaimed: (path) =>
@@ -1007,13 +1009,15 @@ const make = Effect.gen(function* () {
               });
             });
           },
-          onSubmodulesFinished: ({ ok, detail }) =>
-            setupTracker.stageStatus(
+          onSubmodulesFinished: ({ ok, detail }) => {
+            submodulesMissing = !ok;
+            return setupTracker.stageStatus(
               threadId,
               "submodules",
               ok ? "done" : "warning",
               ok ? undefined : (detail ?? "submodule checkout failed"),
-            ),
+            );
+          },
         };
         const worktree =
           taskPlan === null
@@ -1103,6 +1107,8 @@ const make = Effect.gen(function* () {
             used: baseRefName,
           });
         }
+        if (runId !== null && submodulesMissing)
+          yield* recordMissingSubmodules(eventSink, ids, { threadId, runId });
         yield* setupTracker.update(threadId, (snapshot) => ({
           ...snapshot,
           worktreePath,
