@@ -21,6 +21,16 @@ type Environment = Readonly<Record<string, string | undefined>>;
 
 const REPO_ROOT = NodePath.resolve(NodeURL.fileURLToPath(import.meta.url), "../../..");
 
+// A setting under this fork's prefix is also found under upstream's, which the builds ask for.
+const underBothNames = (env: Environment): Environment => ({
+  ...env,
+  ...Object.fromEntries(
+    Object.entries(env)
+      .filter(([name]) => name.startsWith("SHIPDIFF_"))
+      .map(([name, value]) => [name.replace("SHIPDIFF_", "T3CODE_"), value]),
+  ),
+});
+
 export function loadRepoEnv({
   baseEnv = process.env,
   repoRoot = REPO_ROOT,
@@ -28,14 +38,15 @@ export function loadRepoEnv({
   readonly baseEnv?: Environment;
   readonly repoRoot?: string;
 } = {}): Record<string, string | undefined> {
-  const rootEnv = readEnvFile(NodePath.join(repoRoot, ".env"));
-  const localEnv = readEnvFile(NodePath.join(repoRoot, ".env.local"));
-  const config = resolvePublicConfig(baseEnv, localEnv, rootEnv);
+  const rootEnv = underBothNames(readEnvFile(NodePath.join(repoRoot, ".env")));
+  const localEnv = underBothNames(readEnvFile(NodePath.join(repoRoot, ".env.local")));
+  const callerEnv = underBothNames(baseEnv);
+  const config = resolvePublicConfig(callerEnv, localEnv, rootEnv);
 
   return {
     ...rootEnv,
     ...localEnv,
-    ...baseEnv,
+    ...callerEnv,
     ...(config.clerkPublishableKey
       ? {
           T3CODE_CLERK_PUBLISHABLE_KEY: config.clerkPublishableKey,

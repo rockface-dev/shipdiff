@@ -193,7 +193,7 @@ export const resolveNewestVersion = Effect.fn("cli.update.resolve_newest")(funct
       reason:
         githubToken === undefined
           ? `No published preview release was found. If it's behind auth, run \`${command}\`.`
-          : "No preview release was found. Make sure your GitHub token has access to pingdotgg/t3code.",
+          : "No preview release was found. Make sure your GitHub token has access to rockface-dev/shipdiff.",
     });
   }
   return yield* new CliUpdateError({
@@ -708,13 +708,13 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
       if (githubToken === undefined) {
         return Effect.fail(
           new CliUpdateError({
-            reason: `No release archive was found for t3@${targetVersion}. If it's behind auth, run \`${retryCommand}\`.`,
+            reason: `There is no t3@${targetVersion} for this machine. See ${CLI_RELEASES_PAGE_URL} for the versions there are.`,
           }),
         );
       }
       return Effect.fail(
         new CliUpdateError({
-          reason: `No release archive was found for t3@${targetVersion}. Make sure the release exists and your GitHub token has access to pingdotgg/t3code.`,
+          reason: `There is no t3@${targetVersion} for this machine. See ${CLI_RELEASES_PAGE_URL} for the versions there are.`,
         }),
       );
     }),
