@@ -230,6 +230,7 @@ import {
 } from "./pending-thread-feed";
 import { PendingApprovalCard } from "./PendingApprovalCard";
 import { ComposerErrorNotice } from "./ComposerErrorNotice";
+import { DiscardedEditNotice } from "./DiscardedEditNotice";
 import { ManagedRuntimeModeNotice } from "./ManagedRuntimeModeNotice";
 import { FreshSessionNotice } from "./FreshSessionNotice";
 import { ComposerFeedback } from "./ComposerFeedback";
@@ -2166,6 +2167,7 @@ function ThreadDetailBody(
                         policy={props.serverConfig?.managedPolicy}
                       />
                     ) : null}
+                    <DiscardedEditNotice threadKey={selectedThreadKey} />
                     {composerError !== null ? (
                       <Animated.View
                         className="shrink-0"

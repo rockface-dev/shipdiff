@@ -30,6 +30,7 @@ import {
   hasComposerAttachmentImports,
   moveComposerAttachmentImports,
 } from "./composerDraftOperations";
+import { keepDiscardedEdit } from "./discarded-edit";
 import { queuedEditDraftKey } from "./queued-edit-draft-key";
 import { setThreadComposerError } from "./thread-composer-error";
 import {
@@ -152,6 +153,7 @@ function exitQueuedRunEdit(threadKey: string, edit: QueuedRunEdit): void {
   }
   clearComposerDraft(editDraftKey, { deferAttachmentCleanup: recovery === "kept" });
   if (recovery === "clean") return;
+  if (recovery === "discarded" && keepDiscardedEdit(threadKey, editDraft.text)) return;
   setThreadComposerError(
     threadKey,
     recovery === "kept"
