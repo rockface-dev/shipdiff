@@ -762,6 +762,39 @@ describe("useQueuedRunEdit", () => {
     expect(promptOf(THREAD_A)).toBe("changed");
   });
 
+  it("offers the words of an edit it throws away beside another unsent text", async () => {
+    const { hook } = setup();
+    await using _screen = await render(view(THREAD_A, "queued", hook));
+    await beginChangedEdit(hook);
+    const store = useComposerDraftStore.getState();
+    const chip = formatInlineContextReference({
+      kind: "file",
+      contextId: ComposerContextId.make("file_notes"),
+      label: "notes.txt",
+    });
+    await act(() => {
+      store.setPrompt(requireHook(hook).draftTarget, `changed after ${chip}`);
+      store.setPrompt(THREAD_A, "another text");
+    });
+    using toast = vi.spyOn(toastManager, "add");
+    using close = vi.spyOn(toastManager, "close");
+    using copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+
+    await act(() => setRuns(THREAD_A, "running"));
+
+    expect(toast).toHaveBeenCalledTimes(1);
+    const shown = toast.mock.calls[0]![0];
+    expect(shown).toMatchObject({
+      description: "Your unsaved edit was discarded.",
+      timeout: 0,
+      actionProps: { children: "Copy message" },
+    });
+    expect(promptOf(THREAD_A)).toBe("another text");
+    shown.actionProps!.onClick!({} as never);
+    await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+    expect(copy).toHaveBeenCalledWith("changed after notes.txt");
+  });
+
   it.each([
     {
       thread: THREAD_C,
