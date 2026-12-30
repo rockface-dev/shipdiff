@@ -533,6 +533,7 @@ export function createThreadEnvironmentAtoms<R, E>(
     respondToUserInput: toldWhenLost(commands.respondToUserInput),
     dismissUserInput: toldWhenLost(commands.dismissUserInput),
     cancelQueuedRun: toldWhenLost(commands.cancelQueuedRun),
+    revertCheckpoint: toldWhenLost(commands.revertCheckpoint),
     regenerateTitle,
     rowActionsAtom,
     mcpSignedInAtom,
