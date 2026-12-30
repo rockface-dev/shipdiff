@@ -12,6 +12,7 @@ vi.mock("../../lib/rootNavigation", () => ({
   whenRootNavigationReady: (navigate: () => void) =>
     navigation.ready ? navigate() : navigation.queue.push(navigate),
 }));
+vi.mock("./accountComputersSettled", () => ({ accountComputersSettled: () => Promise.resolve() }));
 vi.mock("./connectOnboardingOptOut", () => ({
   isConnectOnboardingOptedOut: (accountId: string) =>
     Promise.resolve(optOut.optedOut.has(accountId)),
