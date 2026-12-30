@@ -1,4 +1,5 @@
 import { rootNavigationRef, whenRootNavigationReady } from "../../lib/rootNavigation";
+import { accountComputersSettled } from "./accountComputersSettled";
 import { isConnectOnboardingOptedOut } from "./connectOnboardingOptOut";
 
 // Sign-in happens in its own modal; give its session-state transition a beat to
@@ -19,9 +20,11 @@ export function requestConnectOnboarding(accountId: string): void {
     accountId,
     timer: setTimeout(() => {
       void (async () => {
+        // Opened earlier, the sheet's switches would turn on by themselves a moment later.
+        await accountComputersSettled();
         const optedOut = await isConnectOnboardingOptedOut(accountId).catch(() => false);
         // A sign-out or a newer sign-in may have replaced this request while
-        // the opt-out read was in flight.
+        // the computers or the opt-out were read.
         if (pending !== request) return;
         if (optedOut) {
           pending = null;
