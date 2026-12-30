@@ -220,6 +220,7 @@ import {
 } from "./composerLocalCommands.ts";
 import { ComposerFeedback } from "./ComposerFeedback.tsx";
 import { ComposerUsageLimits } from "./ComposerUsageLimits.tsx";
+import { DiscardedEditNotice } from "./DiscardedEditNotice.tsx";
 import { useDictation } from "./dictation.ts";
 import { globalVoiceSession } from "../voice/voiceSession.ts";
 import {
@@ -2200,6 +2201,11 @@ export const Composer = memo(function Composer(props: {
         />
       )}
       <ComposerFeedback composerKey={composerKey} />
+      {props.run ? (
+        <DiscardedEditNotice
+          threadKey={`${props.threadRef.environmentId}:${props.threadRef.threadId}`}
+        />
+      ) : null}
       {dictation.state.error !== null ? (
         dictation.state.errorCode === "no-speech" ? (
           <ComposerNotice icon="mic" text={dictation.state.error} />
