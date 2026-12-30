@@ -41,6 +41,7 @@ import {
   isUnchangedSinceRemovedWrite,
 } from "./claudeAutoMemoryRollback.ts";
 import { claudeApprovalFileChange } from "../approvalFileChange.ts";
+import { copyBeforeCompaction, isClaudeResumeHeadNotFound } from "./claudeRewindCopy.ts";
 import {
   CLAUDE_COMPACTION_TITLE,
   claudeCompactionCutPoint,
@@ -6102,7 +6103,10 @@ function isClaudeConversationNotFoundResult(message: SDKMessage): boolean {
   return (
     message.type === "result" &&
     message.subtype !== "success" &&
-    message.errors.some((error) => error.startsWith(CLAUDE_CONVERSATION_NOT_FOUND))
+    message.errors.some(
+      (error) =>
+        error.startsWith(CLAUDE_CONVERSATION_NOT_FOUND) || isClaudeResumeHeadNotFound(error),
+    )
   );
 }
 
@@ -6284,7 +6288,9 @@ function providerFailureFromResult(
     ((message.subtype === "success" && message.api_error_status === 429) || usageLimited)
       ? "usage_limit"
       : "provider_error";
-  const listedError = resultUserFacingError(message);
+  const listedError = isClaudeConversationNotFoundResult(message)
+    ? new ClaudeConversationNotFoundError({ cause: message }).message
+    : resultUserFacingError(message);
   const apiErrorMessage =
     message.subtype === "success" &&
     message.terminal_reason === "api_error" &&
@@ -12938,7 +12944,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                     ),
                     ...owedWakeTasks,
                   ],
-                  status: input.status === "completed" ? "active" : "idle",
+                  status:
+                    threadDisposition === "broken"
+                      ? "error"
+                      : input.status === "completed"
+                        ? "active"
+                        : "idle",
                   updatedAt: input.completedAt,
                 };
                 yield* rememberProviderThread(providerThread);
@@ -16139,6 +16150,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   modelCooldown: { resetAt: modelResetAt, windowId, accountResetAt },
                 }),
               ...(preInitFailure ? { promptDropped: true as const } : {}),
+              // Stored, so the next message opens a new session after a restart too.
+              ...(isClaudeConversationNotFoundResult(message) && { threadDisposition: "broken" }),
             });
           }
         });
@@ -17564,6 +17577,26 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             turnInput.nativeThreadHasTurns ?? turnInput.providerTurnOrdinal > 1;
           const shouldResume =
             resumeSessionAt !== undefined || openedWithResume || hasPersistedProviderTurn;
+          // Claude loads a session from its newest compaction on, so a head before that needs a copy.
+          const resumeCopyId =
+            resumeSessionAt === undefined
+              ? undefined
+              : yield* copyBeforeCompaction({
+                  fileSystem,
+                  transcriptPath: locateClaudeTranscript(nativeThreadId, { skipEmpty: true }),
+                  newestLines: newestTranscriptLines,
+                  head: resumeSessionAt,
+                  copy: (sourcePath) =>
+                    forkInOwnHome(sourcePath, {
+                      sessionId: nativeThreadId,
+                      options: {
+                        upToMessageId: resumeSessionAt,
+                        title: turnInput.appThread.title,
+                        readHead: false,
+                      },
+                      threadId: turnInput.threadId,
+                    }),
+                });
           const sdkSettings = withThreadSkillSettings(
             launchArgSettings === undefined
               ? undefined
@@ -17574,10 +17607,13 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             agentFeedback: turnInput.agentFeedback ?? "off",
             modelSelection: turnInput.modelSelection,
             modelCatalog: catalog,
-            nativeThreadId,
+            // The adapter adopts the copy's id from the init message, as it does after /clear.
+            nativeThreadId: resumeCopyId ?? nativeThreadId,
             title: turnInput.appThread.title,
             resume: shouldResume,
-            ...(resumeSessionAt === undefined ? {} : { resumeSessionAt }),
+            ...(resumeSessionAt === undefined || resumeCopyId !== undefined
+              ? {}
+              : { resumeSessionAt }),
             cwd: turnInput.runtimePolicy.cwd,
             ...(turnInput.runtimePolicy.workspace === undefined
               ? {}
@@ -19738,6 +19774,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               readonly providerThread: OrchestrationV2ProviderThread;
               readonly importedNativeSession?: boolean;
             }) {
+              if (threadInput.providerThread.status === "error") {
+                return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                  driver: CLAUDE_PROVIDER,
+                  detail: "The last turn found no conversation to resume.",
+                });
+              }
               const nativeThreadId = threadInput.providerThread.nativeThreadRef?.nativeId;
               if (nativeThreadId !== undefined && nativeThreadId !== null) {
                 const recordedTitle = threadInput.providerThread.nativeMetadata?.title;
