@@ -374,6 +374,7 @@ export function mapRemoteEnvironmentError(
         ...detailFromError(error),
         hop: "server",
         via,
+        ...("status" in error && { httpStatus: error.status }),
       });
   }
 }
