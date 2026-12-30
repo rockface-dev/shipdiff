@@ -1,12 +1,18 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Effect's FileSystem has no time of the last change.
 import type * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
 
 import { CheckpointRef } from "@t3tools/contracts/baseSchemas";
 import { VcsCheckpointStorageError } from "@t3tools/contracts/vcs";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
+import {
+  type DecidedSubmodule,
+  type DecidedSubmodules,
+  isRepositoryAt,
+} from "../vcs/decidedSubmodules.ts";
 import { isEnvFile } from "../vcs/restoreKeepsEnv.ts";
 import { readSkipped, skippedTrailers } from "../vcs/restoreKeepsUnreadable.ts";
 import * as VcsDriver from "../vcs/VcsDriver.ts";
@@ -371,9 +377,54 @@ const combine = Effect.fn("restoreBeforeTurn.combine")(function* (
   return commit;
 });
 
+/** The submodules right below a folder: the ones Git lists, and those of the checkpoint now gone. */
+const findSubmodules = Effect.fnUntraced(function* (
+  driver: Driver,
+  { cwd, checkpointRef }: Folder,
+) {
+  const list = (args: ReadonlyArray<string>) =>
+    driver
+      .execute({
+        operation,
+        cwd,
+        args,
+        maxOutputBytes: VcsDriver.CHECKPOINT_DIFF_MAX_OUTPUT_BYTES,
+        outputMode: "error",
+      })
+      .pipe(
+        Effect.map(({ stdout }) => stdout.split("\0").filter(Boolean)),
+        Effect.catch((cause) =>
+          Effect.logWarning("The submodules stay as they are", { cwd, cause }).pipe(
+            Effect.as<Array<string>>([]),
+          ),
+        ),
+      );
+  const recorded = (yield* list(["ls-tree", "-r", "-d", "-z", checkpointRef]))
+    .filter((entry) => entry.startsWith("160000 "))
+    .map((entry) => entry.slice(entry.indexOf("\t") + 1));
+  // One that still has a repository somewhere in it was not looked at, and stays as it is.
+  const gone = yield* Effect.filter(recorded, (entry) =>
+    Effect.map(isRepositoryAt(cwd, NodePath.normalize(entry), true), (isThere) => !isThere),
+  );
+  // Git lists none when it refuses one: a clone or a worktree that `git add` took in, which has no
+  // name in .gitmodules, or a link. That one may be no part of the folder, so all are left alone.
+  const print = 'printf "%s\\0" "$displaypath"';
+  const listed = yield* list(["submodule", "foreach", "--quiet", print]);
+  const passedOver = recorded.filter((entry) => !gone.includes(entry) && !listed.includes(entry));
+  if (passedOver.length > 0) {
+    yield* Effect.logWarning("Not listed by Git, so they stay as they are", { cwd, passedOver });
+  }
+  const inPlace = (entry: string) => NodePath.join(cwd, entry);
+  return {
+    here: listed.filter((entry) => !entry.startsWith("../") && !gone.includes(entry)).map(inPlace),
+    gone: gone.map(inPlace),
+  };
+});
+
 /**
- * Names `combinedRef` what is to be restored, in the folder and in each of its submodules, which
- * have checkpoints of their own under the same names. False when nothing is to be kept anywhere.
+ * What the folder and each of its submodules go back to, which have checkpoints of their own under
+ * the same names. Decided before anything is written, since the restore of the folder changes which
+ * submodules Git lists. One that is not looked at here, or cannot be told apart, is left alone.
  */
 const combineAll = Effect.fn("restoreBeforeTurn.combineAll")(function* (
   driver: Driver,
@@ -382,49 +433,62 @@ const combineAll = Effect.fn("restoreBeforeTurn.combineAll")(function* (
   currentCheckpointRef: CheckpointRef,
   combinedRef: CheckpointRef,
 ) {
-  const git = (cwd: string, args: ReadonlyArray<string>, allowNonZeroExit = false) =>
-    driver
-      .execute({ operation, cwd, args, allowNonZeroExit })
-      .pipe(Effect.map(({ stdout }) => stdout));
-  const combineFolder = (folder: Folder) => {
+  const { checkpointRef } = root;
+  const submodules = new Map<string, DecidedSubmodule>();
+  const found: Array<{ readonly cwd: string; readonly commit: string | null }> = [];
+  const folders = [root];
+  for (const folder of folders) {
+    const { cwd } = folder;
     const attempt = (withHidden: boolean) =>
       combine(driver, folder, startedAt, currentCheckpointRef, withHidden);
-    return attempt(true).pipe(
+    const commit = yield* attempt(true).pipe(
       Effect.catch((cause) =>
         Effect.logWarning("Trying again without the files that the turn hid from Git", cause).pipe(
           Effect.andThen(attempt(false)),
         ),
       ),
-    );
-  };
-  const print = 'printf "%s\\0" "$displaypath"';
-  const listed = yield* git(root.cwd, ["submodule", "foreach", "--quiet", "--recursive", print]);
-  const submodules = listed.split("\0").filter((path) => path !== "" && !path.startsWith("../"));
-  const { checkpointRef } = root;
-  const targets = [{ cwd: root.cwd, commit: yield* combineFolder(root) }];
-  let keeps = targets[0]!.commit !== null;
-  for (const path of submodules) {
-    const cwd = `${root.cwd}/${path}`;
-    // Without a checkpoint there, the restore leaves the submodule alone.
-    const revParse = ["rev-parse", "--verify", "--quiet", `${checkpointRef}^{commit}`];
-    if ((yield* git(cwd, revParse, true)) === "") continue;
-    const commit = yield* combineFolder({ cwd, checkpointRef }).pipe(
-      // And so it does with one in which the files cannot be told apart.
       Effect.catch((cause) =>
-        Effect.as(Effect.logWarning("A submodule stays as it is", { cwd, cause }), undefined),
+        Effect.logWarning("Could not find edits made before the turn", { cwd, cause }).pipe(
+          Effect.as(folder === root ? null : undefined),
+        ),
       ),
     );
-    if (commit !== null) keeps = true;
-    if (commit !== undefined) targets.push({ cwd, commit });
+    if (commit === undefined) continue;
+    found.push({ cwd, commit });
+    const { here, gone } = yield* findSubmodules(driver, folder);
+    folders.push(...here.map((cwd) => ({ cwd, checkpointRef })));
+    for (const cwd of gone) {
+      const args = ["rev-parse", "--verify", "--quiet", `${combinedRef}^{commit}`];
+      // When the turn had moved it, both paths have one Git folder, with what was found just now.
+      const whenBack = driver
+        .execute({ operation, cwd, args, allowNonZeroExit: true })
+        .pipe(
+          Effect.map(({ stdout }) =>
+            found.some(({ commit }) => commit === stdout.trim()) ? combinedRef : checkpointRef,
+          ),
+        );
+      submodules.set(cwd, { checkpointRef, whenBack });
+    }
   }
-  if (!keeps) return false;
-  // In the submodules too, where a server that was stopped can have left one.
-  yield* driver.checkpoints.deleteCheckpointRefs({ cwd: root.cwd, checkpointRefs: [combinedRef] });
-  const updateRef = ["-c", "core.hooksPath=/dev/null", "update-ref", combinedRef];
-  for (const { cwd, commit } of targets) {
-    yield* git(cwd, [...updateRef, commit ?? `${checkpointRef}^{commit}`]);
+  const keeps = found.some(({ commit }) => commit !== null);
+  const target = keeps ? combinedRef : checkpointRef;
+  for (const { cwd } of found.slice(1)) {
+    submodules.set(cwd, { checkpointRef: target });
   }
-  return true;
+  for (const { cwd, commit } of keeps ? found.toReversed() : []) {
+    const oid = commit ?? `${checkpointRef}^{commit}`;
+    const args = ["-c", "core.hooksPath=/dev/null", "update-ref", combinedRef, oid];
+    yield* driver.execute({ operation, cwd, args }).pipe(
+      Effect.catchIf(
+        () => cwd !== root.cwd,
+        (cause) => {
+          submodules.delete(cwd);
+          return Effect.logWarning("A submodule stays as it is", { cwd, cause });
+        },
+      ),
+    );
+  }
+  return { checkpointRef: target, submodules };
 });
 
 /**
@@ -459,6 +523,10 @@ export const restoreBeforeTurn = Effect.fn("restoreBeforeTurn")(function* (
   // By a name of its own, since the restore asks it what Git cannot read now, in submodules too.
   const { startedAt, currentCheckpointRef: current = CheckpointRef.make(`${ref}-now`) } =
     beforeTurn;
+  const none: DecidedSubmodules = new Map();
+  const temporary = current === beforeTurn.currentCheckpointRef ? [ref] : [ref, current];
+  const cleanUp = (folder: string) =>
+    Effect.ignore(deleteCheckpointRefs({ cwd: folder, checkpointRefs: temporary }));
   return yield* Effect.gen(function* () {
     if (current !== beforeTurn.currentCheckpointRef) {
       const folder = { cwd, ...(excludePaths === undefined ? {} : { excludePaths }) };
@@ -469,21 +537,13 @@ export const restoreBeforeTurn = Effect.fn("restoreBeforeTurn")(function* (
     Effect.tapError((cause) =>
       Effect.logWarning("Could not find edits made before the turn", cause),
     ),
-    Effect.orElseSucceed(() => false),
-    Effect.flatMap((combined) =>
-      restoreCheckpoint({
-        ...input,
-        unreadableIn: current,
-        checkpointRef: combined ? ref : checkpointRef,
-      }),
-    ),
-    Effect.ensuring(
-      Effect.ignore(
-        deleteCheckpointRefs({
-          cwd,
-          checkpointRefs: current === beforeTurn.currentCheckpointRef ? [ref] : [ref, current],
-        }),
+    Effect.orElseSucceed(() => ({ checkpointRef, submodules: none })),
+    Effect.flatMap((target) =>
+      restoreCheckpoint({ ...input, unreadableIn: current, ...target }).pipe(
+        // Git may not list them from the folder any more.
+        Effect.ensuring(Effect.forEach(target.submodules.keys(), cleanUp, { discard: true })),
       ),
     ),
+    Effect.ensuring(cleanUp(cwd)),
   );
 });
