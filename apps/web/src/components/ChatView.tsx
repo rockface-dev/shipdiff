@@ -4401,6 +4401,12 @@ export default function ChatView(props: ChatViewProps) {
                     : {})}
                   {...(onOpenWorktreeSetupTerminal ? { onOpenWorktreeSetupTerminal } : {})}
                   isPreparingWorktree={isPreparingWorktree}
+                  isAwaitingConnection={
+                    isSendBusy &&
+                    phase !== "running" &&
+                    activeEnvironmentUnavailable &&
+                    optimisticUserMessages.length > 0
+                  }
                   footer={timelineFooter}
                   footerStatus={
                     shownThreadSyncPhase === null ? null : (
