@@ -234,7 +234,11 @@ export function ComposerControlsBar(props: {
           traits={traitsInput}
           runtimeMode={compatibleRuntimeMode}
           runtimeModeOptions={compatibleRuntimeModeOptions}
-          onRuntimeModeChange={handleRuntimeModeChange}
+          onRuntimeModeChange={(mode) => {
+            // The permissions chip closes on a pick too, so no Escape is left over to stop the turn.
+            modelPickerOpen.setState(false);
+            handleRuntimeModeChange(mode);
+          }}
         />
       }
       terminalOpen={terminalOpen}
