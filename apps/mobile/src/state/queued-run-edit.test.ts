@@ -10,6 +10,7 @@ import {
 import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
 import { appAtomRegistry } from "./atom-registry";
 import { startComposerDraftOperation } from "./composerDraftOperations";
+import { discardedEditsAtom, forgetDiscardedEdit } from "./discarded-edit";
 import {
   beginQueuedRunEdit,
   getQueuedRunEdit,
@@ -223,6 +224,32 @@ describe("beginQueuedRunEdit", () => {
 
     expect(getQueuedRunEdit(threadKey)).toBeNull();
     expect(getComposerDraftSnapshot(threadKey).text).toBe("other work");
+    // Its notice offers the words, and is not the error that the next send clears.
+    expect(appAtomRegistry.get(threadComposerErrorsAtom)[threadKey]).toBeUndefined();
+    expect(appAtomRegistry.get(discardedEditsAtom)[threadKey]).toBe("changed");
+
+    // A second one adds to it, with a chip as its name.
+    const chip = formatComposerContextReference(record(image("shot"), 0));
+    const next = RunId.make("run-2");
+    appAtomRegistry.set(runs, [{ id: next, status: "queued" }]);
+    beginQueuedRunEdit(threadKey, { ...edit([]), runId: next }, runs);
+    setComposerDraftText(queuedEditDraftKey(threadKey, next), `see ${chip}`);
+    appAtomRegistry.set(runs, [{ id: next, status: "running" }]);
+    expect(appAtomRegistry.get(discardedEditsAtom)[threadKey]).toBe("changed\n\nsee shot.png");
+    forgetDiscardedEdit(threadKey);
+    expect(appAtomRegistry.get(discardedEditsAtom)).toEqual({});
+  });
+
+  it("only says so when an edit without words is thrown away", () => {
+    const threadKey = "env-exit:thread-emptied";
+    const runId = RunId.make("run-1");
+    const runs = Atom.make<ReadonlyArray<{ readonly id: RunId; readonly status: string }> | null>([
+      { id: runId, status: "queued" },
+    ]);
+    beginQueuedRunEdit(threadKey, edit([]), runs);
+    setComposerDraftText(queuedEditDraftKey(threadKey, runId), "");
+    appAtomRegistry.set(runs, [{ id: runId, status: "running" }]);
+    expect(appAtomRegistry.get(discardedEditsAtom)).toEqual({});
     expect(appAtomRegistry.get(threadComposerErrorsAtom)[threadKey]?.message).toBe(
       "That message already started, so the edit was discarded.",
     );
