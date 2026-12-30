@@ -187,7 +187,7 @@ let composerDraftPendingWrite: ComposerDraftWrite | null = null;
 // unchanged (undo, failed send) equals the last save and is skipped like any unedited draft.
 const composerDraftClearedKeys = new Set<string>();
 
-function readStoredComposerDraftState(): PersistedComposerDraftStoreState | null {
+export function readStoredComposerDraftState(): PersistedComposerDraftStoreState | null {
   const text = composerDraftBaseStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY);
   if (typeof text === "string" && text === composerDraftLastWrite?.text) {
     return composerDraftLastWrite.merged;
@@ -2533,7 +2533,9 @@ function normalizePersistedDraftsByThreadId(
   return nextDraftsByThreadKey;
 }
 
-function persistedComposerDraftHasUserContent(draft: PersistedComposerThreadDraftState): boolean {
+export function persistedComposerDraftHasUserContent(
+  draft: PersistedComposerThreadDraftState,
+): boolean {
   return (
     draft.prompt.trim().length > 0 ||
     draft.attachments.length > 0 ||
@@ -5015,6 +5017,18 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
 composerDraftLoadedState = partializeComposerDraftStoreState(composerDraftStore.getState());
 
 export const useComposerDraftStore = composerDraftStore;
+
+/** Changes what this tab takes for saved. What differs from it is an edit made here. */
+export function changeSavedDrafts(
+  change: (saved: PersistedComposerDraftStoreState) => PersistedComposerDraftStoreState,
+): void {
+  if (composerDraftLastWrite) {
+    composerDraftLastWrite = {
+      ...composerDraftLastWrite,
+      local: change(composerDraftLastWrite.local),
+    };
+  } else if (composerDraftLoadedState) composerDraftLoadedState = change(composerDraftLoadedState);
+}
 
 export function subscribeComposerDraftModelReconciliation(input: {
   readonly registry: AtomRegistry.AtomRegistry;
