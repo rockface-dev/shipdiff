@@ -408,11 +408,13 @@ export function WorkDisclosure({
 
 export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "working" }> }) {
   const { onToggleWorkGroup } = use(TimelineRowCtx);
-  const { isCompacting, isPreparingWorktree, backgroundWorktreeSetup } =
+  const { isCompacting, isPreparingWorktree, isAwaitingConnection, backgroundWorktreeSetup } =
     use(TimelineRowActivityCtx);
   const compacting = row.compacting === true || isCompacting;
   const shimmer = isPreparingWorktree || compacting;
-  const label = isPreparingWorktree ? (
+  const label = isAwaitingConnection ? (
+    <T>Waiting for connection…</T>
+  ) : isPreparingWorktree ? (
     <T>Setting up worktree…</T>
   ) : compacting ? (
     <CompactingLabel createdAt={row.createdAt} />
@@ -518,11 +520,12 @@ export function ThinkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind:
   const {
     isCompacting,
     isPreparingWorktree,
+    isAwaitingConnection,
     liveAnswerPreview,
     providerStartingLabel,
     providerStarting,
   } = use(TimelineRowActivityCtx);
-  if (isPreparingWorktree || isCompacting) return <WorkLogRow label="" />;
+  if (isAwaitingConnection || isPreparingWorktree || isCompacting) return <WorkLogRow label="" />;
   // A failed group keeps this disclosure while an approval waits, but nothing is thinking then.
   const live = ctx.pendingApprovals.size === 0;
   const label =

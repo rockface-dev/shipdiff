@@ -5,7 +5,7 @@ import {
 } from "@t3tools/client-runtime/state/captain";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ThreadCaptain } from "@t3tools/contracts/orchestrationV2";
-import { useMessages } from "gt-react";
+import { msg, useMessages } from "gt-react";
 import { type ComponentProps, useLayoutEffect } from "react";
 import { useIncrementalTimelineEntries } from "../../hooks/useIncrementalTimelineEntries";
 import type { TimelineEntriesInput, TimelineEntry } from "../../session-logic";
@@ -63,19 +63,22 @@ export function ThreadTimeline({
   const m = useMessages();
   const allTurnItems = useTimelineVisibleTurnItems(threadDetailRef);
   const visibleTurnItems = selectCaptainConversation(allTurnItems, captain);
+  const waiting = m(msg("Waiting for connection…"));
   const status =
     captain === null || detailLoading
       ? null
-      : captainStatus(
-          {
-            rows: allTurnItems,
-            shown: visibleTurnItems,
-            sending: entriesInput.optimisticMessages.length > 0 && captainWorking,
-            working: captainWorking,
-            counts: captainCounts,
-          },
-          m,
-        );
+      : timelineProps.isAwaitingConnection === true
+        ? { kind: "working" as const, label: waiting, step: waiting }
+        : captainStatus(
+            {
+              rows: allTurnItems,
+              shown: visibleTurnItems,
+              sending: entriesInput.optimisticMessages.length > 0 && captainWorking,
+              working: captainWorking,
+              counts: captainCounts,
+            },
+            m,
+          );
   const nodes = useThreadNodes(threadDetailRef);
   // A thread reopened from memory reads "live" until its sync answers, so `syncing` misses it.
   // Only a working thread follows its end smoothly, so only that one listens.
