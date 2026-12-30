@@ -383,3 +383,69 @@ it("gives the first message of a new thread back until the thread turns up", asy
   await expect.element(editor).toHaveTextContent("");
   expect(fieldOf(launched)).toBe("");
 });
+
+it("keeps the saved draft when storage refuses the sent message", async () => {
+  const thread = threadWithHistory("wait-full", 1);
+  using _environment = installFakeEnvironment([thread], hangingLine);
+  const setItem = Storage.prototype.setItem;
+  const storage = vi.spyOn(Storage.prototype, "setItem");
+  storage.mockImplementation(function (this: Storage, key, value) {
+    if (key.startsWith("t3code:waiting-message:")) {
+      throw new DOMException("Full.", "QuotaExceededError");
+    }
+    setItem.call(this, key, value);
+  });
+  await send(thread, "no room for this");
+  await reloadPage();
+  storage.mockRestore();
+  expect(waitingKeys()).toEqual([]);
+  await using _app = await openApp(pathOf(thread));
+  await expect.element(editor).toHaveTextContent("no room for this");
+});
+
+it("gives a message back once the older part of its thread shows that it is missing", async () => {
+  const thread = threadWithHistory("wait-late-history", 1);
+  using _environment = installFakeEnvironment([thread], hangingLine);
+  await send(thread, "was never there");
+  const state = appAtomRegistry.get(
+    environmentThreadDetails.stateAtom(scopeThreadRef(ENVIRONMENT_ID, thread.id)),
+  );
+  const loadedFrom = (ordinal: number) => ({
+    ...state,
+    history: {
+      ...state.history,
+      hasMoreHistory: true,
+      historyCursor: "older",
+      topSeam: { seamItemId: "seam", ordinal },
+    },
+  });
+  const lastBefore = thread.items.at(-1)!.ordinal;
+  const loading = Atom.make(loadedFrom(lastBefore + 1));
+  await reloadPage(() => loading);
+  await using _app = await openApp(pathOf(thread));
+  await expect.element(page.getByText("Message may not have been sent")).toBeVisible();
+  expect(fieldOf(thread)).toBe("");
+
+  appAtomRegistry.set(loading, loadedFrom(lastBefore));
+  await expect.element(editor).toHaveTextContent("was never there");
+  await expect.element(page.getByText("Message may not have been sent")).not.toBeInTheDocument();
+  expect(waitingKeys()).toEqual([]);
+});
+
+it("shows the text of a message whose thread is gone", async () => {
+  const thread = threadWithHistory("wait-gone", 1);
+  using _environment = installFakeEnvironment([thread], hangingLine);
+  await send(thread, "for a deleted one");
+  const state = appAtomRegistry.get(
+    environmentThreadDetails.stateAtom(scopeThreadRef(ENVIRONMENT_ID, thread.id)),
+  );
+  const gone = Atom.make({ ...state, status: "deleted" as const });
+  await reloadPage(() => gone);
+  await using _app = await openApp("/");
+  await expect
+    .element(page.getByText("This thread is no longer available: for a deleted one"))
+    .toBeVisible();
+  using _copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  await page.getByText("Copy message", { exact: true }).click();
+  await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
+});
