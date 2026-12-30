@@ -27,6 +27,7 @@ import {
   CommandShortcut,
 } from "./ui/command";
 import { getVirtualizedScrollFadeClassName } from "./ui/scroll-area";
+import { CommandPaletteArchiveLink } from "./CommandPaletteArchiveLink";
 import { ProjectPinButton } from "./ProjectPinButton";
 import { Spinner } from "./ui/spinner";
 import { SearchMatchHintLine, ThreadSearchMatchExcerpt } from "./ThreadSearchMatch";
@@ -54,7 +55,10 @@ function CommandPaletteEmptyState(props: { emptyStateMessage?: string; isActions
         (props.isActionsOnly ? (
           <T>No matching actions.</T>
         ) : (
-          <T>No matching commands, projects, or threads.</T>
+          <>
+            <T>No matching commands, projects, or threads.</T>
+            <CommandPaletteArchiveLink />
+          </>
         ))}
     </div>
   );

@@ -3810,7 +3810,9 @@ function OpenCommandPaletteDialog(props: {
           <T>Loading folders...</T>
         </div>
       ) : null}
-      <CommandPaletteThreadQueryContext value={threadSearchQuery}>
+      <CommandPaletteThreadQueryContext
+        value={isBrowsing || workspaceFolder !== null ? "" : threadSearchQuery}
+      >
         <CommandPaletteVirtualizedResults
           rows={resultRows.rows}
           listRef={resultListRef}
