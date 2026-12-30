@@ -141,6 +141,7 @@ export class ConnectionBlockedError extends Schema.TaggedError<ConnectionBlocked
     ...ConnectionFailureFields,
 
     serverUpdateRequired: Schema.optionalKey(Schema.Boolean),
+    environmentMismatch: Schema.optionalKey(Schema.Boolean),
   },
 ) {
   override get message(): string {
