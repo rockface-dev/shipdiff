@@ -1,4 +1,8 @@
-import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  scopedThreadKey,
+  scopeProjectRef,
+  scopeThreadRef,
+} from "@t3tools/client-runtime/environment";
 import { EventId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
@@ -12,7 +16,7 @@ import { cdp, page, userEvent } from "vite-plus/test/browser";
 
 // Loads the lazy chat route before the test's own time starts.
 import "~/components/ChatView";
-import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
+import { COMPOSER_DRAFT_STORAGE_KEY, DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import {
   ENVIRONMENT_ID,
@@ -135,11 +139,17 @@ async function send(
 /** A new page knows only what the browser stored, and its locks went with the closed one. */
 async function reloadPage(threadStateAtom = environmentThreadDetails.stateAtom) {
   window.dispatchEvent(new Event("beforeunload"));
+  const waiting = waitingKeys().map((key) => [key, localStorage.getItem(key)!] as const);
   await useComposerDraftStore.persist.rehydrate();
+  // The closed page no longer sees what its fields hold now.
+  for (const [key, entry] of waiting) localStorage.setItem(key, entry);
   const locks = vi.spyOn(Navigator.prototype, "locks", "get").mockReturnValue(undefined as never);
   restoreWaitingMessages(threadStateAtom);
   locks.mockRestore();
 }
+
+const saveNow = () => window.dispatchEvent(new Event("beforeunload"));
+const savedDrafts = () => localStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY)!;
 
 /** The server has the message after all. */
 function pushMessage(thread: FakeThread, messageId: string, text: string) {
@@ -339,18 +349,20 @@ it("withdraws the notice when the message arrives after all", async () => {
   expect(waitingKeys()).toEqual([]);
 });
 
-it("gives the first message of a new thread back until the thread turns up", async () => {
-  const draftId = DraftId.make("draft-wait");
-  const threadId = ThreadId.make("thread-wait-new");
+/** Sends the first message of a new thread, which the server neither starts nor knows. */
+async function sendToNewThread(name: string, text: string) {
+  const draftId = DraftId.make(`draft-${name}`);
+  const threadId = ThreadId.make(`thread-${name}-new`);
   useComposerDraftStore
     .getState()
     .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, { threadId });
   const launch = vi.fn(() => Effect.never);
-  using _launch = answerRpc(ORCHESTRATION_V2_WS_METHODS.launchThread, launch);
+  const stack = new DisposableStack();
+  stack.use(answerRpc(ORCHESTRATION_V2_WS_METHODS.launchThread, launch));
   const unknownThread = answerRpc(ORCHESTRATION_V2_WS_METHODS.subscribeThread, () =>
     Stream.fail(new Error("No such thread.")),
   );
-  using _environment = installFakeEnvironment([]);
+  stack.use(installFakeEnvironment([]));
   const environmentFetch = globalThis.fetch;
   globalThis.fetch = async (input, init) =>
     (input instanceof Request ? input.url : String(input)).includes(`/threads/${threadId}/`)
@@ -367,10 +379,16 @@ it("gives the first message of a new thread back until the thread turns up", asy
   {
     await using _app = await openApp(`/draft/${draftId}`);
     await expect.element(page.getByText("render", { exact: true }).first()).toBeVisible();
-    await type("start something new");
+    await type(text);
     await userEvent.keyboard("{Enter}");
     await vi.waitFor(() => expect(launch).toHaveBeenCalledOnce());
   }
+  return { draftId, threadId, launch, unknownThread, [Symbol.dispose]: () => stack.dispose() };
+}
+
+it("gives the first message of a new thread back until the thread turns up", async () => {
+  using started = await sendToNewThread("wait", "start something new");
+  const { draftId, threadId, launch, unknownThread } = started;
   const messageId = waitingKeys()[0]!.split(":").at(-1)!;
 
   await reloadPage();
@@ -395,6 +413,40 @@ it("gives the first message of a new thread back until the thread turns up", asy
   await expect.element(page.getByText(`Answer 0 for ${threadId}.`)).toBeVisible();
   await expect.element(editor).toHaveTextContent("");
   expect(fieldOf(launched)).toBe("");
+});
+
+it("does not call a new thread gone that was never made", async () => {
+  using started = await sendToNewThread("never-made", "start something else");
+  const { draftId, unknownThread } = started;
+  using _unknown = unknownThread;
+  useComposerDraftStore.getState().setPrompt(draftId, "begun since");
+
+  await reloadPage();
+  await using _app = await openApp(`/draft/${draftId}`);
+  await expect.element(page.getByText("Message not sent")).toBeVisible();
+  await expect.element(page.getByText(/^Your new draft was kept\./)).toBeVisible();
+  await expect.element(page.getByText(/no longer available/)).not.toBeInTheDocument();
+  await expect.element(editor).toHaveTextContent("begun since");
+  using copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  await page.getByText("Copy message", { exact: true }).click();
+  expect(copy).toHaveBeenCalledWith("start something else");
+  await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
+});
+
+it("names the files of an archived thread's message that a newer draft kept out", async () => {
+  const thread = threadWithHistory("wait-archived-newer", 1);
+  using _environment = installFakeEnvironment([thread], hangingLine);
+  using _uploads = acceptUploads();
+  await send(thread, "for an archived one", "begun since", () => pastePicture(thread));
+  const archived = archivedState(thread);
+  await reloadPage(() => archived);
+  await using _app = await openApp("/");
+  await expect
+    .element(page.getByText("for an archived one Some attachments were not restored: shot.png"))
+    .toBeVisible();
+  using _copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  await page.getByText("Copy message", { exact: true }).click();
+  await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
 });
 
 it("keeps the saved draft when storage refuses the sent message", async () => {
@@ -461,4 +513,224 @@ it("shows the text of a message whose thread is gone", async () => {
   using _copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
   await page.getByText("Copy message", { exact: true }).click();
   await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
+});
+
+/** Uploads that hang until they are told to go through or to fail. */
+function hangingUploads() {
+  let finish!: () => void;
+  let fail!: () => void;
+  let uploads = 0;
+  const accepted = new Promise<boolean>((resolve) => {
+    finish = () => resolve(true);
+    fail = () => resolve(false);
+  });
+  const stack = new DisposableStack();
+  stack.use(acceptUploads());
+  stack.use(
+    answerRpc(WS_METHODS.attachmentsCreateUploadUrl, () =>
+      Effect.flatMap(
+        Effect.promise(() => accepted),
+        (accept) =>
+          accept
+            ? Effect.sync(() => ({
+                attachmentId: `upload-${++uploads}`,
+                relativeUrl: "/upload",
+                expiresAt: 0,
+              }))
+            : Effect.die("No upload."),
+      ),
+    ),
+  );
+  return { finish, fail, [Symbol.dispose]: () => stack.dispose() };
+}
+
+const filesOf = ({ id }: FakeThread) =>
+  useComposerDraftStore
+    .getState()
+    .getComposerDraft(scopeThreadRef(ENVIRONMENT_ID, id))
+    ?.files.map(({ name }) => name) ?? [];
+
+async function pickTextFile(thread: FakeThread) {
+  const picked = new DataTransfer();
+  picked.items.add(new File(["some notes"], "notes.txt", { type: "text/plain" }));
+  const input = document.querySelector<HTMLInputElement>(
+    'form[data-chat-composer-form] input[type="file"]',
+  )!;
+  input.files = picked.files;
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+  await vi.waitFor(() => expect(filesOf(thread)).toEqual(["notes.txt"]));
+}
+
+/** Presses Enter on a message whose files do not get through, then writes the next text. */
+async function sendWhileUploading(thread: FakeThread, text: string, typedAfter?: string) {
+  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+  await pastePicture(thread);
+  await pickTextFile(thread);
+  await userEvent.click(editor);
+  await cdp().send("Input.insertText", { text });
+  // The text file stands in the field too.
+  await vi.waitFor(() => expect(fieldOf(thread)).toContain(text));
+  await userEvent.keyboard("{Enter}");
+  await expect.element(editor).toHaveTextContent("");
+  if (typedAfter !== undefined) await type(typedAfter);
+}
+
+it("keeps nothing back of a message whose upload failed while the page was open", async () => {
+  const thread = threadWithHistory("wait-upload-failed", 1);
+  using _environment = installFakeEnvironment([thread], hangingLine);
+  using uploads = hangingUploads();
+  await using _app = await openApp(pathOf(thread));
+  await sendWhileUploading(thread, "sent with files");
+  const [key] = waitingKeys();
+  expect(key).toBeDefined();
+
+  uploads.fail();
+  await vi.waitFor(() => expect(editor.element().textContent).toContain("sent with files"));
+  await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
+  expect((await navigator.locks.query()).held?.map(({ name }) => name)).not.toContain(key);
+});
+
+it("leaves a text alone that a second tab saves just when the upload is through", async () => {
+  const thread = threadWithHistory("wait-upload-tab", 1);
+  using _environment = installFakeEnvironment([thread], hangingLine);
+  using uploads = hangingUploads();
+  await using _app = await openApp(pathOf(thread));
+  await sendWhileUploading(thread, "sent with files");
+  saveNow();
+  const uploading = savedDrafts();
+  expect(uploading).toContain("sent with files");
+
+  uploads.finish();
+  await vi.waitFor(() => expect(sentMessages()).toHaveLength(1));
+  await vi.waitFor(() =>
+    expect(
+      useComposerDraftStore.getState().sendingDraftsByThreadKey[
+        scopedThreadKey(scopeThreadRef(ENVIRONMENT_ID, thread.id))
+      ],
+    ).toBeUndefined(),
+  );
+  // The second tab was emptied at Enter, and its save comes before this one's.
+  localStorage.setItem(
+    COMPOSER_DRAFT_STORAGE_KEY,
+    uploading.replaceAll("sent with files", "begun in the other tab"),
+  );
+  saveNow();
+  expect(savedDrafts()).toContain("begun in the other tab");
+  expect(savedDrafts()).not.toContain("sent with files");
+  // Its answer never comes, and the next test would find it.
+  for (const key of waitingKeys()) localStorage.removeItem(key);
+});
+
+it("offers a message whose upload failed after a second tab had saved a newer text", async () => {
+  const thread = threadWithHistory("wait-upload-both", 1);
+  using _environment = installFakeEnvironment([thread], hangingLine);
+  using uploads = hangingUploads();
+  {
+    await using _app = await openApp(pathOf(thread));
+    await sendWhileUploading(thread, "sent with files");
+    saveNow();
+    localStorage.setItem(
+      COMPOSER_DRAFT_STORAGE_KEY,
+      savedDrafts().replaceAll("sent with files", "begun in the other tab"),
+    );
+    uploads.fail();
+    await vi.waitFor(() => expect(editor.element().textContent).toContain("sent with files"));
+    saveNow();
+    expect(savedDrafts()).toContain("begun in the other tab");
+    expect(savedDrafts()).not.toContain("sent with files");
+  }
+
+  await reloadPage();
+  await using _app = await openApp(pathOf(thread));
+  await expect.element(page.getByText("Message not sent")).toBeVisible();
+  expect(fieldOf(thread)).toContain("begun in the other tab");
+  using copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  await page.getByText("Copy message", { exact: true }).click();
+  expect(copy).toHaveBeenCalledWith(expect.stringContaining("sent with files"));
+  await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
+});
+
+it("lets go of a failed message that a second tab saved over once its field changes", async () => {
+  const thread = threadWithHistory("wait-upload-changed", 1);
+  using _environment = installFakeEnvironment([thread], hangingLine);
+  using uploads = hangingUploads();
+  await using _app = await openApp(pathOf(thread));
+  await sendWhileUploading(thread, "sent with files");
+  saveNow();
+  localStorage.setItem(
+    COMPOSER_DRAFT_STORAGE_KEY,
+    savedDrafts().replaceAll("sent with files", "begun in the other tab"),
+  );
+  uploads.fail();
+  await vi.waitFor(() => expect(editor.element().textContent).toContain("sent with files"));
+  expect(waitingKeys()).toHaveLength(1);
+  useComposerDraftStore.getState().setPrompt(scopeThreadRef(ENVIRONMENT_ID, thread.id), "changed");
+  await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
+});
+
+it("saves a failed message again when a second tab had emptied the field", async () => {
+  const thread = threadWithHistory("wait-upload-emptied", 1);
+  using _environment = installFakeEnvironment([thread], hangingLine);
+  using uploads = hangingUploads();
+  {
+    await using _app = await openApp(pathOf(thread));
+    await sendWhileUploading(thread, "sent with files");
+    saveNow();
+    const drafts = JSON.parse(savedDrafts());
+    delete drafts.state.draftsByThreadKey[
+      scopedThreadKey(scopeThreadRef(ENVIRONMENT_ID, thread.id))
+    ];
+    localStorage.setItem(COMPOSER_DRAFT_STORAGE_KEY, JSON.stringify(drafts));
+    uploads.fail();
+    await vi.waitFor(() => expect(editor.element().textContent).toContain("sent with files"));
+    await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
+  }
+
+  await reloadPage();
+  expect(savedDrafts()).toContain("sent with files");
+  expect(fieldOf(thread)).toContain("sent with files");
+});
+
+// These two come last: the uploads of their closed page hang on and keep the queue full.
+it("offers a message whose files were still uploading when the next text was typed", async () => {
+  const thread = threadWithHistory("wait-upload-newer", 1);
+  using _environment = installFakeEnvironment([thread], hangingLine);
+  using _uploads = hangingUploads();
+  {
+    await using _app = await openApp(pathOf(thread));
+    await sendWhileUploading(thread, "sent with files", "begun since");
+  }
+  expect(sentMessages()).toEqual([]);
+
+  await reloadPage();
+  await using _app = await openApp(pathOf(thread));
+  await expect.element(page.getByText("Message not sent")).toBeVisible();
+  await expect
+    .element(page.getByText(/Some attachments were not restored: shot\.png, notes\.txt$/))
+    .toBeVisible();
+  await expect.element(editor).toHaveTextContent("begun since");
+  using copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  await page.getByText("Copy message", { exact: true }).click();
+  expect(copy).toHaveBeenCalledWith(expect.stringContaining("sent with files"));
+  await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
+});
+
+it("shows a message whose files were still uploading in its field again, and only there", async () => {
+  const thread = threadWithHistory("wait-upload-field", 1);
+  using _environment = installFakeEnvironment([thread], hangingLine);
+  using _uploads = hangingUploads();
+  {
+    await using _app = await openApp(pathOf(thread));
+    await sendWhileUploading(thread, "sent with files");
+    expect(waitingKeys()).toHaveLength(1);
+  }
+
+  await reloadPage();
+  // Without asking the server, which may still hang.
+  await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
+  await using _app = await openApp(pathOf(thread));
+  await vi.waitFor(() => expect(editor.element().textContent).toContain("sent with files"));
+  expect([picturesOf(thread), filesOf(thread)]).toEqual([["shot.png"], ["notes.txt"]]);
+  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+  await expect.element(page.getByText("Message not sent")).not.toBeInTheDocument();
 });

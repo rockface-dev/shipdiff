@@ -217,6 +217,28 @@ it("empties the field when another tab sends what stands there, and gives it bac
   await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
 });
 
+it("empties the field once for a message, not again when it leaves the other tab", async () => {
+  const thread = threadWithHistory("tab-again", 1);
+  using _environment = installFakeEnvironment([thread], hangingLine);
+  const { key, entry } = await sentElsewhere(inThread(thread), "yes");
+  await using _app = await openApp(inThread(thread).path);
+  await expect.element(editor).toHaveTextContent("yes");
+  const otherTab = await openOtherTab(key);
+  otherTab.storage.setItem(key, entry);
+  await expect.element(editor).toHaveTextContent("");
+
+  await type("yes");
+  const heard = new Promise<StorageEvent>((resolve) =>
+    window.addEventListener("storage", resolve, { once: true }),
+  );
+  const leaves = JSON.stringify({ ...JSON.parse(entry), sentAt: Number.MAX_SAFE_INTEGER });
+  otherTab.storage.setItem(key, leaves);
+  expect(await heard).toMatchObject({ key, oldValue: entry, newValue: leaves });
+  expect(draftOf(thread)?.prompt).toBe("yes");
+  otherTab.storage.removeItem(key);
+  otherTab.close();
+});
+
 it("leaves the message to the tab that sent it, however often that is reloaded", async () => {
   const thread = threadWithHistory("tab-reload", 1);
   using _environment = installFakeEnvironment([thread], hangingLine);
