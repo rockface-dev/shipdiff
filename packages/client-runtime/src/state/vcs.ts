@@ -33,6 +33,7 @@ import {
   type EnvironmentRpcInput,
 } from "../rpc/client.ts";
 import { type AtomCommand, followStreamInEnvironment, runAtomCommand } from "./runtime.ts";
+import { gitToldWhenLost } from "./lostGitAction.ts";
 import { toldWhenLost } from "./toldWhenLost.ts";
 import { resolveDefaultWorktreeBaseBranch } from "./vcsRef.ts";
 import { vcsCommandConcurrency, vcsCommandScheduler } from "./vcsCommandScheduler.ts";
@@ -423,13 +424,15 @@ export function createVcsEnvironmentAtoms<R, E>(
       };
       return statusReader(JSON.stringify([reader]));
     },
-    pull: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:vcs:pull",
-      tag: WS_METHODS.vcsPull,
-      scheduler: vcsCommandScheduler,
-      concurrency: vcsCommandConcurrency,
-      onSettled: invalidateRefs,
-    }),
+    pull: gitToldWhenLost(
+      createEnvironmentRpcCommand(runtime, {
+        label: "environment-data:vcs:pull",
+        tag: WS_METHODS.vcsPull,
+        scheduler: vcsCommandScheduler,
+        concurrency: vcsCommandConcurrency,
+        onSettled: invalidateRefs,
+      }),
+    ),
     refreshStatus: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:vcs:refresh-status",
       tag: WS_METHODS.vcsRefreshStatus,

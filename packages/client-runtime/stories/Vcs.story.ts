@@ -425,13 +425,13 @@ describe("Spec: VCS Subscriptions, Cached Refs, and Stacked Actions", () => {
         }),
         Vcs.expectRefs(box, { revision: 2, clears: 2, cacheSize: 0 }),
 
-        // 3. Interruption yields an interrupt-only failure, clears action state, and invalidates refs.
+        // 3. A reply that got lost is a failure with a reason, clears action state, and invalidates refs.
         Vcs.configureRefs(box, { cache: { cwd, refs: Vcs.CACHED_REFS } }),
         Vcs.runStackedAction(box, {
           cwd,
           action,
           actionId: "invalidate-interrupted",
-          expectResult: "interrupt",
+          expectResult: "failure",
           expectActionState: "empty",
         }),
         Vcs.expectRefs(box, { revision: 3, clears: 3, cacheSize: 0 }),
