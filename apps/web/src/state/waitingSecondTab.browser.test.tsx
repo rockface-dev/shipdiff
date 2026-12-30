@@ -3,12 +3,14 @@ import {
   scopeProjectRef,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
-import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EventId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
+import * as Atom from "effect/reactivity/Atom";
 import { expect, it, vi } from "vite-plus/test";
 import { cdp, page, userEvent } from "vite-plus/test/browser";
 
@@ -26,11 +28,15 @@ import {
   answerRpc,
   dispatchedCommands,
   installFakeEnvironment,
+  pushThreadEvent,
+  rejectPendingCommand,
   threadWithHistory,
   type FakeDriver,
   type FakeThread,
 } from "../../test/fakeEnvironment";
 import { openApp } from "../../test/openApp";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { emptyDataUrl, keepPicture } from "~/lib/keptPictures";
 import { environmentThreadDetails } from "./threads";
 import { restoreWaitingMessages } from "./waitingMessages";
 
@@ -135,15 +141,29 @@ async function sentElsewhere(
   );
   saveNow();
   const drafts = savedDrafts();
+  await becomeSecondTab(unsent);
+  expect(draft()?.prompt).toContain(text);
+  return { key, entry, drafts };
+}
+
+/** From here on this page is one that loaded what was stored before the message was sent. */
+async function becomeSecondTab(unsent: ReadonlyArray<[string, string]>) {
   localStorage.clear();
   for (const [name, value] of unsent) localStorage.setItem(name, value);
   await useComposerDraftStore.persist.rehydrate();
   useComposerDraftStore.setState((state) => ({ ...state }));
   saveNow();
-  expect(draft()?.prompt).toContain(text);
-  // What the app does once when it starts.
-  restoreWaitingMessages(environmentThreadDetails.stateAtom, RELOAD_MS);
-  return { key, entry, drafts };
+  startPage();
+}
+
+let closePage = () => {};
+/** What the app does once when it starts. The page before it is closed and hears nothing any more. */
+function startPage(threadStateAtom = environmentThreadDetails.stateAtom) {
+  closePage();
+  using listen = vi.spyOn(window, "addEventListener");
+  restoreWaitingMessages(threadStateAtom, RELOAD_MS);
+  const [, heard] = listen.mock.calls.find(([name]) => name === "storage")!;
+  closePage = () => window.removeEventListener("storage", heard);
 }
 
 const inThread = (thread: FakeThread) => ({
@@ -177,8 +197,93 @@ async function openOtherTab(key: string) {
       return new Promise(() => {});
     });
   });
-  return { storage, close: () => frame.remove() };
+  /** What this tab hears of messages, in order. */
+  const heard: Array<[string | null, string | null]> = [];
+  frame.contentWindow!.addEventListener("storage", ({ key: name, newValue, oldValue }) => {
+    if (name?.startsWith("t3code:waiting-message:")) heard.push([oldValue, newValue]);
+  });
+  return { storage, heard, close: () => frame.remove() };
 }
+
+/**
+ * Sends for real while the upload fails, and gives what the other tabs hear of it, step by step.
+ * Then this page is the second tab, and `begin` and `fail` do the same steps from the first one.
+ */
+async function failedElsewhere(
+  thread: FakeThread,
+  text: string,
+  whileOpen?: (other: Awaited<ReturnType<typeof openOtherTab>>, key: string) => Promise<void>,
+) {
+  let fail!: () => void;
+  const failed = new Promise<void>((resolve) => {
+    fail = resolve;
+  });
+  const uploads = answerRpc(WS_METHODS.attachmentsCreateUploadUrl, () =>
+    Effect.flatMap(
+      Effect.promise(() => failed),
+      () => Effect.die("No upload."),
+    ),
+  );
+  const listener = await openOtherTab("nobody holds this");
+  let unsent: ReadonlyArray<[string, string]>;
+  let sentKey: string;
+  {
+    await using _app = await openApp(inThread(thread).path);
+    await expect.element(page.getByText(inThread(thread).ready).first()).toBeVisible();
+    await pastePicture(thread);
+    await type(text);
+    await vi.waitFor(() => expect(draftOf(thread)?.persistedAttachments).toHaveLength(1));
+    saveNow();
+    unsent = Object.entries({ ...localStorage });
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(listener.heard).toHaveLength(1));
+    sentKey = waitingKeys()[0]!;
+    fail();
+    await vi.waitFor(() => expect(draftOf(thread)?.prompt).toContain(text));
+    await vi.waitFor(() => expect(listener.heard.at(-1)?.[1]).toBeNull());
+    await whileOpen?.(listener, sentKey);
+  }
+  listener.close();
+  // This page remembers its own messages, so the one of the first tab gets another name.
+  const messageId = `${sentKey.split(":").at(-1)!}-there`;
+  const renamed = (value: string) => value.replaceAll(sentKey.split(":").at(-1)!, messageId);
+  const [first, ...rest] = listener.heard.map(([, value]) => value && renamed(value));
+  const key = renamed(sentKey);
+  await becomeSecondTab(unsent);
+  return {
+    key,
+    messageId,
+    entry: first!,
+    fail: (storage: Storage) => {
+      for (const value of rest) {
+        if (value === null) storage.removeItem(key);
+        else storage.setItem(key, value);
+      }
+    },
+    [Symbol.dispose]: () => uploads[Symbol.dispose](),
+  };
+}
+
+/** Here again at once: the first tab is still open, and nobody waits for a server. */
+const expectShownAgain = (thread: FakeThread, text: string) =>
+  vi.waitFor(() => expect(draftOf(thread)?.prompt ?? "").toContain(text), { timeout: 4_000 });
+
+/** Resolves once this page has heard that the message's entry is gone. */
+const heardThatItWent = (key: string) =>
+  new Promise<void>((resolve) => {
+    const look = (event: StorageEvent) => {
+      if (event.key !== key || event.newValue !== null) return;
+      window.removeEventListener("storage", look);
+      resolve();
+    };
+    window.addEventListener("storage", look);
+  });
+
+/** What the other tabs hear when a message is back in a field, which an answered one never says. */
+const shownAgain = (entry: string) => [
+  [entry, JSON.stringify({ back: true })],
+  [JSON.stringify({ back: true }), null],
+];
 
 /** The notice comes, and no save of this tab until then takes the other text away. */
 async function expectNoticeAndSaved(newer: string) {
@@ -211,10 +316,335 @@ it("empties the field when another tab sends what stands there, and gives it bac
   expect(savedDrafts()).toContain("typed here since");
   expect(waitingKeys()).toEqual([key]);
 
+  const thirdTab = await openOtherTab("nobody holds this");
+  const savedBefore: string[] = [];
+  const { setItem } = Storage.prototype;
+  using _storage = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+    this: Storage,
+    name,
+    value,
+  ) {
+    if (name === key) savedBefore.push(savedDrafts());
+    setItem.call(this, name, value);
+  });
   otherTab.close();
   await expect.element(editor).toHaveTextContent("sent in the first tab");
   expect(picturesOf(thread)).toEqual(["shot.png"]);
   await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
+  expect(savedBefore).toEqual([expect.stringContaining("sent in the first tab")]);
+  // It was emptied as well.
+  await vi.waitFor(() => expect(thirdTab.heard).toEqual(shownAgain(entry)));
+  thirdTab.close();
+});
+
+it("shows a message again as soon as the other tab could not send it, and never loses it", async () => {
+  const thread = threadWithHistory("tab-failed", 1);
+  using _environment = installFakeEnvironment([thread], hangingLine);
+  using there = await failedElsewhere(thread, "not sent over there");
+  await using _app = await openApp(inThread(thread).path);
+  await expect.element(editor).toHaveTextContent("not sent over there");
+  const otherTab = await openOtherTab(there.key);
+  otherTab.storage.setItem(there.key, there.entry);
+  await expect.element(editor).toHaveTextContent("");
+
+  there.fail(otherTab.storage);
+  await expectShownAgain(thread, "not sent over there");
+  await expect.element(editor).toHaveTextContent("not sent over there");
+  expect(picturesOf(thread)).toEqual(["shot.png"]);
+  // That was no edit here, so what the other tab goes on typing stays saved.
+  const before = savedDrafts();
+  otherTab.storage.setItem(COMPOSER_DRAFT_STORAGE_KEY, draftsWith(thread, "goes on over there"));
+  await vi.waitFor(() => expect(savedDrafts()).toContain("goes on over there"));
+  saveNow();
+  expect(savedDrafts()).toContain("goes on over there");
+  otherTab.storage.setItem(COMPOSER_DRAFT_STORAGE_KEY, before);
+  await vi.waitFor(() => expect(savedDrafts()).toBe(before));
+
+  // What destroyed it: the next letters typed here, and then the other tab is reloaded or closed.
+  otherTab.close();
+  await userEvent.click(editor);
+  await userEvent.keyboard("{End}");
+  await cdp().send("Input.insertText", { text: " and another thought" });
+  await vi.waitFor(() => expect(draftOf(thread)?.prompt).toContain("another thought"));
+  saveNow();
+  for (const part of ["not sent over there", "another thought", "shot.png"]) {
+    expect(savedDrafts()).toContain(part);
+  }
+  expect(dispatchedCommands().filter(({ type }) => type === "message.dispatch")).toEqual([]);
+});
+
+it("brings back a picture too large for the saved draft with the message", async () => {
+  const thread = threadWithHistory("tab-failed-large", 1);
+  using _environment = installFakeEnvironment([thread], hangingLine);
+  using there = await failedElsewhere(thread, "look at the large one");
+  await using _app = await openApp(inThread(thread).path);
+  await expect.element(editor).toHaveTextContent("look at the large one");
+  const [image] = draftOf(thread)!.images;
+  expect(await keepPicture(image!)).toBe(true);
+  const otherTab = await openOtherTab(there.key);
+  const waiting = JSON.parse(there.entry);
+  waiting.draft.attachments[0].dataUrl = emptyDataUrl("image/png");
+  otherTab.storage.setItem(there.key, JSON.stringify(waiting));
+  await expect.element(editor).toHaveTextContent("");
+  there.fail(otherTab.storage);
+  await expectShownAgain(thread, "look at the large one");
+  await vi.waitFor(() => expect(draftOf(thread)!.images[0]?.file.size).toBe(image!.sizeBytes));
+  otherTab.close();
+});
+
+it("stays empty when the message was answered, though the saved draft still has it", async () => {
+  const thread = threadWithHistory("tab-answered", 1);
+  using _environment = installFakeEnvironment([thread], hangingLine);
+  const { key, entry } = await sentElsewhere(inThread(thread), "answered at once");
+  await using _app = await openApp(inThread(thread).path);
+  await expect.element(editor).toHaveTextContent("answered at once");
+  const otherTab = await openOtherTab(key);
+  otherTab.storage.setItem(key, entry);
+  await expect.element(editor).toHaveTextContent("");
+  expect(savedDrafts()).toContain("answered at once");
+
+  const went = heardThatItWent(key);
+  otherTab.storage.setItem(key, JSON.stringify({ ...JSON.parse(entry), sentAt: 1 }));
+  otherTab.storage.removeItem(key);
+  await went;
+  expect(draftOf(thread)?.prompt ?? "").toBe("");
+  otherTab.close();
+});
+
+it("stays empty when the thread has the message and only its answer was lost", async () => {
+  const thread = threadWithHistory("tab-arrived", 1);
+  using _environment = installFakeEnvironment([thread], hangingLine);
+  using there = await failedElsewhere(thread, "there after all");
+  await using _app = await openApp(inThread(thread).path);
+  await expect.element(editor).toHaveTextContent("there after all");
+  const otherTab = await openOtherTab(there.key);
+  otherTab.storage.setItem(there.key, there.entry);
+  await expect.element(editor).toHaveTextContent("");
+  const item = thread.items[0]!;
+  pushThreadEvent({
+    id: EventId.make("event-there"),
+    type: "turn-item.updated",
+    threadId: thread.id,
+    occurredAt: item.updatedAt,
+    payload: {
+      ...item,
+      id: TurnItemId.make("item-there"),
+      messageId: there.messageId,
+      text: "the server has it",
+      ordinal: 9,
+    },
+  } as never);
+  await expect.element(page.getByText("the server has it")).toBeVisible();
+
+  const went = heardThatItWent(there.key);
+  there.fail(otherTab.storage);
+  await went;
+  expect(draftOf(thread)?.prompt ?? "").toBe("");
+  expect(waitingKeys()).toEqual([]);
+  otherTab.close();
+});
+
+it("keeps what was typed here meanwhile, and the failed message too", async () => {
+  const thread = threadWithHistory("tab-failed-typed", 1);
+  using _environment = installFakeEnvironment([thread], hangingLine);
+  using there = await failedElsewhere(thread, "not sent over there");
+  await using _app = await openApp(inThread(thread).path);
+  await expect.element(editor).toHaveTextContent("not sent over there");
+  const otherTab = await openOtherTab(there.key);
+  otherTab.storage.setItem(there.key, there.entry);
+  await expect.element(editor).toHaveTextContent("");
+
+  // Somebody who goes on typing has saved nothing yet when it fails.
+  useComposerDraftStore.getState().setPrompt(refOf(thread), "begun here since");
+  const went = heardThatItWent(there.key);
+  there.fail(otherTab.storage);
+  await went;
+  expect(draftOf(thread)?.prompt).toBe("begun here since");
+  expect(localStorage.getItem(there.key)).toBe(there.entry);
+
+  otherTab.close();
+  await expectNoticeAndSaved("begun here since");
+  expect(draftOf(thread)?.prompt).toBe("begun here since");
+  using copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  await page.getByText("Copy message", { exact: true }).click();
+  expect(copy).toHaveBeenCalledWith("not sent over there");
+  await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
+});
+
+it.each([
+  ["fails", "own-send-back"],
+  ["is closed", "own-send-closed"],
+])("keeps a message of its own that is refused after the one of a tab that %s", async (end, id) => {
+  const thread = threadWithHistory(id, 1);
+  using _environment = installFakeEnvironment([thread], hangingLine);
+  using there = await failedElsewhere(thread, "not sent over there");
+  await using _app = await openApp(inThread(thread).path);
+  await expect.element(editor).toHaveTextContent("not sent over there");
+  const otherTab = await openOtherTab(there.key);
+  otherTab.storage.setItem(there.key, there.entry);
+  await expect.element(editor).toHaveTextContent("");
+  await type("sent from here");
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(inThread(thread).expectSent);
+  await expect.element(editor).toHaveTextContent("");
+
+  if (end === "fails") {
+    const went = heardThatItWent(there.key);
+    there.fail(otherTab.storage);
+    await went;
+  } else {
+    otherTab.close();
+    // The tab is not coming back: this one takes its message, and then keeps it for as long as its
+    // own is on its way.
+    let held = 0;
+    await vi.waitFor(
+      async () => {
+        const { held: locks } = await navigator.locks.query();
+        held = locks?.some(({ name }) => name === there.key) ? held + 1 : 0;
+        expect(held > 3 || localStorage.getItem(there.key) === null).toBe(true);
+      },
+      { timeout: 8_000 },
+    );
+  }
+  expect(draftOf(thread)?.prompt ?? "").toBe("");
+  expect(localStorage.getItem(there.key)).toBe(there.entry);
+
+  await rejectPendingCommand("The message was refused.");
+  await expectShownAgain(thread, "sent from here");
+  saveNow();
+  // What a reload finds.
+  const stored = JSON.stringify({ ...localStorage });
+  expect(stored).toContain("sent from here");
+  expect(stored).toContain("not sent over there");
+  otherTab.close();
+  await vi.waitFor(() => expect(page.getByText("Message not sent").query()).not.toBeNull(), {
+    timeout: 8_000,
+  });
+  expect(draftOf(thread)?.prompt).toBe("sent from here");
+  for (const key of waitingKeys()) localStorage.removeItem(key);
+});
+
+it("goes on showing a message that a third tab writes down again, and holds it after the first", async () => {
+  const thread = threadWithHistory("tab-third", 1);
+  using _environment = installFakeEnvironment([thread], hangingLine);
+  using there = await failedElsewhere(thread, "not sent over there");
+  await using _app = await openApp(inThread(thread).path);
+  await expect.element(editor).toHaveTextContent("not sent over there");
+  const firstTab = await openOtherTab(there.key);
+  firstTab.storage.setItem(there.key, there.entry);
+  await expect.element(editor).toHaveTextContent("");
+  there.fail(firstTab.storage);
+  await expectShownAgain(thread, "not sent over there");
+
+  const thirdTab = await openOtherTab("nobody holds this");
+  const heard = new Promise((resolve) =>
+    window.addEventListener("storage", resolve, { once: true }),
+  );
+  thirdTab.storage.setItem(there.key, there.entry);
+  await heard;
+  expect(draftOf(thread)?.prompt).toBe("not sent over there");
+
+  firstTab.close();
+  const holds = async () =>
+    (await navigator.locks.query()).held?.some(({ name }) => name === there.key) ?? false;
+  await vi.waitFor(async () => expect(await holds()).toBe(true));
+  expect(localStorage.getItem(there.key)).toBe(there.entry);
+  useComposerDraftStore.getState().setPrompt(refOf(thread), "changed here");
+  await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
+  thirdTab.close();
+});
+
+it("takes a message out again that the server turns out to have after a long time away", async () => {
+  const thread = threadWithHistory("tab-away", 1);
+  using _environment = installFakeEnvironment([thread], hangingLine);
+  using there = await failedElsewhere(thread, "there after all");
+  await using _app = await openApp(inThread(thread).path);
+  await expect.element(editor).toHaveTextContent("there after all");
+  const live = appAtomRegistry.get(environmentThreadDetails.stateAtom(refOf(thread)));
+  const away = Atom.make<typeof live>({ ...live, status: "synchronizing" });
+  startPage(() => away);
+  const otherTab = await openOtherTab(there.key);
+  otherTab.storage.setItem(there.key, there.entry);
+  await expect.element(editor).toHaveTextContent("");
+
+  const afterTwoMinutes: Array<() => void> = [];
+  const { setTimeout: startTimer } = window;
+  using _clock = vi
+    .spyOn(window, "setTimeout")
+    .mockImplementation(((handler: () => void, delay?: number, ...args: unknown[]) =>
+      delay === 2 * 60_000
+        ? afterTwoMinutes.push(handler)
+        : startTimer(handler, delay, ...args)) as typeof startTimer);
+  there.fail(otherTab.storage);
+  await expectShownAgain(thread, "there after all");
+  for (const passed of afterTwoMinutes) passed();
+  await expect.element(editor).toHaveTextContent("there after all");
+  appAtomRegistry.set(away, {
+    ...live,
+    data: Option.map(live.data, (data) => ({
+      ...data,
+      messages: [
+        ...data.messages,
+        { ...data.messages[0]!, id: there.messageId as never, role: "user" as const },
+      ],
+    })),
+  });
+  await vi.waitFor(() => expect(draftOf(thread)?.prompt ?? "").toBe(""), { timeout: 4_000 });
+  otherTab.close();
+  startPage();
+});
+
+it("holds its own failed message while another tab has something newer, until its field changes", async () => {
+  const thread = threadWithHistory("tab-failed-here", 1);
+  using _environment = installFakeEnvironment([thread], hangingLine);
+  using _there = await failedElsewhere(thread, "not sent here", async (otherTab, key) => {
+    const [, entry] = otherTab.heard[0]!;
+    otherTab.storage.setItem(key, entry!);
+    const holds = async () =>
+      (await navigator.locks.query()).held?.some(({ name }) => name === key) ?? false;
+    await vi.waitFor(async () => expect(await holds()).toBe(true));
+    // It is no message of another tab, so the field stays.
+    expect(draftOf(thread)?.prompt).toContain("not sent here");
+    expect(waitingKeys()).toEqual([key]);
+
+    useComposerDraftStore.getState().setPrompt(refOf(thread), "not sent here, changed");
+    await vi.waitFor(async () => expect(await holds()).toBe(false));
+    expect(waitingKeys()).toEqual([]);
+  });
+});
+
+it("tells the other tabs when a reload finds the message in its field, as it never left", async () => {
+  const thread = threadWithHistory("tab-never-left", 1);
+  using _environment = installFakeEnvironment([thread], hangingLine);
+  const { key, entry } = await sentElsewhere(inThread(thread), "never left");
+  const otherTab = await openOtherTab("nobody holds this");
+  localStorage.setItem(key, entry);
+  restoreWaitingMessages(environmentThreadDetails.stateAtom, RELOAD_MS);
+  await vi.waitFor(() => expect(otherTab.heard.slice(1)).toEqual(shownAgain(entry)));
+  expect(draftOf(thread)?.prompt).toContain("never left");
+  otherTab.close();
+});
+
+it("empties the field once for a message, not again when it leaves the other tab", async () => {
+  const thread = threadWithHistory("tab-again", 1);
+  using _environment = installFakeEnvironment([thread], hangingLine);
+  const { key, entry } = await sentElsewhere(inThread(thread), "yes");
+  await using _app = await openApp(inThread(thread).path);
+  await expect.element(editor).toHaveTextContent("yes");
+  const otherTab = await openOtherTab(key);
+  otherTab.storage.setItem(key, entry);
+  await expect.element(editor).toHaveTextContent("");
+
+  await type("yes");
+  const heard = new Promise<StorageEvent>((resolve) =>
+    window.addEventListener("storage", resolve, { once: true }),
+  );
+  const leaves = JSON.stringify({ ...JSON.parse(entry), sentAt: Number.MAX_SAFE_INTEGER });
+  otherTab.storage.setItem(key, leaves);
+  expect(await heard).toMatchObject({ key, oldValue: entry, newValue: leaves });
+  expect(draftOf(thread)?.prompt).toBe("yes");
+  otherTab.storage.removeItem(key);
+  otherTab.close();
 });
 
 it("leaves the message to the tab that sent it, however often that is reloaded", async () => {

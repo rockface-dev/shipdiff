@@ -133,6 +133,7 @@ import {
   pictureWithoutBytes,
   recordEveryPicture,
 } from "./lib/keptPictures";
+import { keepOtherTabsText } from "./lib/otherTabsDraft";
 import { createDeferredStorage, createMemoryStorage, mergeTabRecord } from "./lib/storage";
 import { getDefaultServerModel } from "./providerModels";
 import {
@@ -179,6 +180,8 @@ interface ComposerDraftWrite {
   readonly images: ReadonlyMap<string, string>;
   readonly cleared: ReadonlySet<string>;
 }
+/** As it stood in the storage, before loading completed or renamed anything in it. */
+let composerDraftReadState: PersistedComposerDraftStoreState | null = null;
 let composerDraftLoadedState: PersistedComposerDraftStoreState | null = null;
 let composerDraftLastWrite: ComposerDraftWrite | null = null;
 let composerDraftPendingWrite: ComposerDraftWrite | null = null;
@@ -232,7 +235,7 @@ function mergeComposerDraftStates(
     const value = Equal.equals(local[key], baseline[key]) ? stored[key] : local[key];
     return value === undefined ? {} : { [key]: value };
   };
-  return {
+  const merged = {
     draftsByThreadKey: mergeTabRecord(
       stored.draftsByThreadKey,
       local.draftsByThreadKey,
@@ -261,6 +264,14 @@ function mergeComposerDraftStates(
     ...pick("stickyOptionsByModelByProvider"),
     ...pick("stickyActiveProvider"),
   };
+  const draftsByThreadKey = keepOtherTabsText(
+    merged.draftsByThreadKey,
+    stored.draftsByThreadKey,
+    local.draftsByThreadKey,
+    baseline.draftsByThreadKey,
+    composerDraftReadState?.draftsByThreadKey,
+  );
+  return { ...merged, draftsByThreadKey };
 }
 
 function serializeComposerDraftState(value: StorageValue<ComposerPersistState>): string | null {
@@ -373,6 +384,7 @@ const composerPersistStorage: PersistStorage<ComposerPersistState> = {
     }
     const parsed = JSON.parse(raw) as StorageValue<PersistedComposerDraftStoreState>;
     composerDraftImages.restore(parsed);
+    composerDraftReadState = parsed.state;
     try {
       composerDraftImages.removeUnused();
     } catch {
@@ -5043,6 +5055,9 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
 composerDraftLoadedState = partializeComposerDraftStoreState(composerDraftStore.getState());
 
 export const useComposerDraftStore = composerDraftStore;
+
+/** Saves what this tab changed, without waiting for a pause in typing. */
+export const saveDraftsNow = () => composerDebouncedStorage.flush();
 
 /** Changes what this tab takes for saved. What differs from it is an edit made here. */
 export function changeSavedDrafts(
