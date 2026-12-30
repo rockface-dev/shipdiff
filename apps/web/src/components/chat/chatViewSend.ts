@@ -3,6 +3,7 @@ import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "@t3tools/contracts/chatAttac
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
+  thrownErrorMessage,
   wasBootstrapThreadDeleted,
   wasBootstrapThreadNotCreated,
 } from "@t3tools/client-runtime/errors";
@@ -45,6 +46,7 @@ import {
 } from "../ChatView.logic";
 import { readPreparedConnection } from "../../state/session";
 import { recallComposerMessage } from "./composerPromptHistory";
+import { awaitLostRewind } from "./lostRewind";
 import { restoreDraftAttachments } from "./restoreDraftAttachments";
 import {
   asKnownContextRecord,
@@ -204,12 +206,17 @@ export async function rewindToMessage(input: {
       scopeId?: string;
     };
   }) => Promise<AtomCommandResult<unknown, unknown>>;
+  /** Nobody knows yet whether the rewind was done. The result comes when the thread tells. */
+  readonly onReplyLost?: (error: string) => void;
 }): Promise<
   | { readonly error: string; readonly prompt?: never }
   | { readonly error: null; readonly prompt: string }
 > {
   const m = await getMessages();
-  const { message, environmentId, draftTarget } = input;
+  const { message, environmentId } = input;
+  let draftTarget = input.draftTarget;
+  const errorText = (error: unknown) =>
+    thrownErrorMessage(error, m) ?? m(msg("Failed to revert thread state."));
   try {
     if (input.composerHasPendingAttachments) {
       throw new Error(m(msg("Wait for attachments to finish preparing before rewinding.")));
@@ -233,6 +240,16 @@ export async function rewindToMessage(input: {
       );
     }
     const commandId = CommandId.make(randomUUID());
+    const lostRewind = awaitLostRewind({
+      threadRef: input.routeThreadRef,
+      turnCount: input.turnCount,
+      requestId: commandId,
+      onLost: (error) => {
+        // The composer is free from here on, so a queued message's edit may close meanwhile.
+        draftTarget = input.routeThreadRef;
+        input.onReplyLost?.(errorText(error));
+      },
+    });
     const unrestored = await waitForRevertedMessage(
       input.routeThreadRef,
       input.turnCount,
@@ -252,7 +269,7 @@ export async function rewindToMessage(input: {
         });
         if (result._tag === "Failure") throw squashAtomCommandFailure(result);
       },
-    );
+    ).catch(lostRewind);
     if (unrestored.length > 0) {
       toastManager.add({
         type: "warning",
@@ -412,9 +429,7 @@ export async function rewindToMessage(input: {
     store.addFiles(draftTarget, restoredFiles, { allowDuplicates: true });
     return { error: null, prompt: nextPrompt };
   } catch (error) {
-    return {
-      error: error instanceof Error ? error.message : m(msg("Failed to revert thread state.")),
-    };
+    return { error: errorText(error) };
   }
 }
 
