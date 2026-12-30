@@ -22,13 +22,11 @@ import type { StackNavigationProp } from "nitro-ui-navigation";
 
 import { m as mNow, type MessageResolver, useMessages } from "../../../i18n/messages.ts";
 import type { DetailRoutes } from "../../../routes.ts";
-import { commandError } from "../../../state/forge.ts";
 import { useReconciledThreadPullRequests } from "../../../state/pullRequestObservations.ts";
 import { appAtomRegistry } from "../../../state/registry.ts";
 import { environmentServerConfigsAtom } from "../../../state/threadList.ts";
 import { environmentThreadShells, threadEnvironment } from "../../../state/threads.ts";
 import type { MenuItem } from "../../../ui/NavigationBar.tsx";
-import { showAlert } from "../../../ui/uikit.ts";
 import {
   changeRequestTermKind,
   pullRequestStatus,
@@ -37,6 +35,7 @@ import {
   openExistingPullRequest,
   pullThreadBranch,
   runThreadGitActionWithPrompt,
+  showGitFailure,
   termKind,
   useThreadGit,
 } from "./threadGit.ts";
@@ -209,10 +208,9 @@ export function useThreadGitMenu(input: {
       { reportFailure: false },
     );
     mergingBack.current = false;
-    const failure = commandError(result);
-    if (failure !== null) {
-      void showAlert(mNow(msg("Couldn't merge back")), failure);
-      return;
+    if (result._tag === "Failure") {
+      const title = mNow(msg("Couldn't merge back"));
+      return showGitFailure(result, title, title);
     }
     const targetShell = appAtomRegistry.get(
       environmentThreadShells.threadShellAtom({

@@ -3,7 +3,6 @@ import { compactBranchLabel } from "@t3tools/client-runtime/checkout-branch";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import {
-  gitActionDoneTitle,
   requiresDefaultBranchConfirmation,
   resolveQuickAction,
   vcsActionLabelText,
@@ -18,13 +17,12 @@ import type { StackNavigationProp } from "nitro-ui-navigation";
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
 import { randomUUID } from "../../platform/native.ts";
 import type { DetailRoutes } from "../../routes.ts";
-import { commandError } from "../../state/forge.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { useEnvironmentScope } from "../../state/server.ts";
 import { vcsActionManager, vcsEnvironment } from "../../state/vcs.ts";
 import type { HeaderMenu } from "../../ui/NavigationBar.tsx";
 import { alert, showToast } from "../../ui/uikit.ts";
-import { openExistingPullRequest } from "../thread/git/threadGit.ts";
+import { openExistingPullRequest, showGitFailure } from "../thread/git/threadGit.ts";
 import { compactStatus, quickActionIcon } from "../thread/git/useThreadGitMenu.ts";
 
 const NO_STATUS = Atom.make(AsyncResult.initial<VcsStatusResult | null>()).pipe(
@@ -84,10 +82,7 @@ export function useDraftGitMenu(
       : resolved;
 
   const fail = (result: AsyncResult.Failure<unknown, unknown>) =>
-    alert(
-      gitActionDoneTitle(result, mNow) ?? mNow(msg("Git action failed")),
-      commandError(result) ?? mNow(msg("An error occurred.")),
-    );
+    showGitFailure(result, mNow(msg("An error occurred.")));
   const runQuickAction = async () => {
     if (quickAction.disabled) return;
     if (quickAction.kind === "open_pr") {

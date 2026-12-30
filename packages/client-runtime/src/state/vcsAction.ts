@@ -35,6 +35,7 @@ import {
 } from "./runtime.ts";
 import { createCommandPermissions } from "./commandPermissions.ts";
 import { noteDoneSteps } from "./gitActionDone.ts";
+import { gitActionToldWhenLost } from "./lostGitAction.ts";
 import { vcsCommandScheduler } from "./vcsCommandScheduler.ts";
 import { invalidateCachedVcsRefs } from "./vcsRefInvalidation.ts";
 
@@ -589,8 +590,9 @@ export function createVcsActionManager<R, E>(
         );
       }),
     });
-    runStackedActionCommands.set(commandKey, command);
-    return command;
+    const told = gitActionToldWhenLost(requestedTarget.environmentId, command);
+    runStackedActionCommands.set(commandKey, told);
+    return told;
   };
 
   const setState = (
