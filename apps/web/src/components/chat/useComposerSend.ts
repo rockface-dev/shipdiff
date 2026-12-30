@@ -115,8 +115,13 @@ import {
 } from "../../lib/composerContextRecords";
 import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { startComposerTurn, threadEnvironment } from "../../state/threads";
+import {
+  environmentThreadDetails,
+  startComposerTurn,
+  threadEnvironment,
+} from "../../state/threads";
 import { vcsEnvironment } from "../../state/vcs";
+import { keepFromEnter } from "../../state/waitingMessages";
 import { runMobileComposerTransition } from "./draftHeroTransition";
 import { useClientSettingsHydrated } from "../../hooks/useSettings";
 import { useStableCallback } from "../../hooks/useStableCallback";
@@ -1633,6 +1638,11 @@ export function useComposerSend(input: ComposerSendInput) {
       markMessageSent = resolve;
     });
     clearComposerDraftContent(composerDraftTarget, { keepSavedUntil: messageSent });
+    const messageEnded = keepFromEnter(
+      messageIdForSend,
+      scopeThreadRef(environmentId, threadIdForSend),
+      environmentThreadDetails.stateAtom,
+    );
     writeToEditor("");
 
     const title = deriveComposerSendTitle(sendSnapshot, m);
@@ -2053,6 +2063,7 @@ export function useComposerSend(input: ComposerSendInput) {
       }
     }
     markMessageSent();
+    messageEnded();
     sendInFlightRef.current = false;
     setSetupQueueSendThreadKey((current) => (current === activeThreadKey ? null : current));
     if (!turnStartSucceeded) {
