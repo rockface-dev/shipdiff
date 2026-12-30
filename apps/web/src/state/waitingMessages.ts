@@ -54,6 +54,14 @@ interface WaitingMessage {
   readonly lastOrdinal: number | null;
   readonly sentAt: number;
   readonly draft: SavedDraft;
+  /** Every thread it was sent to, when it went to several models at once. */
+  readonly starts?: ReadonlyArray<ThreadStart>;
+}
+
+/** One thread that a message for several models starts. */
+interface ThreadStart {
+  readonly messageId: MessageId;
+  readonly threadRef: ScopedThreadRef;
 }
 
 function userMessageIds(thread: OrchestrationV2ThreadProjection): string[] {
@@ -87,33 +95,36 @@ function forgetWaitingMessage(messageId: MessageId): void {
   }
 }
 
+/** Whether the message is now in storage, if need be without its pictures. */
 function saveWaitingMessage(
   messageId: MessageId,
   threadRef: ScopedThreadRef,
-  thread: EnvironmentThreadState,
-): void {
+  thread: EnvironmentThreadState | null,
+  fanout?: { readonly target: ComposerThreadTarget; readonly starts: ReadonlyArray<ThreadStart> },
+): boolean {
   const state = useComposerDraftStore.getState();
-  const draftKey = resolveComposerDraftKey(state, threadRef);
+  const draftKey = resolveComposerDraftKey(state, fanout?.target ?? threadRef);
   const sent = draftKey === null ? undefined : state.sendingDraftsByThreadKey[draftKey];
-  if (draftKey === null || !sent) return;
+  if (draftKey === null || !sent) return false;
   const draft = partializeComposerDraftStoreState({
     ...state,
     draftsByThreadKey: {},
     draftThreadsByThreadKey: {},
     sendingDraftsByThreadKey: { [draftKey]: sent },
   }).draftsByThreadKey[draftKey];
-  if (!draft) return;
+  if (!draft) return false;
   const waiting: WaitingMessage = {
     messageId,
     threadRef,
     draftKey,
-    lastOrdinal: Option.match(thread.data, {
+    lastOrdinal: Option.match(thread?.data ?? Option.none(), {
       onNone: () => null,
       onSome: ({ turnItems }) =>
         turnItems.reduce<number | null>((last, { ordinal }) => Math.max(last ?? 0, ordinal), null),
     }),
     sentAt: Date.now(),
     draft,
+    ...(fanout && { starts: fanout.starts }),
   };
   // Nobody sees what waits here, so its pictures take little room, and the text is kept without.
   const withoutPictures: SavedDraft = {
@@ -127,15 +138,17 @@ function saveWaitingMessage(
     try {
       const saved = JSON.stringify({ ...waiting, draft: kept });
       const total = waitingKeys().reduce(
-        (sum, key) => sum + (localStorage.getItem(key)?.length ?? 0),
+        (sum, key) =>
+          key === KEY_PREFIX + messageId ? sum : sum + (localStorage.getItem(key)?.length ?? 0),
         saved.length,
       );
       if (kept === draft && total > MAX_WITH_PICTURES) continue;
       keepPicturesWithoutBytes(sent.images, kept.attachments);
       localStorage.setItem(KEY_PREFIX + messageId, saved);
-      return;
+      return true;
     } catch {}
   }
+  return false;
 }
 
 /**
@@ -205,6 +218,43 @@ export function keepUntilAnswered<
   };
 }
 
+/**
+ * The same for a text that starts one thread per model. `starting` goes with each start and `done`
+ * with each model that is through, also one that was skipped. `sent` ends once every start is
+ * written down. Storage that refuses that leaves the text to the saved draft until `answered`.
+ */
+export function keepFanoutUntilAnswered<Model>(
+  target: ComposerThreadTarget,
+  models: ReadonlyArray<Model>,
+) {
+  const starts: ThreadStart[] = [];
+  const open = new Set(models);
+  let written = false;
+  const sent = makeSignal();
+  const answered = makeSignal();
+  const done = (model: Model) => {
+    open.delete(model);
+    if (open.size === 0 && written) sent.give();
+  };
+  return {
+    sent: sent.given,
+    done,
+    starting: (model: Model, start: ThreadStart) => {
+      starts.push(start);
+      const [{ messageId, threadRef }] = starts as [ThreadStart];
+      written = saveWaitingMessage(messageId, threadRef, null, { target, starts });
+      if (!written) forgetWaitingMessage(messageId);
+      if (starts.length === 1) void holdMessage(messageId, () => answered.given);
+      done(model);
+    },
+    answered: () => {
+      if (starts[0]) forgetWaitingMessage(starts[0].messageId);
+      sent.give();
+      answered.give();
+    },
+  };
+}
+
 type Answer = "arrived" | "missing" | "archived" | "no-thread" | "unknown";
 
 function answerOf(state: EnvironmentThreadState, waiting: WaitingMessage): Answer | null {
@@ -228,24 +278,34 @@ function coversSend(history: EnvironmentThreadState["history"], lastOrdinal: num
   return lastOrdinal !== null && seam.ordinal <= lastOrdinal;
 }
 
-/** The thread's next answer that `accept` takes, or null when `until` comes first. */
+/**
+ * The next answer that `accept` takes, or null when `until` comes first. Several threads answer
+ * together once each has: with one word when they agree, and else nobody can tell.
+ */
 function nextAnswer(
   waiting: WaitingMessage,
-  atom: Atom.Atom<EnvironmentThreadState>,
+  threadStateAtom: ThreadStateAtom,
   accept: (answer: Answer) => boolean,
   until?: Promise<void>,
 ): Promise<Answer | null> {
   const next = makeSignal<Answer | null>();
-  const stop = appAtomRegistry.subscribe(
-    atom,
-    (state) => {
-      const answer = answerOf(state, waiting);
-      if (answer !== null && accept(answer)) next.give(answer);
-    },
-    { immediate: true },
+  const starts: ReadonlyArray<ThreadStart> = waiting.starts ?? [waiting];
+  const answers = starts.map((): Answer | null => null);
+  const stops = starts.map((start, index) =>
+    appAtomRegistry.subscribe(
+      threadStateAtom(start.threadRef),
+      (state) => {
+        answers[index] = answerOf(state, { ...waiting, ...start });
+        const [first = null] = answers;
+        if (first === null || answers.includes(null)) return;
+        const answer = answers.every((other) => other === first) ? first : "unknown";
+        if (accept(answer)) next.give(answer);
+      },
+      { immediate: true },
+    ),
   );
   void until?.then(() => next.give(null));
-  return next.given.finally(stop);
+  return next.given.finally(() => stops.forEach((stop) => stop()));
 }
 
 /** Puts the message into its field, and says which. Null when something else stands there. */
@@ -295,7 +355,7 @@ function contentOf(draft: unknown): string {
  */
 async function takeBackOnArrival(
   waiting: WaitingMessage,
-  atom: Atom.Atom<EnvironmentThreadState>,
+  threadStateAtom: ThreadStateAtom,
   target: ComposerThreadTarget,
 ): Promise<void> {
   const given = contentOf(readDrafts().getComposerDraft(target));
@@ -311,7 +371,12 @@ async function takeBackOnArrival(
   const stop = useComposerDraftStore.subscribe(() => {
     if (findGiven() === undefined) over.give();
   });
-  const arrived = await nextAnswer(waiting, atom, (answer) => answer === "arrived", over.given);
+  const arrived = await nextAnswer(
+    waiting,
+    threadStateAtom,
+    (answer) => answer === "arrived",
+    over.given,
+  );
   clearTimeout(timer);
   stop();
   const place = arrived === null ? undefined : findGiven();
@@ -321,7 +386,7 @@ async function takeBackOnArrival(
 /** Offers the text for copying until the person copied it, closed the notice, or it arrived. */
 async function offerCopy(
   waiting: WaitingMessage,
-  atom: Atom.Atom<EnvironmentThreadState>,
+  threadStateAtom: ThreadStateAtom,
   answer: Answer,
 ): Promise<void> {
   const text = waiting.draft.prompt;
@@ -362,7 +427,12 @@ async function offerCopy(
   const watched = makeSignal();
   void closed.given.then(watched.give);
   const timer = answer === "no-thread" ? setTimeout(watched.give, LATE_ARRIVAL_MS) : undefined;
-  const arrived = await nextAnswer(waiting, atom, (next) => next === "arrived", watched.given);
+  const arrived = await nextAnswer(
+    waiting,
+    threadStateAtom,
+    (next) => next === "arrived",
+    watched.given,
+  );
   clearTimeout(timer);
   if (arrived !== null) toastManager.close(toastId);
   else await closed.given;
@@ -371,20 +441,19 @@ async function offerCopy(
 async function giveBack(messageId: MessageId, threadStateAtom: ThreadStateAtom): Promise<void> {
   const waiting = readWaitingMessage(KEY_PREFIX + messageId);
   if (waiting === null) return;
-  const atom = threadStateAtom(waiting.threadRef);
-  const answer = await nextAnswer(waiting, atom, () => true);
+  const answer = await nextAnswer(waiting, threadStateAtom, () => true);
   const isDraft = readDrafts().draftThreadsByThreadKey[waiting.draftKey] !== undefined;
   const target =
     answer === "missing" || answer === "archived" || (answer === "no-thread" && isDraft)
       ? putBack(waiting)
       : null;
   if (target !== null) {
-    void takeBackOnArrival(waiting, atom, target);
+    void takeBackOnArrival(waiting, threadStateAtom, target);
     // Its field keeps it from here on. A reload while the notice stands must not put it back again.
     forgetWaitingMessage(messageId);
   }
   if (answer === "archived" || (target === null && answer !== null && answer !== "arrived")) {
-    await offerCopy(waiting, atom, answer);
+    await offerCopy(waiting, threadStateAtom, answer);
   }
   forgetWaitingMessage(messageId);
 }
