@@ -777,6 +777,12 @@ export const RUN_STOPPED_BY_PROVIDER_REASON = "Stopped by the provider";
 export const CHECKPOINT_TOO_LARGE_NOTICE =
   "Checkpoint skipped: over 256 MB of new data in a project folder. Its changes in this turn can't be shown as a diff, and a rewind may not restore it. To save checkpoints again, add large build or cache folders to .gitignore.";
 
+/** The notices of a thread that a restart cut. Clients show them translated. */
+export const RESTART_GOES_ON_NOTICE =
+  "The server restarted while this thread was working. The thread goes on by itself. When there are many, they go on one after another, as soon as enough memory is free. Send a message to start it now.";
+export const RESTART_GIVEN_UP_NOTICE =
+  "The server restarted several times in a row while this thread was working, so the thread no longer goes on by itself. Send a message to go on.";
+
 interface CompactionMessageFields {
   readonly role: string;
   readonly text: string;

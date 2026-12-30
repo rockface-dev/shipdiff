@@ -56,6 +56,7 @@ import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
 import * as SqlitePersistence from "./persistence/Sqlite.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as AgentAwarenessRelay from "./relay/AgentAwarenessRelay.ts";
+import * as HostResources from "./resourceTelemetry/HostResources.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as ServerSettings from "./serverSettings.ts";
 import { forkParked, forkParkedFiber } from "./serverActivation.ts";
@@ -560,6 +561,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
 
   const commandGate = yield* makeCommandGate;
   const httpListening = yield* Deferred.make<void>();
+  const hostResources = yield* HostResources.HostResources;
   const effectWorkerFiber = yield* Ref.make<Fiber.Fiber<void, never> | null>(null);
 
   yield* Effect.addFinalizer(() =>
@@ -670,7 +672,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
           runStartupPhase(
             "orchestration-v2.effect-worker.start",
             startEffectWorkerWithRelay({
-              runWorker: EffectWorker.runDaemon,
+              runWorker: EffectWorker.runDaemonWithOptions({ hostMemory: hostResources.read }),
               startRelay: agentAwarenessRelay.start(),
               workerFiberRef: effectWorkerFiber,
             }),
