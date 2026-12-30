@@ -86,6 +86,7 @@ import {
   recoverQueuedMessageEdit,
   type HydratedQueuedEditContext,
 } from "./queuedMessageEdit";
+import { discardedEditCopy } from "./discardedEditCopy";
 import type { EditQueuedRunRequest } from "./QueuedRunsControl";
 import type { QueuedMessageStashMove } from "./useComposerStash";
 import { watchQueuedRun } from "./watchQueuedRun";
@@ -453,6 +454,8 @@ export function useQueuedRunEdit(input: {
         // otherwise it is dropped. Edits outlive navigation, so the toast is
         // unscoped and names the thread: the user may be anywhere by now.
         onRunLeftQueue: (_, edit) => {
+          // Read first: the recovery below deletes the edit's draft.
+          const offerCopy = discardedEditCopy(queuedRunEditDraftId(routeThreadRef, edit.runId), m);
           const recovery = recoverQueuedMessageEdit({
             editTarget: queuedRunEditDraftId(routeThreadRef, edit.runId),
             threadTarget: threadDraftTarget,
@@ -475,7 +478,7 @@ export function useQueuedRunEdit(input: {
           const title = appAtomRegistry.get(
             environmentThreadShells.threadShellAtom(threadRef),
           )?.title;
-          toastManager.add(
+          const toastId = toastManager.add(
             stackedThreadToast({
               type: recovery === "kept" ? "info" : "warning",
               title: sent
@@ -483,6 +486,7 @@ export function useQueuedRunEdit(input: {
                 : m(msg("Queued message is no longer queued")),
               // The agent works on the old words by now, so this stays until it is read.
               ...(sent ? { timeout: 0 } : {}),
+              ...(recovery === "discarded" ? offerCopy(() => toastManager.close(toastId)) : {}),
               description:
                 title === undefined
                   ? recovery === "kept"
