@@ -55,6 +55,7 @@ import {
   detachClaudeCompactionTask,
   isUnusedClaudeCompaction,
 } from "./claudePreparedCompaction.ts";
+import { claudeStoredPastHead } from "./claudeStoredPastHead.ts";
 
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import { viewedImagePreviewPath } from "@t3tools/shared/mediaPreview";
@@ -14250,6 +14251,19 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               });
             }
             return;
+          }
+          // Kept until the turn ends, the pin would rewind this turn too after a restart.
+          if (
+            context.input.providerThread.nativeConversationHeadRef !== null &&
+            input.replayed !== true &&
+            claudeStoredPastHead(message) &&
+            context === (yield* Ref.get(activeTurn))
+          ) {
+            context.input = {
+              ...context.input,
+              providerThread: { ...context.input.providerThread, nativeConversationHeadRef: null },
+            };
+            yield* emitRosterUpdate(context.nativeThreadId, context);
           }
           if (message.type === "stream_event") {
             if (
