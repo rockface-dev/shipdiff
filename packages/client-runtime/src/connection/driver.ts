@@ -29,6 +29,7 @@ import {
   connectionRouteId,
   connectionRouteKind,
   connectionRoutes,
+  isLearned,
   routeEntry,
   routeHttpBaseUrl,
   routeKeepsItsHost,
@@ -186,7 +187,9 @@ const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")(functi
       // A T3 Connect refusal cannot explain why a direct route failed.
       else if (result.failure.hop === "relay" || result.failure.hop === "tunnel")
         relayRefused ??= result.failure;
-      else blocked ??= result.failure;
+      // The network gave this learned address to another computer; the host may just be off.
+      else if (!(isLearned(route) && result.failure.environmentMismatch === true))
+        blocked ??= result.failure;
       if (isHostCredentialRefusal(result.failure))
         refusedRouteIds.push(connectionRouteId(route.target));
     }
