@@ -1,0 +1,907 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 19:00:26 +0000
+Subject: [PATCH] web: pictures too large for the saved draft survive a reload
+
+Intent: a draft's pictures are saved in local storage, all of them or none, and about five million characters fit. With six screenshots of 0.9 MB nothing was saved, and the next save wrote the draft without a trace of them. After a reload the text still named the pictures, their chips were empty, and Send sent the text alone without a word. A picture that local storage refuses now stands in the browser database that already keeps voice recordings and pasted texts, under its id and size, and the draft keeps a record of every picture, one without bytes where these are not in it. After a reload the bytes are put back. An edit that did not fit stands beside the version before it and never replaces it; once it is known to stand there, the draft names the edit, also when another tab changes something else of that draft. What a tab does by itself with a picture's bytes, putting them back, keeping them elsewhere or making room, is no edit, so a second tab that only opens the draft does not write its older text over a newer one. While the bytes are missing, the upload fails with the sentence that exists, and with it the send, until the person removes the picture; saving an edited queued message stops the same way. The record is an empty data URL: no new field, and an older version drops it as before. Every save of the drafts keeps the bytes that its records lack, once for each version of a picture, so this also covers a draft set aside for sending and a thread that is not open. A sent message that waits for the server does the same. What the database clears after an hour leaves out the pictures that a draft or a stashed prompt names.
+
+Kind: temporary. Goes when upstream keeps every picture of a draft over a reload.
+
+Check: apps/web/src/lib/keptPictures.browser.test.tsx, the whole app on a fake server.
+Fork-Patch: pictures-stay.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/components/chat/queuedMessageEdit.ts b/apps/web/src/components/chat/queuedMessageEdit.ts
+index dc34e3c217980bad288ef5f0a8b44ecd9c94b45d..7289f0467eef8162ca6220952797b0923663034a 100644
+--- a/apps/web/src/components/chat/queuedMessageEdit.ts
++++ b/apps/web/src/components/chat/queuedMessageEdit.ts
+@@ -421,3 +421,3 @@ export async function prepareQueuedEditAttachments(input: {
+   const files = input.files.length === 0 ? [] : await input.uploadFiles(input.files);
+-  if (files.length !== input.files.length)
++  if (files.length !== input.files.length || input.images.some(({ file }) => file.size === 0))
+     throw new Error((await getMessages())(msg("Retry or remove failed uploads before saving.")));
+diff --git a/apps/web/src/composerDraftStore.ts b/apps/web/src/composerDraftStore.ts
+index 7c297689cc563a40586a59519ba3d38876a421f7..dbc2650a24469a7623517756259859464c9b37a8 100644
+--- a/apps/web/src/composerDraftStore.ts
++++ b/apps/web/src/composerDraftStore.ts
+@@ -126,2 +126,8 @@ import { draftModelSelectionApplies } from "./lib/chatThreadActions";
+ import { createComposerDraftImageStorage } from "./lib/composerDraftImageStorage";
++import {
++  keepPicturesWithoutBytes,
++  mergeWithPictures,
++  pictureWithoutBytes,
++  recordEveryPicture,
++} from "./lib/keptPictures";
+ import { createDeferredStorage, createMemoryStorage, mergeTabRecord } from "./lib/storage";
+@@ -263,3 +269,7 @@ function serializeComposerDraftState(value: StorageValue<ComposerPersistState>):
+   const merged =
+-    stored && baseline ? mergeComposerDraftStates(stored, local, baseline, cleared) : local;
++    stored && baseline
++      ? mergeWithPictures(stored, local, baseline, (saved, before) =>
++          mergeComposerDraftStates(saved, local, before, cleared),
++        )
++      : local;
+   const { state, images } = composerDraftImages.extract(merged);
+@@ -2609,2 +2619,4 @@ export function partializeComposerDraftStoreState(
+     }
++    attachments = recordEveryPicture(draft, attachments);
++    if (baseline) keepPicturesWithoutBytes(draft.images, attachments, true);
+     const hasModelData =
+@@ -2848,2 +2860,3 @@ function verifyPersistedAttachments(
+     }
++    keepPicturesWithoutBytes(current.images, confirmedAttachments);
+     const nextDraft: ComposerThreadDraftState = {
+@@ -2896,3 +2909,3 @@ function hydratePersistedComposerImageAttachment(
+   if (payload.length === 0) {
+-    return null;
++    return pictureWithoutBytes(attachment);
+   }
+@@ -4817,2 +4830,5 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
+           composerDraftClearedKeys.add(threadKey);
++          if (options?.keepSavedUntil) {
++            keepPicturesWithoutBytes(current.images, current.persistedAttachments);
++          }
+           const nextDraft: ComposerThreadDraftState = {
+diff --git a/apps/web/src/lib/attachmentUploadQueue.ts b/apps/web/src/lib/attachmentUploadQueue.ts
+index 3d9c9d7aca1bbf044e8648e2fb668896389e55d3..793a82589dd117c9dfc33fbcdc5b37b2e3d2c5dc 100644
+--- a/apps/web/src/lib/attachmentUploadQueue.ts
++++ b/apps/web/src/lib/attachmentUploadQueue.ts
+@@ -41,2 +41,3 @@ import { readEnvironmentScope, readPreparedConnection } from "../state/session";
+ import type { AttachmentUploadState, ReadyAttachmentUpload } from "./attachmentUploadState";
++import { readKeptPicture } from "./keptPictures";
+ import { forgetVoiceRecording, readVoiceRecording } from "./voiceRecordingStore";
+@@ -272,2 +273,5 @@ const uploadJob = Effect.fn("WebAttachmentUploads.upload")(function* (job: Uploa
+   }
++  if (job.image.type === "image" && file?.size === 0) {
++    file = yield* Effect.promise(() => readKeptPicture(job.image));
++  }
+   if (!file) return yield* failUpload(job, msg("Original file is no longer available"));
+diff --git a/apps/web/src/lib/keptPictures.browser.test.tsx b/apps/web/src/lib/keptPictures.browser.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..e13910cf8cec8506f9dcd96a2fa52c91822b3644
+--- /dev/null
++++ b/apps/web/src/lib/keptPictures.browser.test.tsx
+@@ -0,0 +1,608 @@
++import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
++import { MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import { WS_METHODS } from "@t3tools/contracts/rpc";
++import type * as Context from "effect/Context";
++import * as Effect from "effect/Effect";
++import { expect, it, vi } from "vite-plus/test";
++import { cdp, page, userEvent } from "vite-plus/test/browser";
++
++// Loads the lazy chat route before the test's own time starts.
++import "~/components/ChatView";
++import { serializeComposerImages } from "~/components/chat/composerImagePersistence";
++import {
++  COMPOSER_DRAFT_STORAGE_KEY,
++  hydrateImagesFromPersisted,
++  type PersistedComposerImageAttachment,
++  queuedRunEditDraftId,
++  useComposerDraftStore,
++} from "~/composerDraftStore";
++import {
++  addPreparingComposerImages,
++  joinPreparedImagesToDraft,
++  removePreparingComposerImages,
++} from "~/components/chat/preparingComposerImages";
++import { snapshotComposerSend } from "~/components/ChatView.logic";
++import { restoreComposerDraft } from "~/components/chat/chatViewSend";
++import { usePromptStashStore } from "~/promptStashStore";
++import {
++  ENVIRONMENT_ID,
++  answerRpc,
++  dispatchedCommands,
++  installFakeEnvironment,
++  threadWithHistory,
++  type FakeDriver,
++} from "../../test/fakeEnvironment";
++import { openApp } from "../../test/openApp";
++import { useAttachmentUploadStore } from "./attachmentUploadQueue";
++import { environmentThreadDetails } from "../state/threads";
++import { restoreWaitingMessages } from "../state/waitingMessages";
++import { readFileAsDataUrl } from "./imageCompression";
++import { keepPicture, pictureKey, readKeptPicture } from "./keptPictures";
++import { forgetVoiceRecording, saveVoiceRecording } from "./voiceRecordingStore";
++
++// The socket is the only fake layer, as in upstream's own tests of the whole app.
++// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- the fake environment is reached only so.
++vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (importOriginal) => {
++  const [actual, { fakeDriver }, Layer] = await Promise.all([
++    importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
++    import("../../test/fakeEnvironment"),
++    import("effect/Layer"),
++  ]);
++  return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
++});
++
++/** Megabytes are read and written here: a busy computer needs more than the usual second. */
++const eventually = (check: () => unknown) => vi.waitFor(check, { timeout: 10_000 });
++
++/** Noise does not compress: about 0.9 MB, and six of them do not fit into local storage. */
++async function screenshot(name: string): Promise<File> {
++  const canvas = new OffscreenCanvas(550, 550);
++  const context = canvas.getContext("2d")!;
++  const pixels = context.createImageData(550, 550);
++  for (let at = 0; at < pixels.data.length; at += 65_536) {
++    crypto.getRandomValues(pixels.data.subarray(at, at + 65_536));
++  }
++  for (let at = 3; at < pixels.data.length; at += 4) pixels.data[at] = 255;
++  context.putImageData(pixels, 0, 0);
++  return new File([await canvas.convertToBlob({ type: "image/png" })], name, { type: "image/png" });
++}
++
++const digest = async (file: Blob) =>
++  new Uint8Array(await crypto.subtle.digest("SHA-256", await file.arrayBuffer())).toString();
++
++const sentMessages = () =>
++  dispatchedCommands().flatMap((command) =>
++    command.type === "message.dispatch" ? [command.attachments.map(({ name }) => name)] : [],
++  );
++
++/** A thread whose composer holds pictures and a text, and what its server received. */
++async function unsentPictures(threadId: string, count = 6, lineHangs = false) {
++  localStorage.clear();
++  const thread = threadWithHistory(threadId, 1);
++  const ref = scopeThreadRef(ENVIRONMENT_ID, thread.id);
++  const draft = () => useComposerDraftStore.getState().getComposerDraft(ref);
++  const uploaded: Blob[] = [];
++  const server = { answersUploads: true };
++  let uploads = 0;
++  const stack = new DisposableStack();
++  stack.use(
++    installFakeEnvironment([thread], {
++      acceptCommands: true,
++      holdCommand: ({ type }) => lineHangs && type === "message.dispatch",
++    }),
++  );
++  stack.use(
++    answerRpc(WS_METHODS.attachmentsCreateUploadUrl, () =>
++      Effect.sync(() => ({
++        attachmentId: `upload-${++uploads}`,
++        relativeUrl: "/upload",
++        expiresAt: 0,
++      })),
++    ),
++  );
++  stack.use(
++    answerRpc(WS_METHODS.assetsCreateUrl, () =>
++      Effect.succeed({ relativeUrl: "/upload", expiresAt: 0 }),
++    ),
++  );
++  stack.use(vi.spyOn(XMLHttpRequest.prototype, "status", "get").mockReturnValue(200));
++  stack.use(
++    vi.spyOn(XMLHttpRequest.prototype, "send").mockImplementation(function (
++      this: XMLHttpRequest,
++      body,
++    ) {
++      uploaded.push(body as Blob);
++      if (server.answersUploads)
++        queueMicrotask(() => this.dispatchEvent(new ProgressEvent("load")));
++    }),
++  );
++  const open = async () => {
++    const app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
++    await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
++    return app;
++  };
++  const files = await Promise.all(
++    [1, 2, 3, 4, 5, 6].slice(0, count).map((n) => screenshot(`shot-${n}.png`)),
++  );
++  {
++    await using _app = await open();
++    const picked = new DataTransfer();
++    for (const file of files) picked.items.add(file);
++    const input = document.querySelector<HTMLInputElement>(
++      'form[data-chat-composer-form] input[type="file"]',
++    )!;
++    input.files = picked.files;
++    input.dispatchEvent(new Event("change", { bubbles: true }));
++    await eventually(() => expect(draft()?.images).toHaveLength(count));
++    await userEvent.click(page.getByTestId("composer-editor"));
++    await cdp().send("Input.insertText", { text: "What is wrong here?" });
++    // Local storage takes one and refuses six, which then stand in the other place.
++    await eventually(async () => {
++      expect(draft()?.persistedAttachments).toHaveLength(count === 6 ? 0 : count);
++      expect(draft()?.nonPersistedImageIds).toHaveLength(count === 6 ? 6 : 0);
++      if (count < 6) return;
++      for (const image of draft()!.images) expect(await readKeptPicture(image)).not.toBeNull();
++    });
++  }
++  return {
++    draft,
++    ref,
++    server,
++    open,
++    uploaded,
++    digests: await Promise.all(files.map(digest)),
++    /** A new page knows only what the browser stored. */
++    reload: async () => {
++      window.dispatchEvent(new Event("beforeunload"));
++      await useComposerDraftStore.persist.rehydrate();
++      useAttachmentUploadStore.setState({ uploadsByImageId: {} });
++      uploaded.length = 0;
++    },
++    [Symbol.dispose]: () => stack.dispose(),
++  };
++}
++
++it("brings pictures that do not fit into the saved draft back after a reload, and sends them", async () => {
++  using test = await unsentPictures("pictures-come-back");
++  await test.reload();
++  // A save long after this one clears what nothing names, and keeps what the draft names.
++  {
++    using _clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2099-01-01T00:00:00.000Z"));
++    saveVoiceRecording(new File(["x"], "recording-later.wav"));
++  }
++
++  await using _app = await test.open();
++  await eventually(async () => {
++    const images = test.draft()!.images;
++    expect(await Promise.all(images.map(({ file }) => digest(file)))).toEqual(test.digests);
++  });
++  await eventually(() => expect(test.uploaded).toHaveLength(6));
++  expect((await Promise.all(test.uploaded.map(digest))).toSorted()).toEqual(
++    test.digests.toSorted(),
++  );
++
++  await userEvent.click(page.getByTestId("composer-editor"));
++  await userEvent.keyboard("{Enter}");
++  await eventually(() =>
++    expect(sentMessages()).toEqual([[1, 2, 3, 4, 5, 6].map((n) => `shot-${n}.png`)]),
++  );
++});
++
++it("sends nothing without a picture whose bytes are gone, until the person removes it", async () => {
++  using test = await unsentPictures("picture-is-gone");
++  const [gone] = test.draft()!.images;
++  forgetVoiceRecording(pictureKey(gone!));
++  await eventually(async () => expect(await readKeptPicture(gone!)).toBeNull());
++  await test.reload();
++
++  await using app = await test.open();
++  const editor = page.getByTestId("composer-editor");
++  await userEvent.click(editor);
++  await userEvent.keyboard("{Enter}");
++  await expect
++    .element(page.getByText("Attachment 'shot-1.png' failed to upload.").first())
++    .toBeVisible();
++  expect(sentMessages()).toEqual([]);
++  expect(test.draft()?.prompt).toContain("What is wrong here?");
++  expect(test.draft()?.images).toHaveLength(6);
++
++  app.container.querySelector<HTMLButtonElement>('button[aria-label="Remove shot-1.png"]')!.click();
++  await eventually(() => expect(test.draft()?.images).toHaveLength(5));
++  await userEvent.click(editor);
++  await userEvent.keyboard("{Enter}");
++  await eventually(() =>
++    expect(sentMessages()).toEqual([[2, 3, 4, 5, 6].map((n) => `shot-${n}.png`)]),
++  );
++});
++
++it.each([
++  ["a saved picture", false],
++  ["a picture that was still being encoded for the draft", true],
++])(
++  "brings a sent message that no server confirmed back after the reload, with %s",
++  async (_, early) => {
++    using test = await unsentPictures(`picture-was-sent-${early}`, 1, true);
++    {
++      await using _app = await test.open();
++      await eventually(() => expect(test.uploaded.length).toBeGreaterThan(0));
++      await userEvent.click(page.getByTestId("composer-editor"));
++      if (early) useComposerDraftStore.getState().clearPersistedAttachments(test.ref);
++      await userEvent.keyboard("{Enter}");
++      await eventually(() => expect(sentMessages()).toEqual([["shot-1.png"]]));
++      expect(test.draft()?.images ?? []).toEqual([]);
++    }
++    await test.reload();
++    {
++      // The locks of a closed page go with it.
++      using _locks = vi
++        .spyOn(Navigator.prototype, "locks", "get")
++        .mockReturnValue(undefined as never);
++      restoreWaitingMessages(environmentThreadDetails.stateAtom);
++    }
++    await using _app = await test.open();
++    await expect
++      .element(page.getByTestId("composer-editor"))
++      .toHaveTextContent("What is wrong here?");
++    await eventually(async () => {
++      const images = test.draft()?.images ?? [];
++      expect(await Promise.all(images.map(({ file }) => digest(file)))).toEqual(test.digests);
++    });
++  },
++);
++
++/** A draft with a picture as a new page finds it: only the record is saved, or its bytes too when they had room. */
++async function savedPicture(id: string, hasRoom = false) {
++  localStorage.clear();
++  useComposerDraftStore.setState({ draftsByThreadKey: {} });
++  const ref = scopeThreadRef(ENVIRONMENT_ID, ThreadId.make(id));
++  const store = useComposerDraftStore.getState();
++  const draft = () => useComposerDraftStore.getState().getComposerDraft(ref)!;
++  const picture = (size: number) =>
++    new File([crypto.getRandomValues(new Uint8Array(size))], `${id}.png`, { type: "image/png" });
++  /** What the open composer does whenever the draft's pictures change. */
++  const save = async () => {
++    const { images, persistedAttachments } = draft();
++    await store.syncPersistedAttachments(
++      ref,
++      await serializeComposerImages(images, persistedAttachments),
++    );
++  };
++  const reload = async () => {
++    window.dispatchEvent(new Event("beforeunload"));
++    await useComposerDraftStore.persist.rehydrate();
++  };
++  const refusePictures = () => {
++    const setItem = Storage.prototype.setItem;
++    return vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
++      this: Storage,
++      key,
++      value,
++    ) {
++      if (value.length > 20_000) throw new DOMException("full", "QuotaExceededError");
++      setItem.call(this, key, value);
++    });
++  };
++  const file = picture(30_000);
++  {
++    using _full = hasRoom ? null : refusePictures();
++    const record: PersistedComposerImageAttachment = {
++      id,
++      name: file.name,
++      mimeType: file.type,
++      sizeBytes: file.size,
++      dataUrl: await readFileAsDataUrl(file),
++    };
++    store.addImages(ref, hydrateImagesFromPersisted([record]), { allowDuplicates: true });
++    store.setPrompt(ref, "first text");
++    await save();
++    const kept = async () => (await readKeptPicture(draft().images[0]!)) !== null;
++    if (!hasRoom) await eventually(async () => expect(await kept()).toBe(true));
++    await reload();
++  }
++  await eventually(async () => {
++    expect(await digest(draft().images[0]!.file)).toBe(await digest(file));
++  });
++  return { ref, store, draft, picture, save, reload, refusePictures };
++}
++
++it("brings an edited picture back that does not fit either", async () => {
++  const id = "picture-edited";
++  const { ref, store, draft, picture, save, reload, refusePictures } = await savedPicture(id);
++  const edited = picture(40_000);
++  {
++    using _full = refusePictures();
++    expect(store.replaceImageFile(ref, id, edited)).toBe(true);
++    await save();
++    await eventually(() =>
++      expect(localStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY)).toContain('"sizeBytes":40000'),
++    );
++    await reload();
++  }
++  await eventually(async () => {
++    expect(await digest(draft().images[0]!.file)).toBe(await digest(edited));
++  });
++});
++
++it("leaves a newer text of another tab alone when it only reads a picture back", async () => {
++  const id = "picture-two-tabs";
++  const { ref, store, draft, picture, save, reload } = await savedPicture(id);
++  const stored = localStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY)!;
++  expect(stored).toContain("first text");
++  localStorage.setItem(
++    COMPOSER_DRAFT_STORAGE_KEY,
++    stored.replace("first text", "newer text of the other tab"),
++  );
++  await save();
++  await reload();
++  expect(draft().prompt).toBe("newer text of the other tab");
++
++  // An edit of the picture is still one.
++  await eventually(() => expect(draft().images[0]!.file.size).toBe(30_000));
++  const edited = picture(40_000);
++  store.replaceImageFile(ref, id, edited);
++  await save();
++  await reload();
++  await eventually(async () => {
++    expect(await digest(draft().images[0]!.file)).toBe(await digest(edited));
++  });
++});
++
++it.each([
++  ["sent the draft and typed the next message", "sent"],
++  ["removed the picture and typed on", "removed"],
++  ["edited the picture and typed on", "edited"],
++] as const)(
++  "leaves the draft of another tab alone that %s, when this tab only opens it",
++  async (_, form) => {
++    const id = `picture-opened-${form}`;
++    const { draft, picture, save } = await savedPicture(id, true);
++    expect(draft().persistedAttachments[0]!.dataUrl.length).toBeGreaterThan(30_000);
++
++    const newer = `newer text, ${form}`;
++    const edited = picture(40_000);
++    const editedUrl = await readFileAsDataUrl(edited);
++    const saved = JSON.parse(localStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY)!);
++    for (const other of Object.values<{ prompt: string; attachments: object[] }>(
++      saved.state.draftsByThreadKey,
++    )) {
++      other.prompt = newer;
++      if (form === "edited") {
++        Object.assign(other.attachments[0]!, { sizeBytes: 40_000, dataUrl: editedUrl });
++      } else other.attachments = [];
++    }
++    const left = JSON.stringify(saved);
++    localStorage.setItem(COMPOSER_DRAFT_STORAGE_KEY, left);
++
++    // Opening the thread: the composer saves the pictures that this tab still remembers.
++    const [image] = draft().images;
++    await save();
++    await eventually(async () => expect(await readKeptPicture(image!)).not.toBeNull());
++    // Resolves once its bytes are known to stand there, for which the drafts are saved again.
++    expect(await keepPicture(image!)).toBe(true);
++    window.dispatchEvent(new Event("beforeunload"));
++    const [now] = Object.values<{ prompt: string; attachments: { sizeBytes: number }[] }>(
++      JSON.parse(localStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY)!).state.draftsByThreadKey,
++    );
++    expect(now!.prompt).toBe(newer);
++    expect(now!.attachments.map(({ sizeBytes }) => sizeBytes)).toEqual(
++      form === "edited" ? [40_000] : [],
++    );
++  },
++);
++
++it.each([
++  ["that finished preparing after the person left the thread", "prepared"],
++  ["of a failed send that was put back", "put-back"],
++] as const)("keeps a picture %s, while that thread is not open", async (_, form) => {
++  const id = `picture-closed-${form}`;
++  const { ref, store, draft, picture, reload } = await savedPicture(id, true);
++  const flush = () => window.dispatchEvent(new Event("beforeunload"));
++  let [image] = draft().images;
++  if (form === "prepared") {
++    const file = picture(40_000);
++    image = { ...image!, id: `${id}-late`, sizeBytes: file.size, file };
++    joinPreparedImagesToDraft(() => store.addImage(ref, image!));
++  } else {
++    const sent = snapshotComposerSend({ ...draft(), sendableTerminalContexts: [] });
++    await store.clearComposerContent(ref, { keepSavedUntil: Promise.resolve() });
++    await eventually(() => {
++      flush();
++      expect(localStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY)).not.toContain(id);
++    });
++    restoreComposerDraft(ref, sent);
++  }
++  flush();
++  await eventually(async () => expect(await readKeptPicture(image!)).not.toBeNull());
++  expect(await keepPicture(image!)).toBe(true);
++  {
++    // A pause in typing saves too, and does not read the picture again.
++    using read = vi.spyOn(FileReader.prototype, "readAsDataURL");
++    for (const text of ["typed", "typed on"]) {
++      store.setPrompt(ref, text);
++      flush();
++    }
++    await readKeptPicture(image!);
++    expect(read).not.toHaveBeenCalled();
++  }
++  const expected = await digest(image!.file);
++  await reload();
++  await eventually(async () => {
++    expect(await digest(draft().images.at(-1)!.file)).toBe(expected);
++  });
++});
++
++it("saves an edit that has exactly the size of the picture before it", async () => {
++  const id = "picture-same-size";
++  const { ref, store, draft, picture, save, reload } = await savedPicture(id, true);
++  const edited = picture(30_000);
++  store.replaceImageFile(ref, id, edited);
++  await save();
++  await reload();
++  await eventually(async () => {
++    expect(await digest(draft().images[0]!.file)).toBe(await digest(edited));
++  });
++});
++
++it("keeps the bytes of a picture that only a stashed prompt names", async () => {
++  const file = new File([crypto.getRandomValues(new Uint8Array(1_000))], "stashed.png");
++  const nobodys = { id: "picture-of-nobody", sizeBytes: file.size };
++  void keepPicture({ id: "picture-stashed", sizeBytes: file.size, file });
++  void keepPicture({ ...nobodys, file });
++  const record = {
++    id: "picture-stashed",
++    name: file.name,
++    mimeType: "image/png",
++    sizeBytes: file.size,
++  };
++  usePromptStashStore.setState({
++    entries: [
++      {
++        id: "stash",
++        createdAt: "2026-01-01T00:00:00.000Z",
++        prompt: "later",
++        attachments: [{ ...record, dataUrl: "data:image/png;base64," }],
++        droppedImageNames: [],
++      },
++    ],
++  });
++  await eventually(async () => {
++    expect(await readKeptPicture(record)).not.toBeNull();
++    expect(await readKeptPicture(nobodys)).not.toBeNull();
++  });
++  using _clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2099-01-01T00:00:00.000Z"));
++  saveVoiceRecording(new File(["x"], "recording-later.wav"));
++  await eventually(async () => expect(await readKeptPicture(nobodys)).toBeNull());
++  expect(await readKeptPicture(record)).not.toBeNull();
++  usePromptStashStore.setState({ entries: [] });
++});
++
++it("keeps an edit that did not fit over the older version, also once there is room again", async () => {
++  const id = "picture-edited-room";
++  const { ref, store, draft, picture, save, reload, refusePictures } = await savedPicture(id);
++  await save();
++  expect(draft().persistedAttachments).toHaveLength(1);
++  const edited = picture(40_000);
++  store.replaceImageFile(ref, id, edited);
++  {
++    using _full = refusePictures();
++    await save();
++  }
++  store.setPrompt(ref, "typed after the edit");
++  await eventually(() =>
++    expect(localStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY)).toContain('"sizeBytes":40000'),
++  );
++  await reload();
++  expect(draft().prompt).toBe("typed after the edit");
++  await eventually(async () => {
++    expect(await digest(draft().images[0]!.file)).toBe(await digest(edited));
++  });
++});
++
++it("keeps another tab's edit of a picture when this tab adds one to the same draft", async () => {
++  const id = "picture-edited-elsewhere";
++  const { ref, store, draft, picture, save, reload } = await savedPicture(id);
++  await save();
++  const edited = picture(40_000);
++  void keepPicture({ id, sizeBytes: edited.size, file: edited });
++  await eventually(async () =>
++    expect(await readKeptPicture({ id, sizeBytes: edited.size })).not.toBeNull(),
++  );
++  const stored = JSON.parse(localStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY)!);
++  for (const { attachments } of Object.values<{ attachments: object[] }>(
++    stored.state.draftsByThreadKey,
++  )) {
++    Object.assign(attachments[0]!, { sizeBytes: 40_000, dataUrl: "data:image/png;base64," });
++  }
++  localStorage.setItem(COMPOSER_DRAFT_STORAGE_KEY, JSON.stringify(stored));
++
++  const added = picture(20_000);
++  const [image] = draft().images;
++  store.addImage(ref, { ...image!, id: `${id}-added`, sizeBytes: added.size, file: added });
++  await save();
++  store.setPrompt(ref, "typed in this tab");
++  await reload();
++  expect(draft().prompt).toBe("typed in this tab");
++  await eventually(async () => {
++    expect(await Promise.all(draft().images.map(({ file }) => digest(file)))).toEqual([
++      await digest(edited),
++      await digest(added),
++    ]);
++  });
++});
++
++it("does not save a queued message with a picture whose bytes are gone", async () => {
++  localStorage.clear();
++  const history = threadWithHistory("picture-queued-edit", 1);
++  const queuedRun = {
++    ...history.runs[0]!,
++    id: RunId.make("queued-run"),
++    ordinal: 2,
++    userMessageId: MessageId.make("queued-user"),
++    status: "queued" as const,
++    startedAt: null,
++    completedAt: null,
++  };
++  const thread = { ...history, runs: [...history.runs, queuedRun] };
++  using _environment = installFakeEnvironment([thread], { acceptCommands: true });
++  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
++  await userEvent.click(page.getByLabelText("Edit queued message"));
++  const editor = page.getByTestId("composer-editor");
++  await expect.element(editor).toHaveTextContent("Queued message");
++  const [gone] = hydrateImagesFromPersisted([
++    {
++      id: "picture-queued-gone",
++      name: "gone.png",
++      mimeType: "image/png",
++      sizeBytes: 1_000,
++      dataUrl: "data:image/png;base64,",
++    },
++  ]);
++  const target = queuedRunEditDraftId(scopeThreadRef(ENVIRONMENT_ID, thread.id), queuedRun.id);
++  useComposerDraftStore.getState().addImage(target, gone!);
++  await userEvent.click(editor);
++  await userEvent.keyboard("{Enter}");
++  await expect
++    .element(page.getByText("Retry or remove failed uploads before saving.").first())
++    .toBeVisible();
++  expect(dispatchedCommands().map(({ type }) => type)).not.toContain("queued-run.edit");
++});
++
++it("keeps a picture that was still being prepared when the person sent it", async () => {
++  using test = await unsentPictures("picture-was-prepared", 1);
++  await using _app = await test.open();
++  await eventually(() => expect(test.uploaded.length).toBeGreaterThan(0));
++  test.server.answersUploads = false;
++  const file = await screenshot("late.png");
++  const targetKey = scopedThreadKey(test.ref);
++  const late = { ...test.draft()!.images[0]!, id: "picture-late", name: file.name, file };
++  addPreparingComposerImages(targetKey, [{ ...late, hidden: false }]);
++  await userEvent.click(page.getByTestId("composer-editor"));
++  await userEvent.keyboard("{Enter}");
++  {
++    // As slow as on a busy computer: the send goes on before the draft has the picture's text form.
++    const read = FileReader.prototype.readAsDataURL;
++    using _slow = vi.spyOn(FileReader.prototype, "readAsDataURL").mockImplementation(function (
++      this: FileReader,
++      blob,
++    ) {
++      setTimeout(() => read.call(this, blob), 300);
++    });
++    joinPreparedImagesToDraft(() =>
++      useComposerDraftStore.getState().addImage(test.ref, { ...late, sizeBytes: file.size }),
++    );
++    removePreparingComposerImages(targetKey, new Set([late.id]));
++    await eventually(() => expect(test.draft()?.images ?? []).toEqual([]));
++    expect(sentMessages()).toEqual([]);
++    await eventually(async () =>
++      expect(await readKeptPicture({ id: late.id, sizeBytes: file.size })).not.toBeNull(),
++    );
++  }
++  await test.reload();
++  await eventually(async () => {
++    const images = test.draft()?.images ?? [];
++    expect(await Promise.all(images.map((image) => digest(image.file)))).toEqual([
++      ...test.digests,
++      await digest(file),
++    ]);
++  });
++});
+diff --git a/apps/web/src/lib/keptPictures.ts b/apps/web/src/lib/keptPictures.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..8abdd72bf4e42b5506ab8f9fb8788cb7185b7e9b
+--- /dev/null
++++ b/apps/web/src/lib/keptPictures.ts
+@@ -0,0 +1,172 @@
++import { readComposerImageBytes } from "../components/chat/composerAttachmentFiles";
++import {
++  type ComposerImageAttachment,
++  type ComposerThreadDraftState,
++  DraftId,
++  type PersistedComposerImageAttachment,
++  useComposerDraftStore,
++} from "../composerDraftStore";
++import { readFileAsDataUrl } from "./imageCompression";
++
++// It needs the draft store at its own start, and the draft store needs this file at its start.
++const byteStore = () => import("./voiceRecordingStore");
++
++type Picture = Pick<ComposerImageAttachment, "id" | "sizeBytes">;
++
++/** An edited picture keeps its id. Its bytes stand beside the older ones and never replace them. */
++export const pictureKey = ({ id, sizeBytes }: Picture) => `${id}:${sizeBytes}`;
++
++/** Files whose bytes are known to stand in the browser database. */
++const standing = new WeakSet<File>();
++/** Versions of pictures that were given to it, also those that it refused. */
++const given = new Set<string>();
++
++/**
++ * Pictures that do not fit into the saved drafts, which share about 5 MB with everything else in
++ * local storage. Their bytes stay beside the voice recordings, and the draft keeps a record without
++ * bytes. While these are missing, the picture's upload fails, and with it the send. Resolves to
++ * whether exactly these bytes were read back.
++ */
++export async function keepPicture({
++  file,
++  ...picture
++}: Picture & { readonly file: File }): Promise<boolean> {
++  if (file.size === 0 || typeof indexedDB === "undefined") return false;
++  given.add(pictureKey(picture));
++  try {
++    (await byteStore()).saveVoiceRecording(file, pictureKey(picture));
++    const kept = await readKeptPicture(picture);
++    if (kept && (await readFileAsDataUrl(kept)) === (await readFileAsDataUrl(file))) {
++      if (standing.has(file)) return true;
++      standing.add(file);
++      // Saves the drafts again: the record of an edited picture is still of the version before it.
++      useComposerDraftStore.setState((state) => state);
++      return true;
++    }
++  } catch {
++    // The same as a picture that is not there.
++  }
++  standing.delete(file);
++  return false;
++}
++
++/** Keeps those of a draft's pictures whose bytes its records do not have. A save asks once for each. */
++export function keepPicturesWithoutBytes(
++  images: ReadonlyArray<ComposerImageAttachment>,
++  records: ReadonlyArray<PersistedComposerImageAttachment>,
++  once = false,
++): void {
++  const withBytes = new Set(records.filter(hasBytes).map(pictureKey));
++  for (const image of images) {
++    const key = pictureKey(image);
++    if (!withBytes.has(key) && !(once && given.has(key))) void keepPicture(image);
++  }
++}
++
++export async function readKeptPicture(picture: Picture): Promise<File | null> {
++  if (typeof indexedDB === "undefined") return null;
++  const { readVoiceRecording } = await byteStore();
++  return readVoiceRecording({ name: pictureKey(picture), sizeBytes: picture.sizeBytes });
++}
++
++const emptyDataUrl = (mimeType: string) => `data:${mimeType};base64,`;
++
++const hasBytes = ({ dataUrl, mimeType }: PersistedComposerImageAttachment) =>
++  dataUrl !== emptyDataUrl(mimeType);
++
++/** A record for every picture of the draft, in its order, also for one whose bytes are not saved. */
++export function recordEveryPicture(
++  { images, persistedAttachments }: ComposerThreadDraftState,
++  records: PersistedComposerImageAttachment[],
++): PersistedComposerImageAttachment[] {
++  const byId = new Map(records.map((record) => [record.id, record]));
++  const current = new Set(persistedAttachments.map(({ id }) => id));
++  // What is left of an earlier save is older than a file that stands in the database.
++  for (const { id, file } of images) if (!current.has(id) && standing.has(file)) byId.delete(id);
++  if (images.every(({ id }) => byId.has(id))) return records;
++  return images.map(
++    ({ id, name, mimeType, sizeBytes, source }) =>
++      byId.get(id) ?? {
++        id,
++        name,
++        mimeType,
++        sizeBytes,
++        ...(source ? { source } : {}),
++        dataUrl: emptyDataUrl(mimeType),
++      },
++  );
++}
++
++interface DraftsWithPictures {
++  readonly draftsByThreadKey: Readonly<
++    Record<string, { readonly attachments: ReadonlyArray<PersistedComposerImageAttachment> }>
++  >;
++}
++
++function mapPictures<S extends DraftsWithPictures>(
++  drafts: S,
++  change: (
++    record: PersistedComposerImageAttachment,
++    draftKey: string,
++  ) => PersistedComposerImageAttachment,
++): S {
++  const draftsByThreadKey = Object.fromEntries(
++    Object.entries(drafts.draftsByThreadKey).map(([key, draft]) => [
++      key,
++      draft.attachments?.length
++        ? { ...draft, attachments: draft.attachments.map((record) => change(record, key)) }
++        : draft,
++    ]),
++  );
++  return { ...drafts, draftsByThreadKey };
++}
++
++/** Merges this tab's drafts into those saved by all tabs; a picture's size tells its versions apart. */
++export function mergeWithPictures<S extends DraftsWithPictures>(
++  stored: S,
++  local: S,
++  baseline: S,
++  merge: (stored: S, baseline: S) => S,
++): S {
++  const find = (drafts: S, draftKey: string, pictureId: string) =>
++    drafts.draftsByThreadKey[draftKey]?.attachments?.find(({ id }) => id === pictureId);
++  // A tab by itself reads bytes back, keeps them elsewhere and makes room. A picture that has its
++  // bytes here and not there is therefore unchanged, and must not put this tab's text over a newer one.
++  const own = (record: PersistedComposerImageAttachment, draftKey: string) => {
++    const mine = find(local, draftKey, record.id);
++    return mine?.sizeBytes === record.sizeBytes ? mine : undefined;
++  };
++  const saved = mapPictures(stored, (record, key) =>
++    hasBytes(record) ? record : (own(record, key) ?? record),
++  );
++  const before = mapPictures(baseline, (record, key) => {
++    const mine = own(record, key);
++    return mine && !(hasBytes(mine) && hasBytes(record)) ? mine : record;
++  });
++  // A picture edited in another tab stays when this tab changed something else of the draft.
++  return mapPictures(merge(saved, before), (record, key) => {
++    const other = find(stored, key, record.id);
++    const editedHere = find(baseline, key, record.id)?.sizeBytes !== record.sizeBytes;
++    return other && !editedHere && other.sizeBytes !== record.sizeBytes ? other : record;
++  });
++}
++
++/** Stands in for a picture saved without its bytes until they are read. */
++export function pictureWithoutBytes(record: PersistedComposerImageAttachment): File {
++  void putBytesBack(record);
++  return new File([], record.name, { type: record.mimeType });
++}
++
++async function putBytesBack(record: PersistedComposerImageAttachment): Promise<void> {
++  const file = await readKeptPicture(record);
++  if (!file) return;
++  await readComposerImageBytes(file);
++  const { draftsByThreadKey, replaceImageFile } = useComposerDraftStore.getState();
++  const waits = (image: ComposerImageAttachment) =>
++    image.file.size === 0 && pictureKey(image) === pictureKey(record);
++  for (const [key, { images }] of Object.entries(draftsByThreadKey)) {
++    if (images.some(waits)) {
++      replaceImageFile(DraftId.make(key), record.id, file);
++    }
++  }
++}
+diff --git a/apps/web/src/lib/voiceRecordingStore.ts b/apps/web/src/lib/voiceRecordingStore.ts
+index a5529a8066c07372eb7765db9893614ed09c762f..fa013956f9bb1d24a939d6bffc7b6aaba2fdde96 100644
+--- a/apps/web/src/lib/voiceRecordingStore.ts
++++ b/apps/web/src/lib/voiceRecordingStore.ts
+@@ -2,2 +2,3 @@ import { readStoredComposerDrafts, useComposerDraftStore } from "../composerDraf
+ import { usePromptStashStore } from "../promptStashStore";
++import { pictureKey } from "./keptPictures";
+ 
+@@ -69,2 +70,3 @@ function referencedRecordingNames(): Set<string> {
+     for (const file of draft.files) names.add(storedFileKey(file));
++    for (const image of draft.images) names.add(pictureKey(image));
+   }
+@@ -73,2 +75,3 @@ function referencedRecordingNames(): Set<string> {
+     for (const file of draft.files ?? []) names.add(storedFileKey(file));
++    for (const image of draft.attachments) names.add(pictureKey(image));
+   }
+@@ -76,2 +79,3 @@ function referencedRecordingNames(): Set<string> {
+     for (const file of entry.files ?? []) names.add(storedFileKey(file));
++    for (const image of entry.attachments) names.add(pictureKey(image));
+   }
+diff --git a/apps/web/src/state/waitingMessages.ts b/apps/web/src/state/waitingMessages.ts
+index acaf9104ebd441d46198f3167a88ceb42e42e63c..16e0597d3b9db66b0408792e1f177746b004b4f0 100644
+--- a/apps/web/src/state/waitingMessages.ts
++++ b/apps/web/src/state/waitingMessages.ts
+@@ -24,2 +24,3 @@ import {
+ import { writeTextToClipboard } from "../hooks/useCopyToClipboard";
++import { keepPicturesWithoutBytes, recordEveryPicture } from "../lib/keptPictures";
+ import { appAtomRegistry } from "../rpc/atomRegistry";
+@@ -119,3 +120,3 @@ function saveWaitingMessage(
+     ...draft,
+-    attachments: [],
++    attachments: recordEveryPicture(sent, []),
+     ...(draft.previewAnnotations && {
+@@ -132,2 +133,3 @@ function saveWaitingMessage(
+       if (kept === draft && total > MAX_WITH_PICTURES) continue;
++      keepPicturesWithoutBytes(sent.images, kept.attachments);
+       localStorage.setItem(KEY_PREFIX + messageId, saved);

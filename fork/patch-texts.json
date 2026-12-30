@@ -1,0 +1,216 @@
+[
+  {
+    "patch": "archive-names-programs.patch",
+    "app": "web",
+    "after": "03bcadd5833c1ed3",
+    "key": "678bd679e574b5e8",
+    "texts": {
+      "en": "Still running in a terminal, will be stopped:",
+      "de": "Läuft noch in einem Terminal und wird beendet:",
+      "es": "Aún en ejecución en un terminal, se detendrá:",
+      "fr": "Encore en cours dans un terminal, sera arrêté :",
+      "ja": "ターミナルで実行中のため停止されます:",
+      "ko": "터미널에서 아직 실행 중이며 중지됩니다:",
+      "pl": "Nadal działa w terminalu i zostanie zatrzymane:",
+      "pt-BR": "Ainda em execução em um terminal, será interrompido:",
+      "ru": "Ещё выполняется в терминале и будет остановлено:",
+      "sv": "Körs fortfarande i en terminal och kommer att stoppas:",
+      "zh": "仍在终端中运行，将被停止："
+    }
+  },
+  {
+    "patch": "restore-says-reach.patch",
+    "app": "web",
+    "after": "7d2a93d7aab29b08",
+    "key": "c227aecb2c9876ea",
+    "texts": {
+      "en": "Reset on the connected computers too, for all your devices:",
+      "de": "Auch auf den verbundenen Computern zurückgesetzt, für alle deine Geräte:",
+      "es": "Se restablece también en los equipos conectados, para todos tus dispositivos:",
+      "fr": "Réinitialisé aussi sur les ordinateurs connectés, pour tous vos appareils :",
+      "ja": "接続中のコンピューターでも、すべてのデバイスに対してリセットされます:",
+      "ko": "연결된 컴퓨터에서도 모든 기기에 대해 재설정됩니다:",
+      "pl": "Zostanie zresetowane także na połączonych komputerach, dla wszystkich Twoich urządzeń:",
+      "pt-BR": "Redefinido também nos computadores conectados, para todos os seus dispositivos:",
+      "ru": "Будет сброшено и на подключённых компьютерах, для всех ваших устройств:",
+      "sv": "Återställs även på de anslutna datorerna, för alla dina enheter:",
+      "zh": "已连接的计算机上也会重置，影响你的所有设备："
+    }
+  },
+  {
+    "patch": "restore-says-reach.patch",
+    "app": "web",
+    "after": "c227aecb2c9876ea",
+    "key": "cea576fe47fa622c",
+    "texts": {
+      "en": "Your text in “Thread title instructions” will be deleted.",
+      "de": "Dein Text in „Anweisungen für Thread-Titel“ wird gelöscht.",
+      "es": "Se eliminará tu texto de «Instrucciones para los títulos de hilos».",
+      "fr": "Votre texte dans « Instructions pour le titre des fils » sera supprimé.",
+      "ja": "「スレッドタイトルの指示」に入力したテキストは削除されます。",
+      "ko": "“스레드 제목 지침”에 입력한 텍스트가 삭제됩니다.",
+      "pl": "Twój tekst w polu „Instrukcje tytułów wątków” zostanie usunięty.",
+      "pt-BR": "Seu texto em “Instruções para o título das threads” será excluído.",
+      "ru": "Ваш текст в поле «Инструкции для заголовков тредов» будет удалён.",
+      "sv": "Din text i ”Instruktioner för trådtitlar” tas bort.",
+      "zh": "“会话标题生成说明”中的文本将被删除。"
+    }
+  },
+  {
+    "patch": "large-file-says-read-only.patch",
+    "app": "web",
+    "after": "0b1e6f5608826387",
+    "key": "90ddef2ac7d8e26d",
+    "texts": {
+      "en": "Files over 1 MB are read-only here.",
+      "de": "Dateien über 1 MB sind hier schreibgeschützt.",
+      "es": "Los archivos de más de 1 MB son de solo lectura aquí.",
+      "fr": "Les fichiers de plus de 1 Mo sont ici en lecture seule.",
+      "ja": "1 MB を超えるファイルは、ここでは読み取り専用です。",
+      "ko": "1MB가 넘는 파일은 여기서 읽기 전용입니다.",
+      "pl": "Pliki powyżej 1 MB są tutaj tylko do odczytu.",
+      "pt-BR": "Arquivos com mais de 1 MB são somente leitura aqui.",
+      "ru": "Файлы больше 1 МБ здесь доступны только для чтения.",
+      "sv": "Filer över 1 MB är skrivskyddade här.",
+      "zh": "超过 1 MB 的文件在此处为只读。"
+    }
+  },
+  {
+    "patch": "bulk-delete-names-threads.patch",
+    "app": "web",
+    "after": "f938bb483eb3d189",
+    "key": "c922dc56c925843d",
+    "texts": {
+      "en": "Deleted {deleted} of {count} threads",
+      "de": "{deleted} von {count} Threads gelöscht",
+      "es": "Hilos eliminados: {deleted} de {count}",
+      "fr": "Fils supprimés : {deleted} sur {count}",
+      "ja": "{count} 件中 {deleted} 件のスレッドを削除しました",
+      "ko": "스레드 {count}개 중 {deleted}개를 삭제했습니다",
+      "pl": "Usunięte wątki: {deleted} z {count}",
+      "pt-BR": "Threads excluídas: {deleted} de {count}",
+      "ru": "Удалено тредов: {deleted} из {count}",
+      "sv": "{deleted} av {count} trådar har tagits bort",
+      "zh": "已删除 {deleted} 个线程，共 {count} 个"
+    }
+  },
+  {
+    "patch": "archive-names-programs.patch",
+    "app": "mobile",
+    "after": "864ca44018ff0359",
+    "key": "4bc62b1c19ddcfc8",
+    "texts": {
+      "en": "Archive thread \"{title}\"?",
+      "de": "Thread „{title}“ archivieren?",
+      "es": "¿Archivar el hilo \"{title}\"?",
+      "fr": "Archiver le fil « {title} » ?",
+      "ja": "スレッド「{title}」をアーカイブしますか？",
+      "ko": "스레드 \"{title}\"을(를) 보관할까요?",
+      "pl": "Zarchiwizować wątek \\\"{title}\\\"?",
+      "pt-BR": "Arquivar a thread \"{title}\"?",
+      "ru": "Архивировать тред «{title}»?",
+      "sv": "Arkivera tråden ”{title}”?",
+      "zh": "归档会话“{title}”？"
+    }
+  },
+  {
+    "patch": "archive-names-programs.patch",
+    "app": "mobile",
+    "after": "4bc62b1c19ddcfc8",
+    "key": "678bd679e574b5e8",
+    "texts": {
+      "en": "Still running in a terminal, will be stopped:",
+      "de": "Läuft noch in einem Terminal und wird beendet:",
+      "es": "Aún en ejecución en un terminal, se detendrá:",
+      "fr": "Encore en cours dans un terminal, sera arrêté :",
+      "ja": "ターミナルで実行中のため停止されます:",
+      "ko": "터미널에서 아직 실행 중이며 중지됩니다:",
+      "pl": "Nadal działa w terminalu i zostanie zatrzymane:",
+      "pt-BR": "Ainda em execução em um terminal, será interrompido:",
+      "ru": "Ещё выполняется в терминале и будет остановлено:",
+      "sv": "Körs fortfarande i en terminal och kommer att stoppas:",
+      "zh": "仍在终端中运行，将被停止："
+    }
+  },
+  {
+    "patch": "plan-save-asks.patch",
+    "app": "mobile",
+    "after": "be8d454af1a073e6",
+    "key": "83431ee5464845ad",
+    "texts": {
+      "en": "A file already exists at this path.",
+      "de": "Unter diesem Pfad existiert bereits eine Datei.",
+      "es": "Ya existe un archivo en esta ruta.",
+      "fr": "Un fichier existe déjà à cet emplacement.",
+      "ja": "このパスにはすでにファイルが存在します。",
+      "ko": "이 경로에 이미 파일이 있습니다.",
+      "pl": "Pod tą ścieżką istnieje już plik.",
+      "pt-BR": "Já existe um arquivo neste caminho.",
+      "ru": "По этому пути уже есть файл.",
+      "sv": "Det finns redan en fil på den här sökvägen.",
+      "zh": "此路径下已存在文件。"
+    }
+  },
+  {
+    "patch": "plan-save-asks.patch",
+    "app": "mobile",
+    "after": "83431ee5464845ad",
+    "key": "80d941b1f52c7312",
+    "texts": {
+      "en": "Replace file",
+      "de": "Datei ersetzen",
+      "es": "Reemplazar archivo",
+      "fr": "Remplacer le fichier",
+      "ja": "ファイルを置き換え",
+      "ko": "파일 바꾸기",
+      "pl": "Zastąp plik",
+      "pt-BR": "Substituir arquivo",
+      "ru": "Заменить файл",
+      "sv": "Ersätt filen",
+      "zh": "替换文件"
+    }
+  },
+  {
+    "patch": "plan-save-asks.patch",
+    "app": "mobile",
+    "after": "24072b0c95f5549b",
+    "key": "71f5875b21018fce",
+    "texts": {
+      "en": "Enter a path relative to the thread's workspace.",
+      "de": "Gib einen Pfad relativ zum Arbeitsbereich des Threads ein.",
+      "es": "Introduce una ruta relativa al espacio de trabajo del hilo.",
+      "fr": "Saisissez un chemin relatif à l’espace de travail du fil.",
+      "ja": "スレッドのワークスペースからの相対パスを入力してください。",
+      "ko": "스레드 작업 영역 기준의 상대 경로를 입력하세요.",
+      "pl": "Podaj ścieżkę względną względem obszaru roboczego wątku.",
+      "pt-BR": "Informe um caminho relativo ao workspace da thread.",
+      "ru": "Введите путь относительно рабочей области треда.",
+      "sv": "Ange en sökväg relativt trådens arbetsyta.",
+      "zh": "输入相对于会话工作区的路径。"
+    }
+  },
+  {
+    "patch": "plan-save-asks.patch",
+    "app": "mobile",
+    "gone": "5775e5e751d0b204"
+  },
+  {
+    "patch": "waiting-message-says-so.patch",
+    "app": "web",
+    "after": "573cc24c455d486e",
+    "key": "8e97197aba83f527",
+    "texts": {
+      "en": "Waiting for connection…",
+      "de": "Warte auf Verbindung…",
+      "es": "Esperando la conexión…",
+      "fr": "En attente de connexion…",
+      "ja": "接続を待っています…",
+      "ko": "연결 대기 중…",
+      "pl": "Oczekiwanie na połączenie…",
+      "pt-BR": "Aguardando conexão…",
+      "ru": "Ожидание подключения…",
+      "sv": "Väntar på anslutning…",
+      "zh": "正在等待连接…"
+    }
+  }
+]

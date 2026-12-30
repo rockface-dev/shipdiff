@@ -1,0 +1,245 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Sun, 22 Nov 2026 00:03:17 -0600
+Subject: [PATCH] server: pair names this build's matching CLI instead of npx
+ t3@<version>
+
+Intent: when the running server speaks another orchestration protocol, `t3 pair` refuses and names the CLI that matches the server. Upstream names `npx t3@<version> pair`, which runs upstream's npm package; this build publishes none. Name the runtime unpacked in the server's home (`<T3 home>/runtime/versions/<version>/t3`, `t3.exe` on Windows), always by its path. When it is not there yet (its `.install-complete` sentinel must hold that version, as install.sh and the pinned-runtime code require), name first the `t3 update` that puts it there, always with `--allow-downgrade`: the updater refuses an older version without it, and for a newer one the flag changes nothing. By its path, because `t3 update` leaves an executable that no launcher of its own starts as it was. The hint says that the update can also switch the launcher and the background service of that home, also to an older version. On a computer no release is built for, and for a version that is not exact, it names no command. The version comes from the server's HTTP answer, so it names a path only when it is an exact version; every word is quoted with upstream's hostShellWord. Both commands carry the home that was found, not the one the caller spelled.
+
+Kind: fork-only. Drop it only if this build ever publishes an npm package.
+
+Check: apps/server/src/cli/pair.matchingCli.test.ts runs the hint's update command through the updater, and apps/server/src/cli/pair.test.ts "rejects a server on another protocol before opening its database". The code is in apps/server/src/cli/matchingCli.ts, a file of our own.
+
+Fork-Patch: pair-matching-cli.patch
+
+diff --git a/apps/server/src/cli/matchingCli.ts b/apps/server/src/cli/matchingCli.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..75a9bb46785717260e71830b85e6a9d4e019f99d
+--- /dev/null
++++ b/apps/server/src/cli/matchingCli.ts
+@@ -0,0 +1,54 @@
++import { cliArchivePlatformKey } from "@t3tools/shared/cliRelease";
++import * as HostProcess from "@t3tools/shared/HostProcess";
++import * as Effect from "effect/Effect";
++import * as FileSystem from "effect/FileSystem";
++import * as Path from "effect/Path";
++
++import { pinnedRuntimePaths } from "../cloud/pinnedRuntime.ts";
++import { isExactServiceVersion } from "../cloud/serviceProtocol.ts";
++import { hostShellWord, resolveHostCliCommand } from "./invocation.ts";
++
++const NO_COMMAND = "Pair with the CLI that started that server instead.";
++
++/**
++ * How to pair with a server of another version. This build has no npm package, so the CLI is the
++ * runtime unpacked in the server's home, or the update that puts it there. It is named by its path:
++ * `t3 update` leaves a copy of the executable it does not know as it was.
++ */
++export const matchingCliHint = Effect.fn("matchingCli.hint")(function* (
++  baseDir: string,
++  version: string,
++) {
++  // The version is the server's own HTTP answer; only an exact one may name a path.
++  if (!isExactServiceVersion(version)) return NO_COMMAND;
++  const fs = yield* FileSystem.FileSystem;
++  const platform = yield* HostProcess.Platform;
++  const runtime = pinnedRuntimePaths(yield* Path.Path, baseDir, version, platform);
++  const [entry, home] = [runtime.entryPath, baseDir].map((word) => hostShellWord(platform, word));
++  // PowerShell runs a quoted path only through the call operator.
++  const pair = `${platform === "win32" ? "& " : ""}${entry} pair --base-dir ${home}`;
++
++  const hasEntry = yield* fs.exists(runtime.entryPath).pipe(Effect.orElseSucceed(() => false));
++  const sentinel = yield* fs
++    .readFileString(runtime.sentinelPath)
++    .pipe(Effect.orElseSucceed(() => ""));
++  if (hasEntry && sentinel.trim() === version) {
++    return `Pair with the matching CLI instead: \`${pair}\`.`;
++  }
++
++  if (cliArchivePlatformKey(platform, yield* HostProcess.Architecture) === undefined) {
++    return NO_COMMAND;
++  }
++
++  // The flag changes nothing for a newer version, and the updater refuses an older one without it.
++  const update = yield* resolveHostCliCommand("update", [
++    "--base-dir",
++    baseDir,
++    "--allow-downgrade",
++    version,
++  ]);
++  return [
++    `Install the matching CLI with \`${update.command}\`, then pair with it: \`${pair}\`.`,
++    `The update can also switch the t3 command and the background service of that home to ${version}, also when that is older.`,
++  ].join("\n");
++});
+diff --git a/apps/server/src/cli/pair.matchingCli.test.ts b/apps/server/src/cli/pair.matchingCli.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..9e07212981244e6d0f490f823999b383de8aad19
+--- /dev/null
++++ b/apps/server/src/cli/pair.matchingCli.test.ts
+@@ -0,0 +1,123 @@
++// oxlint-disable effecttsgo/node-builtin-import -- CLI integration exercises the filesystem.
++import * as NodeFS from "node:fs";
++import * as NodeOS from "node:os";
++import * as NodePath from "node:path";
++
++import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
++import * as NodeServices from "@effect/platform-node/NodeServices";
++import { assert, it } from "@effect/vitest";
++import * as HostProcess from "@t3tools/shared/HostProcess";
++import * as NetService from "@t3tools/shared/Net";
++import * as Cause from "effect/Cause";
++import * as Effect from "effect/Effect";
++import * as Exit from "effect/Exit";
++import * as Layer from "effect/Layer";
++import * as FetchHttpClient from "effect/http/FetchHttpClient";
++import * as TestConsole from "effect/testing/TestConsole";
++
++import { runCliWith } from "../binCli.ts";
++import {
++  makePersistedServerRuntimeState,
++  persistServerRuntimeState,
++} from "../serverRuntimeState.ts";
++import { hostShellWord, resolveHostCliCommand } from "./invocation.ts";
++
++const layerCliRuntime = Layer.mergeAll(
++  NodeServices.layer,
++  NodeCrypto.layer,
++  NetService.layer,
++  FetchHttpClient.layer,
++  TestConsole.layer,
++);
++
++const port = 40773; // not the default one: the saved port is what is asked
++
++/** A server of version 0.0.45, on another protocol than this build, that answers nothing else. */
++const otherProtocolServer: typeof fetch = async (input) => {
++  if (new Request(input).url !== `http://127.0.0.1:${port}/.well-known/t3/environment`) {
++    return new Response(null, { status: 404 });
++  }
++  return Response.json({
++    environmentId: "pair-test-environment",
++    label: "pair-test",
++    platform: { os: "linux", arch: "x64" },
++    serverVersion: "0.0.45",
++    orchestrationProtocolVersion: 1,
++    capabilities: { repositoryIdentity: true },
++  });
++};
++
++/** A home whose running server is the one above, and what this newer CLI says about it. */
++const makeHome = Effect.gen(function* () {
++  const baseDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-pair-runtime-test-"));
++  yield* persistServerRuntimeState({
++    path: NodePath.join(baseDir, "userdata", "server-runtime.json"),
++    state: yield* makePersistedServerRuntimeState({
++      config: { host: "127.0.0.1", devUrl: undefined },
++      port,
++    }),
++  });
++  const platform = yield* HostProcess.Platform;
++  const versionDir = NodePath.join(baseDir, "runtime", "versions", "0.0.45");
++  const entry = NodePath.join(versionDir, platform === "win32" ? "t3.exe" : "t3");
++  const [quotedEntry, home] = [entry, baseDir].map((word) => hostShellWord(platform, word));
++  return {
++    baseDir,
++    versionDir,
++    entry,
++    pair: `${platform === "win32" ? "& " : ""}${quotedEntry} pair --base-dir ${home}`,
++    render: failureOf(["pair", "--base-dir", baseDir]),
++  };
++});
++
++const failureOf = (args: ReadonlyArray<string>) =>
++  runCliWith(args, { version: "0.0.0" }).pipe(
++    Effect.provide(layerCliRuntime),
++    Effect.exit,
++    Effect.map((exit) => {
++      assert.isTrue(Exit.isFailure(exit));
++      return Exit.isFailure(exit) ? String(Cause.squash(exit.cause)) : "";
++    }),
++  );
++
++const withOtherProtocolServer = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
++  effect.pipe(
++    Effect.provideService(FetchHttpClient.Fetch, otherProtocolServer),
++    Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
++  );
++
++it.effect("names the unpacked runtime of the server's version on another protocol", () =>
++  Effect.gen(function* () {
++    const { versionDir, entry, pair, render } = yield* makeHome;
++    NodeFS.mkdirSync(versionDir, { recursive: true });
++    NodeFS.writeFileSync(entry, "");
++
++    // Without the install sentinel the runtime may be half-unpacked.
++    assert.include(yield* render, "Install the matching CLI with");
++
++    NodeFS.writeFileSync(NodePath.join(versionDir, ".install-complete"), "0.0.45\n");
++    assert.include(yield* render, `Pair with the matching CLI instead: \`${pair}\`.`);
++  }).pipe(withOtherProtocolServer),
++);
++
++it.effect("names an update the updater takes, then the executable it unpacks", () =>
++  Effect.gen(function* () {
++    const { baseDir, pair, render } = yield* makeHome;
++    const args = ["--base-dir", baseDir, "--allow-downgrade", "0.0.45"];
++    const { command } = yield* resolveHostCliCommand("update", args);
++    assert.include(
++      yield* render,
++      `Install the matching CLI with \`${command}\`, then pair with it: \`${pair}\`.`,
++    );
++    // The server has no release to download, so an update that is not refused ends there.
++    assert.include(yield* failureOf(["update", ...args]), "no t3@0.0.45 for this machine");
++  }).pipe(withOtherProtocolServer),
++);
++
++it.effect("names no command on a computer no release is built for", () =>
++  Effect.gen(function* () {
++    const hint = yield* (yield* makeHome).render;
++    assert.include(hint, "Pair with the CLI that started that server instead.");
++    assert.notInclude(hint, "`");
++  }).pipe(Effect.provideService(HostProcess.Architecture, "riscv64"), withOtherProtocolServer),
++);
+diff --git a/apps/server/src/cli/pair.test.ts b/apps/server/src/cli/pair.test.ts
+index 8a4f3f7a900da303001fd4f4a811b1b6c8a8cb23..5b730754c11b3e2888549ea98709650af40544f3 100644
+--- a/apps/server/src/cli/pair.test.ts
++++ b/apps/server/src/cli/pair.test.ts
+@@ -573,3 +573,3 @@ describe("t3 pair", () => {
+               String(Cause.squash(exit.cause)),
+-              `t3@0.0.45 pair --base-dir ${baseDir}`,
++              `update --base-dir ${baseDir} --allow-downgrade 0.0.45`,
+             );
+diff --git a/apps/server/src/cli/pair.ts b/apps/server/src/cli/pair.ts
+index 1e72a4218b4517199b3f65be90d47c56c36e83b5..f6d87b1fbd503808de7db4e8a903f31032363cda 100644
+--- a/apps/server/src/cli/pair.ts
++++ b/apps/server/src/cli/pair.ts
+@@ -55,3 +55,4 @@ import { authScopesFlag } from "./authScopes.ts";
+ import { baseDirFlag, TtlFromString } from "./config.ts";
+-import { hostShellWord, resolveHostCliCommand, resolveHostCliHint } from "./invocation.ts";
++import { resolveHostCliCommand, resolveHostCliHint } from "./invocation.ts";
++import { matchingCliHint } from "./matchingCli.ts";
+ 
+@@ -98,3 +99,3 @@ export class IncompatibleServerProtocolError extends Schema.TaggedError<Incompat
+     serverProtocolVersion: Schema.Number,
+-    pairCommand: Schema.String,
++    matchingCliHint: Schema.String,
+   },
+@@ -104,3 +105,3 @@ export class IncompatibleServerProtocolError extends Schema.TaggedError<Incompat
+       `The running T3 Code server (${this.serverVersion}) speaks orchestration protocol ${String(this.serverProtocolVersion)}, but this CLI speaks protocol ${String(ORCHESTRATION_PROTOCOL_VERSION)}.`,
+-      `Pair with the matching CLI instead: \`${this.pairCommand}\`.`,
++      this.matchingCliHint,
+     ].join("\n");
+@@ -633,7 +634,2 @@ export const pairCommand = Command.make("pair", {
+       if (serverProtocolVersion !== ORCHESTRATION_PROTOCOL_VERSION) {
+-        const platform = yield* HostProcess.Platform;
+-        const baseDirArgs =
+-          explicitBaseDir !== undefined && explicitBaseDir.trim().length > 0
+-            ? ` --base-dir ${hostShellWord(platform, explicitBaseDir)}`
+-            : "";
+         return yield* new IncompatibleServerProtocolError({
+@@ -641,3 +637,3 @@ export const pairCommand = Command.make("pair", {
+           serverProtocolVersion,
+-          pairCommand: `npx t3@${target.descriptor.serverVersion} pair${baseDirArgs}`,
++          matchingCliHint: yield* matchingCliHint(target.baseDir, target.descriptor.serverVersion),
+         });

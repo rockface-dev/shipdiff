@@ -1,0 +1,201 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 19:41:12 +0000
+Subject: [PATCH] server: a branch switch refuses to leave a commit that is on
+ no branch
+
+Intent: Without a branch (a detached HEAD), a commit made there hangs on nothing but HEAD. Picking a branch dropped it without a word: Git warns and prints its number, but only on a terminal, and later deletes it. The switch now refuses and names the commit, and says to create a branch here first, which the branch picker does. It asks only when HEAD is on no branch, and says nothing when a branch, a tag or a remote-tracking branch has the commit. The program's own checkpoints do not count, because nobody finds a commit by them. A pull request checked out in place is refused at its start, before its host's own program switches, which either drops the commit too or hides the reason. The sentence names the folder, because the picker of a thread in a worktree can switch the project's own folder. During a rebase the same sentence applies, and names that way out.
+
+Kind: temporary. Goes when upstream passes Git's warning on or refuses itself.
+
+Check: apps/server/src/vcs/leftBehindCommit.test.ts, on a real repository; its first test fails with upstream's driver, and apps/server/src/git/GitManager.test.ts for a pull request checked out in place.
+Fork-Patch: switch-keeps-commit.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/git/GitManager.test.ts b/apps/server/src/git/GitManager.test.ts
+index b28557b96bfd764605a39e9728ab54c3a2952445..133c143b4877eb7c5212f2fe03b7cdd0f270b282 100644
+--- a/apps/server/src/git/GitManager.test.ts
++++ b/apps/server/src/git/GitManager.test.ts
+@@ -5327,2 +5327,25 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
+ 
++  it.effect("local PR checkout refuses to leave a commit on no branch, until a branch has it", () =>
++    Effect.gen(function* () {
++      const { repoDir, manager, providerCalls } = yield* setUpLocalCheckoutPullRequest();
++      yield* runGit(repoDir, ["checkout", "--detach"]);
++      yield* runGit(repoDir, ["commit", "--allow-empty", "-m", "On no branch"]);
++      const commit = (yield* runGit(repoDir, ["rev-parse", "HEAD"])).stdout.trim();
++      const prepare = preparePullRequestThread(manager, {
++        cwd: repoDir,
++        reference: "91",
++        mode: "local",
++      });
++
++      const error = yield* prepare.pipe(Effect.flip);
++
++      expect(error.message).toContain(`in ${repoDir} is on no branch`);
++      expect((yield* runGit(repoDir, ["rev-parse", "HEAD"])).stdout.trim()).toBe(commit);
++      expect(providerCalls.some((call) => call.operation === "checkoutChangeRequest")).toBe(false);
++
++      yield* runGit(repoDir, ["branch", "kept"]);
++      expect(yield* prepare).toMatchObject({ branch: "feature/pr-safe" });
++    }),
++  );
++
+   it.effect("local PR checkout refuses a diverged branch and keeps its extra commit", () =>
+diff --git a/apps/server/src/git/GitManager.ts b/apps/server/src/git/GitManager.ts
+index 977ec84dc75d31610b7e6a3ea1139c702371370f..fe1a89052928f4d9f0bb3de57548efb780b3dd4c 100644
+--- a/apps/server/src/git/GitManager.ts
++++ b/apps/server/src/git/GitManager.ts
+@@ -107,2 +107,3 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+ import { isAliasOfUpstreamHead, isNonRepositoryGitStderr } from "../vcs/GitVcsDriverCore.ts";
++import { refuseToLeaveCommitBehind } from "../vcs/leftBehindCommit.ts";
+ import * as SourceControlProvider from "@t3tools/source-control-core/server/SourceControlProvider";
+@@ -4490,2 +4491,6 @@ export const make = Effect.gen(function* () {
+         yield* ensureNoTrackedChanges(input.cwd, pullRequest.number);
++        // Here too: a host's own program switches past `switchRef`, or hides why it refused.
++        yield* refuseToLeaveCommitBehind(input.cwd, (operation, cwd, args, options) =>
++          gitCore.execute({ operation, cwd, args, ...options }),
++        );
+         yield* provider.checkoutChangeRequest({
+diff --git a/apps/server/src/vcs/GitVcsDriverCore.ts b/apps/server/src/vcs/GitVcsDriverCore.ts
+index 15824a57925bf7e555940da45a20f011e95e4132..143135edeedbd824c60799329b0e1932eee3a79d 100644
+--- a/apps/server/src/vcs/GitVcsDriverCore.ts
++++ b/apps/server/src/vcs/GitVcsDriverCore.ts
+@@ -75,2 +75,3 @@ import { replacesIgnoredFiles } from "./ignoredFilesInTheWay.ts";
+ import { keepIgnoredFilesEnv } from "./keepIgnoredFiles.ts";
++import { refuseToLeaveCommitBehind } from "./leftBehindCommit.ts";
+ import { removeEmptyDirectory, type RemoveEmptyDirectoryError } from "./removeEmptyDirectory.ts";
+@@ -12935,2 +12936,3 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function*
+       yield* refuseOptionLikeRefName("GitVcsDriver.switchRef", input.cwd, checkoutArgs.at(-1));
++      yield* refuseToLeaveCommitBehind(input.cwd, executeGit);
+ 
+diff --git a/apps/server/src/vcs/leftBehindCommit.test.ts b/apps/server/src/vcs/leftBehindCommit.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..b0126381fef6281ca46c521c01eb8f305c5fd58c
+--- /dev/null
++++ b/apps/server/src/vcs/leftBehindCommit.test.ts
+@@ -0,0 +1,69 @@
++import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
++import * as NodeServices from "@effect/platform-node/NodeServices";
++import { assert, it } from "@effect/vitest";
++import * as Effect from "effect/Effect";
++import * as FileSystem from "effect/FileSystem";
++import * as Layer from "effect/Layer";
++
++import * as ServerConfig from "../config.ts";
++import * as GitVcsDriver from "./GitVcsDriver.ts";
++
++const layerTest = GitVcsDriver.layer.pipe(
++  Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "left-behind-" })),
++  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
++);
++
++/** On no branch, one commit after `main`. */
++const makeRepository = Effect.gen(function* () {
++  const fs = yield* FileSystem.FileSystem;
++  const driver = yield* GitVcsDriver.GitVcsDriver;
++  const cwd = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "left-behind-" }));
++  const git = (...args: ReadonlyArray<string>) =>
++    driver
++      .execute({ operation: "left-behind-test", cwd, args })
++      .pipe(Effect.map((result) => result.stdout.trim()));
++  yield* git("init", "-b", "main");
++  yield* git("config", "user.email", "test@example.test");
++  yield* git("config", "user.name", "Test");
++  yield* git("commit", "--allow-empty", "-m", "first");
++  yield* git("checkout", "--detach");
++  yield* git("commit", "--allow-empty", "-m", "on no branch");
++  return { cwd, driver, git, commit: yield* git("rev-parse", "HEAD") };
++});
++
++it.effect("a switch refuses to leave a commit on no branch, until a branch has it", () =>
++  Effect.gen(function* () {
++    const { cwd, driver, git, commit } = yield* makeRepository;
++    // The program's own checkpoint keeps the commit from deletion, but nobody finds it there.
++    yield* git("update-ref", "refs/t3/orchestration-v2/checkpoints/one", commit);
++    const error = yield* driver.switchRef({ cwd, refName: "main" }).pipe(Effect.flip);
++    assert.equal(
++      error.detail,
++      `Commit ${yield* git("rev-parse", "--short", "HEAD")} in ${cwd} is on no branch, and switching would leave it behind. Create a new branch there to keep it, or finish the rebase if one is in progress, then switch again.`,
++    );
++    assert.equal(yield* git("rev-parse", "HEAD"), commit);
++
++    // What the message says to do, as the branch picker does it.
++    yield* driver.createRef({ cwd, refName: "kept", switchRef: true });
++    assert.equal(yield* driver.readCurrentBranch(cwd), "kept");
++    assert.equal((yield* driver.switchRef({ cwd, refName: "main" })).refName, "main");
++    assert.equal(yield* git("rev-parse", "kept"), commit);
++  }).pipe(Effect.scoped, Effect.provide(layerTest)),
++);
++
++it.effect("a switch says nothing when a branch, a tag or a remote has the commit", () =>
++  Effect.gen(function* () {
++    const { cwd, driver, git, commit } = yield* makeRepository;
++    const fs = yield* FileSystem.FileSystem;
++    for (const ref of ["refs/heads/other", "refs/tags/seen", "refs/remotes/origin/topic"]) {
++      yield* git("update-ref", ref, commit);
++      assert.equal((yield* driver.switchRef({ cwd, refName: "main" })).refName, "main", ref);
++      yield* git("checkout", "--detach", commit);
++      yield* git("update-ref", "-d", ref);
++    }
++    // An old commit that was only looked at, beside a file that has HEAD's name.
++    yield* fs.writeFileString(`${cwd}/HEAD`, "");
++    yield* git("checkout", "--detach", "main");
++    assert.equal((yield* driver.switchRef({ cwd, refName: "main" })).refName, "main");
++  }).pipe(Effect.scoped, Effect.provide(layerTest)),
++);
+diff --git a/apps/server/src/vcs/leftBehindCommit.ts b/apps/server/src/vcs/leftBehindCommit.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..a86e48daa0763d97ffb6d8612d6564a68cf3208c
+--- /dev/null
++++ b/apps/server/src/vcs/leftBehindCommit.ts
+@@ -0,0 +1,49 @@
++import { GitCommandError } from "@t3tools/contracts/git";
++import * as Effect from "effect/Effect";
++
++import type * as GitVcsDriver from "./GitVcsDriver.ts";
++
++type ExecuteGit = (
++  operation: string,
++  cwd: string,
++  args: ReadonlyArray<string>,
++  options?: { readonly allowNonZeroExit?: boolean },
++) => Effect.Effect<GitVcsDriver.ExecuteGitResult, GitCommandError>;
++
++const OPERATION = "GitVcsDriver.leftBehindCommit";
++
++/**
++ * Refuses to leave a commit that is on no branch, tag or remote-tracking branch. Git only warns, on
++ * a terminal nobody sees here, and later deletes it. A checkpoint of this program does not count: no
++ * person finds a commit by it. The folder is named, because the switch can be about another one than
++ * the thread's: the project's own.
++ */
++export const refuseToLeaveCommitBehind = Effect.fn(OPERATION)(function* (
++  cwd: string,
++  executeGit: ExecuteGit,
++) {
++  // Exit 1 is a detached HEAD. A branch keeps its own commits, also one without a commit yet.
++  const args = ["symbolic-ref", "--quiet", "HEAD"];
++  if ((yield* executeGit(OPERATION, cwd, args, { allowNonZeroExit: true })).exitCode !== 1) return;
++  const listed = yield* executeGit(OPERATION, cwd, [
++    "rev-list",
++    "--max-count=1",
++    "--abbrev-commit",
++    "--ignore-missing",
++    "HEAD",
++    "--not",
++    "--branches",
++    "--tags",
++    "--remotes",
++    // Without it a file that is called HEAD makes the name ambiguous, and Git fails.
++    "--",
++  ]);
++  const commit = listed.stdout.trim();
++  if (commit === "") return;
++  return yield* new GitCommandError({
++    operation: OPERATION,
++    command: "git checkout",
++    cwd,
++    detail: `Commit ${commit} in ${cwd} is on no branch, and switching would leave it behind. Create a new branch there to keep it, or finish the rebase if one is in progress, then switch again.`,
++  });
++});

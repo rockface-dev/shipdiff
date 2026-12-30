@@ -1,0 +1,2740 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 15:47:49 +0000
+Subject: [PATCH] server, web, mobile: a stricter access mode chosen during a
+ turn holds from the next message
+
+Intent: Claude and the other providers that cannot change the access mode inside a session refuse the change while a turn runs, and the server kept nothing. The device alone remembered "Supervised" and showed it as if it held; when that device was closed, the thread's next queued message ran with full access and its commands were not asked for. The server now keeps such a choice on the thread (nextRuntimeMode) and makes the ordinary change itself before anything new starts there: the queue, a message, an answer, the retry of a launch that failed, also after a restart and with nobody connected. The turn that runs is not changed, and the app says "Supervised from your next message" until the change is made. Only a choice that is not wider than the thread's mode is kept, so it can widen nothing; a wider one is refused as before, and an earlier kept one then stays, on the label too. The last kept choice counts, and choosing the thread's own mode takes it back; the mode picked with a message written before the choice does not. While background work still holds the session, nothing starts in the old mode: the queue is held for the user, a steer the turn never read takes its place there, and a message is refused with the usual sentence. What starts nothing still goes through: the answer to an approval a living session waits for, and the card of a computer that was linked or declined, whose agent is then not woken. So does a wake that shows output the provider has already produced. The check reads the planned events and not the thread, because the end of a turn is written outside the thread's lock and can fall between two reads. A fork, a side chat and a thread moved to another computer start in the kept mode; a delegated thread keeps the mode it was given. A text sent after the choice does not join the running turn either, because that turn has the wider mode: a steer, a restart with a new text, the answer to a question asked in passing, a scheduled task's message and another agent's all take their place in the queue, and "Send now" puts a waiting message first and leaves it there, or says that it stays queued. A message that was waiting for a turn to start waits like any other from then on. A goal command still stops the turn whose goal it sets or ends and goes first. The apps send it that way also while a choice is kept: as "Queue" it would wait for the end of the very goal it is to end. That holds for every app and every sender, and also for a provider that takes a new mode only with its next turn, like Codex, where the thread shows the new mode at once and the running turn goes on in the old one. For any other text the apps offer "Queue" and no "Send now" while a choice is kept. Not covered: what the running turn itself waits for or has started still reaches it, so the live answer to its question, the reply to its approval, a secret it asked for, and the results of its own tasks; subagents it starts take its mode; and a message it had taken before the choice.
+
+Kind: temporary. Goes when upstream keeps a stricter access mode chosen during a turn and applies it before the next one.
+
+Check: apps/server/stories/StricterChoiceHolds.story.ts, apps/server/src/orchestration-v2/keptRuntimeMode.test.ts, accessModePicks.test.ts, keptAccessMode.test.ts and resumeThread.test.ts (packages/client-runtime/src/state), apps/web/src/components/chat/keptAccessMode.browser.test.tsx, thread-access-mode.test.ts and threadOutboxDelivery.permissions.test.ts (apps/mobile/src/state), apps/mobile-nitro/src/features/thread/sideChatAccessMode.test.ts
+Fork-Patch: stricter-choice-holds.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/mobile-nitro/src/features/thread/Composer.tsx b/apps/mobile-nitro/src/features/thread/Composer.tsx
+index 165585dadf1accf25f2750a396a820f739c0da0e..6352bc49c80d9c4e1203760be830ae2bc2cd0492 100644
+--- a/apps/mobile-nitro/src/features/thread/Composer.tsx
++++ b/apps/mobile-nitro/src/features/thread/Composer.tsx
+@@ -29,9 +29,9 @@ import type {
+   ThreadPendingApproval,
+   ThreadPendingUserInput,
+ } from "@t3tools/client-runtime/state/thread-requests";
+ import { isBackgroundWorkRefusal } from "@t3tools/client-runtime/state/thread-execution";
+-import { parseCodexFeedbackCommand } from "@t3tools/client-runtime/state/threads";
++import { goalReachesTurn, parseCodexFeedbackCommand } from "@t3tools/client-runtime/state/threads";
+ import {
+   pastedTextDisposition,
+   replaceTextSelection,
+   wouldTextPasteExceedLimit,
+@@ -1281,9 +1281,9 @@ export const Composer = memo(function Composer(props: {
+   const presentation = resolveComposerSendPresentation(
+     {
+       editingQueuedMessage: queuedEdit !== null,
+       running: controls?.busy === true && !draftRunsLocally,
+-      canSteer: controls?.canSteer === true,
++      canSteer: controls?.canSteer === true || goalReachesTurn(local.shell, draft),
+       followUpBehavior: redirectsApproval ? "steer" : followUpBehavior,
+       deliveryDeferred: !draftRunsLocally && (!connected || (controls?.queuedCount ?? 0) > 0),
+     },
+     m,
+@@ -1506,9 +1506,8 @@ export const Composer = memo(function Composer(props: {
+         attachments: references,
+         draftAttachments: sending,
+         context: sideRecords.length > 0 ? { version: 1, records: sideRecords } : undefined,
+         modelSelection: picks.selection,
+-        runtimeMode: picks.runtimeMode,
+       });
+       if (started._tag === "Failed") {
+         settle(started.message ?? "Could not start a side chat.", reviewComments.restore);
+         return;
+diff --git a/apps/mobile-nitro/src/features/thread/composerLocalCommands.ts b/apps/mobile-nitro/src/features/thread/composerLocalCommands.ts
+index 977b510f231248a405dd8c600f09309712bc134a..4b6c018214477edf2a8ce94f06f46f775c5da60e 100644
+--- a/apps/mobile-nitro/src/features/thread/composerLocalCommands.ts
++++ b/apps/mobile-nitro/src/features/thread/composerLocalCommands.ts
+@@ -49,8 +49,9 @@ import {
+   isCurrentQueuedRunEdit,
+   useQueuedRunEdit,
+ } from "../../state/threadRun.ts";
+ import {
++  composerSettingsAtom,
+   environmentThreadDetails,
+   environmentThreadShells,
+   threadEnvironment,
+ } from "../../state/threads.ts";
+@@ -129,8 +130,9 @@ export function useComposerLocalCommands(
+             : worktreePending
+               ? m(msg("Available once the thread's worktree is set up."))
+               : null;
+   return {
++    shell,
+     provider,
+     modelSelection: picks.selection,
+     runtimeMode: picks.runtimeMode,
+     sideChatUnavailableReason,
+@@ -197,11 +199,14 @@ export async function startSideChat(
+     readonly attachments: ReadonlyArray<ChatAttachment>;
+     readonly draftAttachments: ReadonlyArray<{ readonly id: string }>;
+     readonly context: OrchestrationMessageContext | undefined;
+     readonly modelSelection: ModelSelection | null;
+-    readonly runtimeMode: RuntimeMode;
+   },
+   reuseUnconfirmed = true,
++  // The composer's pick as the question is sent: one made while the fork loads is not for it.
++  // Null is no pick, so that a second pass does not read again.
++  picked: RuntimeMode | null = appAtomRegistry.get(composerSettingsAtom(input.source))
++    .runtimeMode ?? null,
+ ): Promise<
+   | { readonly _tag: "Started"; readonly ref: ScopedThreadRef }
+   | { readonly _tag: "Failed"; readonly message: string | null }
+ > {
+@@ -287,9 +292,9 @@ export async function startSideChat(
+     return { _tag: "Failed", message: mNow(msg("The side chat is no longer available.")) };
+   }
+   // A reused fork-only side chat not yet loaded at the retry may turn out to have its own run.
+   if (reused !== null && sideChatHasStarted(sideChat)) {
+-    return startSideChat(input, false);
++    return startSideChat(input, false, picked);
+   }
+   // A recovered fork may belong to another client even if it still has no messages.
+   const discard = () => {
+     if (reused !== null || readShell(targetThreadId)?.archivedAt !== null) return;
+@@ -299,9 +304,11 @@ export async function startSideChat(
+       { environmentId, input: { threadId: targetThreadId, onlyIfUnused: true } },
+       { reportFailure: false },
+     );
+   };
+-  const { runtimeMode } = input;
++  // Without a pick of the composer's own, the side chat keeps the mode the server gave it: the
++  // source's is wider while a stricter one is kept for its next message.
++  const runtimeMode = picked ?? sideChat.runtimeMode;
+   if (runtimeMode !== sideChat.runtimeMode) {
+     const mode = await runAtomCommand(
+       appAtomRegistry,
+       threadEnvironment.setRuntimeMode,
+diff --git a/apps/mobile-nitro/src/features/thread/sideChatAccessMode.test.ts b/apps/mobile-nitro/src/features/thread/sideChatAccessMode.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..40e2bebde6c7a6a20bd87385ea5296f2d98278e7
+--- /dev/null
++++ b/apps/mobile-nitro/src/features/thread/sideChatAccessMode.test.ts
+@@ -0,0 +1,95 @@
++// oxlint-disable t3code/no-mock-soup-in-tests -- the native modules cannot load here.
++import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import * as AsyncResult from "effect/reactivity/AsyncResult";
++import * as Atom from "effect/reactivity/Atom";
++import { expect, it, vi } from "vite-plus/test";
++
++const { forkSideChat, setRuntimeMode, startTurn, picked, shells } = vi.hoisted(() => ({
++  forkSideChat: vi.fn(),
++  setRuntimeMode: vi.fn(),
++  startTurn: vi.fn(),
++  picked: { current: {} as object },
++  shells: new Map<string, object>(),
++}));
++
++vi.mock("nitro-ui-navigation", () => ({ useNavigation: vi.fn() }));
++vi.mock("../../ui/uikit.ts", () => ({ confirm: vi.fn(), showAlert: vi.fn() }));
++vi.mock("./ForkButton.tsx", () => ({ useForkFromRun: vi.fn() }));
++vi.mock("../modelPicker/ModelPicker.tsx", () => ({ useThreadPicks: vi.fn() }));
++vi.mock("../../i18n/messages.ts", () => ({ m: String, useMessages: vi.fn() }));
++vi.mock("../../platform/native.ts", () => ({
++  randomUUID: () => "side-chat",
++  t3Platform: () => ({
++    // Only the second source has a side chat whose creation this device never saw confirmed.
++    getSecureItem: (key: string) =>
++      key.endsWith("retried")
++        ? JSON.stringify({ targetThreadId: "earlier", commandId: "earlier" })
++        : undefined,
++    setSecureItem: async () => {},
++    removeSecureItem: async () => {},
++  }),
++}));
++vi.mock("../../state/server.ts", () => ({ useEnvironmentScope: vi.fn() }));
++vi.mock("../../state/threadRun.ts", () => ({
++  armLiveActivityForThread: vi.fn(),
++  isCurrentQueuedRunEdit: vi.fn(),
++  useQueuedRunEdit: vi.fn(),
++}));
++vi.mock("@t3tools/client-runtime/state/runtime", async (importOriginal) => ({
++  ...(await importOriginal<typeof import("@t3tools/client-runtime/state/runtime")>()),
++  runAtomCommand: async (_registry: unknown, command: (request: unknown) => void, input: unknown) =>
++    AsyncResult.success(command(input)),
++}));
++vi.mock("../../state/threads.ts", () => ({
++  composerSettingsAtom: () => Atom.make(() => picked.current),
++  environmentThreadDetails: {},
++  environmentThreadShells: {
++    threadShellAtom: ({ threadId }: { readonly threadId: string }) =>
++      Atom.make(() => shells.get(threadId) ?? null),
++  },
++  threadEnvironment: { forkSideChat, setRuntimeMode, startTurn },
++}));
++
++import { startSideChat } from "./composerLocalCommands.ts";
++
++it.each([
++  { source: "asked", pick: undefined, forks: ["side-chat"], runs: "approval-required" },
++  { source: "asked", pick: "auto", forks: ["side-chat"], runs: "auto" },
++  // The unconfirmed side chat turns out to be in use, so a second pass makes another one.
++  {
++    source: "retried",
++    pick: undefined,
++    forks: ["earlier", "side-chat"],
++    runs: "approval-required",
++  },
++  { source: "retried", pick: "auto", forks: ["earlier", "side-chat"], runs: "auto" },
++])("runs a side chat of $source with $pick picked as it was sent", async (row) => {
++  vi.clearAllMocks();
++  shells.clear();
++  picked.current = row.pick === undefined ? {} : { runtimeMode: row.pick };
++  forkSideChat.mockImplementation(({ input }) => {
++    // The source has full access with "Supervised" kept, so the server's side chat is supervised.
++    shells.set(input.targetThreadId, {
++      runtimeMode: "approval-required",
++      archivedAt: null,
++      latestRun: input.targetThreadId === "earlier" ? {} : null,
++      latestUserMessageAt: null,
++    });
++    // The user picks another mode for the source while the side chat is on its way.
++    picked.current = { runtimeMode: "full-access" };
++  });
++  const started = await startSideChat({
++    source: { environmentId: EnvironmentId.make("env"), threadId: ThreadId.make(row.source) },
++    prompt: "What does this do?",
++    attachments: [],
++    draftAttachments: [],
++    context: undefined,
++    modelSelection: null,
++  });
++  expect(started._tag).toBe("Started");
++  expect(forkSideChat.mock.calls.map(([call]) => call.input.targetThreadId)).toEqual(row.forks);
++  expect(setRuntimeMode.mock.calls.map(([call]) => call.input.runtimeMode)).toEqual(
++    row.pick === undefined ? [] : [row.pick],
++  );
++  expect(startTurn.mock.calls.map(([call]) => call.input.runtimeMode)).toEqual([row.runs]);
++});
+diff --git a/apps/mobile-nitro/src/state/threads.ts b/apps/mobile-nitro/src/state/threads.ts
+index f92f3ab12e780b4badc3c8ec38e06993d896a46e..d45bf9f927bc03a9175e5fa117e9af7c98cc09b4 100644
+--- a/apps/mobile-nitro/src/state/threads.ts
++++ b/apps/mobile-nitro/src/state/threads.ts
+@@ -20,8 +20,9 @@ import {
+   createOlderSettledThreadAtoms,
+   createProjectHasThreadsAtom,
+   createThreadEnvironmentAtoms,
+   createThreadFamilyAtoms,
++  goalReachesTurn,
+   resolveListedAncestorThreadRef,
+   unloadedOlderSettledCount,
+ } from "@t3tools/client-runtime/state/threads";
+ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+@@ -434,9 +435,10 @@ export function sendMessage(
+       : resolveComposerDispatchMode({
+           running,
+           alternateModifier: false,
+           activeTurnDefault: readPreferences().followUpBehavior,
+-          ...(input.canSteer === undefined ? {} : { canSteer: input.canSteer }),
++          canSteer:
++            input.canSteer !== false || goalReachesTurn(thread.projection.thread, input.text),
+         });
+   const runtimeMode = settings.runtimeMode ?? thread.projection.thread.runtimeMode;
+   const interactionMode = thread.projection.thread.interactionMode;
+   const compaction = input.compactFirst
+diff --git a/apps/mobile/src/features/threads/ThreadComposer.tsx b/apps/mobile/src/features/threads/ThreadComposer.tsx
+index 3d1e7d26666449a2a40b6a8286d6e9d88fb17375..215ff6ee588bbcb514641bee0e083a6be5dcb834 100644
+--- a/apps/mobile/src/features/threads/ThreadComposer.tsx
++++ b/apps/mobile/src/features/threads/ThreadComposer.tsx
+@@ -143,8 +143,9 @@ import { ComposerCommandPopover } from "./ComposerCommandPopover";
+ import { ComposerPopoverAnchor } from "./ComposerPopoverAnchor";
+ import { ComposerQueuedEditAttachments } from "./ComposerQueuedEdit";
+ import { watchShownPage } from "./threadForkNavigation";
+ import { useComposerCommandMenu } from "./use-composer-command-menu";
++import { goalReachesTurn } from "@t3tools/client-runtime/state/threads";
+ import type { ComposerEnvironmentCandidate } from "@t3tools/client-runtime/composerThreadItems";
+ import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
+ import {
+   ComposerDictationButton,
+@@ -435,9 +436,9 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
+   const sendPresentation = resolveComposerSendPresentation(
+     {
+       editingQueuedMessage: queuedEdit !== null,
+       running: props.activeThreadBusy && !draftRunsLocally,
+-      canSteer: props.canSteerActiveTurn,
++      canSteer: props.canSteerActiveTurn || goalReachesTurn(props.selectedThread, draftMessage),
+       followUpBehavior: props.followUpBehavior,
+       deliveryDeferred:
+         !draftRunsLocally &&
+         (props.connectionState !== "connected" || props.queueCount > 0 || attachmentsUploading),
+diff --git a/apps/mobile/src/features/threads/ThreadSettingsSheet.tsx b/apps/mobile/src/features/threads/ThreadSettingsSheet.tsx
+index d1160cbdbb594e3ad607e82594e9f7b638fb2804..6339068d486bf948acf70c7769d4c248eee0e164 100644
+--- a/apps/mobile/src/features/threads/ThreadSettingsSheet.tsx
++++ b/apps/mobile/src/features/threads/ThreadSettingsSheet.tsx
+@@ -69,8 +69,13 @@ import {
+   type ProviderGroup,
+   withStoredThreadModelOptions,
+ } from "../../lib/modelOptions";
+ import { textGenerationConfig } from "@t3tools/client-runtime/settings-models";
++import {
++  chosenRuntimeMode,
++  isRuntimeModeAhead,
++  labelRuntimeModeAhead,
++} from "@t3tools/client-runtime/state/threads";
+ import { groupModelsBySubProvider } from "@t3tools/client-runtime/providerSubProviders";
+ import { applyProviderOptionSelection } from "../../lib/providerOptions";
+ import { resolveProviderOptionDescriptors } from "../../lib/providerOptions";
+ import {
+@@ -312,8 +317,10 @@ type ThreadSettingsSessionProps = {
+   readonly restoreSelection?: (selection: ModelSelection) => ModelSelection;
+   readonly onUpdateOptionSelections: (selections: ReadonlyArray<ProviderOptionSelection>) => void;
+   /** Left out where only a model is chosen. */
+   readonly runtimeMode?: RuntimeMode;
++  /** The started thread the mode is for. */
++  readonly thread?: { readonly runtimeMode: RuntimeMode };
+   readonly onUpdateRuntimeMode?: (mode: RuntimeMode) => void;
+   /** Lists only models that can write text such as titles. */
+   readonly textGeneration?: boolean;
+   /** A first row for choosing no model. */
+@@ -542,8 +549,10 @@ function ThreadSettingsSessionProvider(
+     messages,
+   );
+   const compatibleRuntimeMode =
+     props.runtimeMode && compatibleRuntimeModeForChoices(props.runtimeMode, runtimeModeChoices);
++  const runtimeModeAhead =
++    props.runtimeMode !== undefined && isRuntimeModeAhead(props.thread, props.runtimeMode);
+ 
+   const applyOptionChange = (id: string, value: string | boolean) => {
+     const descriptor = displayedDescriptors.find((entry) => entry.id === id);
+     const change =
+@@ -614,9 +623,12 @@ function ThreadSettingsSessionProvider(
+     environmentId,
+     ...(providerInstanceId ? { providerInstanceId } : {}),
+     providerGroups,
+     runtimeMode: compatibleRuntimeMode,
+-    runtimeModeChoices,
++    runtimeModeChoices:
++      runtimeModeAhead && compatibleRuntimeMode
++        ? labelRuntimeModeAhead(runtimeModeChoices, compatibleRuntimeMode, messages)
++        : runtimeModeChoices,
+     onUpdateRuntimeMode: props.onUpdateRuntimeMode,
+     noModel: props.noModel && {
+       ...props.noModel,
+       onSelect: () => {
+@@ -1432,9 +1444,10 @@ export function ExistingThreadSettingsRouteScreen({
+         const selection = { ...modelSelection, options };
+         rememberModelOptions(selection);
+         updateModelSelection(selection);
+       }}
+-      runtimeMode={threadDraftSettings.runtimeMode ?? selectedThread.runtimeMode}
++      runtimeMode={threadDraftSettings.runtimeMode ?? chosenRuntimeMode(selectedThread)}
++      thread={selectedThread}
+       onUpdateRuntimeMode={(mode) => void pickThreadAccessMode(route.params, mode)}
+       onClose={() => navigation.goBack()}
+     />
+   );
+diff --git a/apps/mobile/src/state/thread-access-mode.test.ts b/apps/mobile/src/state/thread-access-mode.test.ts
+index 143df10f18d9071d8917aea884e3f1cd38a03711..f20e4c250f8da25ca3d5ebb86d86a11927c0d201 100644
+--- a/apps/mobile/src/state/thread-access-mode.test.ts
++++ b/apps/mobile/src/state/thread-access-mode.test.ts
+@@ -6,12 +6,13 @@ import { expect, it, vi } from "vite-plus/test";
+ 
+ import { sayWhenSilent } from "./say-when-silent";
+ import { type QueuedThreadMessage, resolveQueuedThreadSettings } from "./thread-outbox-model";
+ 
+-const mode = (picked: RuntimeMode | undefined, thread: RuntimeMode) =>
++const mode = (picked: RuntimeMode | undefined, thread: RuntimeMode, kept?: RuntimeMode) =>
+   resolveQueuedThreadSettings({ runtimeMode: picked } as QueuedThreadMessage, {
+     modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+     runtimeMode: thread,
++    nextRuntimeMode: kept,
+     interactionMode: "default",
+   }).runtimeMode;
+ 
+ it("sends a stored message with its old access mode only where that is stricter", () => {
+@@ -23,8 +24,14 @@ it("sends a stored message with its old access mode only where that is stricter"
+   expect(mode("full-access", DEFAULT_RUNTIME_MODE)).toBe("full-access");
+   expect(mode("auto", DEFAULT_RUNTIME_MODE)).toBe("auto");
+ });
+ 
++it("does not take back a stricter mode the server keeps for the next message", () => {
++  expect(mode("auto", "full-access", "approval-required")).toBe("approval-required");
++  expect(mode(undefined, "full-access", "approval-required")).toBe("approval-required");
++  expect(mode("approval-required", "full-access", "auto")).toBe("approval-required");
++});
++
+ it("says why a picked access mode is not saved", async () => {
+   const alert = vi.fn();
+   const refused = AsyncResult.failure(Cause.fail(new Error("Stop the current turn.")));
+   await sayWhenSilent("save permission settings", refused, undefined, alert);
+diff --git a/apps/mobile/src/state/thread-outbox-model.ts b/apps/mobile/src/state/thread-outbox-model.ts
+index 9efa5e224c4e1e7051f915fe759094e6c5baedd4..cbc8af0bf6d7dea923e199266dc8558bbd3f16f4 100644
+--- a/apps/mobile/src/state/thread-outbox-model.ts
++++ b/apps/mobile/src/state/thread-outbox-model.ts
+@@ -30,8 +30,9 @@ import type { ServerProvider, ServerProviderModel } from "@t3tools/contracts/ser
+ import {
+   shouldRetryThreadOutboxDelivery,
+   type ThreadOutboxDeliveryAction,
+ } from "@t3tools/client-runtime/state/thread-outbox";
++import { chosenRuntimeMode } from "@t3tools/client-runtime/state/threads";
+ import * as Schema from "effect/Schema";
+ import { normalizeQueuedCodexEffort } from "@t3tools/shared/model";
+ 
+ export {
+@@ -134,8 +135,9 @@ export interface QueuedThreadMessage {
+ 
+ export interface ThreadSettingsSnapshot {
+   readonly modelSelection: ModelSelectionType;
+   readonly runtimeMode: RuntimeModeType;
++  readonly nextRuntimeMode?: RuntimeModeType | undefined;
+   readonly interactionMode: ProviderInteractionModeType;
+ }
+ 
+ // Providers without a Build/Plan toggle always run in build mode.
+@@ -170,11 +172,11 @@ export function resolveQueuedThreadSettings(
+         : withImplicitFastModeSelection(selection, providers),
+     // Picked for this message, maybe long ago: it may narrow what another device chose since.
+     runtimeMode:
+       message.runtimeMode !== undefined &&
+-      isRuntimeModeAbove(thread.runtimeMode, message.runtimeMode)
++      isRuntimeModeAbove(chosenRuntimeMode(thread), message.runtimeMode)
+         ? message.runtimeMode
+-        : thread.runtimeMode,
++        : chosenRuntimeMode(thread),
+     interactionMode: resolveProviderInteractionMode(
+       provider,
+       message.interactionMode ?? thread.interactionMode,
+     ),
+diff --git a/apps/mobile/src/state/threadOutboxDelivery.permissions.test.ts b/apps/mobile/src/state/threadOutboxDelivery.permissions.test.ts
+index fb14bcdd9f006da0d752bce44b6c448249754a51..f22464c410fd5c6ec1b8b6f110bf5cc9dcbc2141 100644
+--- a/apps/mobile/src/state/threadOutboxDelivery.permissions.test.ts
++++ b/apps/mobile/src/state/threadOutboxDelivery.permissions.test.ts
+@@ -626,8 +626,35 @@ describe("settings of a message sent late", () => {
+     expect(state.runtime).not.toHaveBeenCalled();
+     expect(state.start.mock.calls[0]?.[0].input.runtimeMode).toBe("approval-required");
+   });
+ 
++  it("sends no permission change beside a stricter one the server keeps", async () => {
++    setOperateGrant("secondary", true);
++    appAtomRegistry.set(state.threadShells, [
++      { ...state.thread, runtimeMode: "full-access", nextRuntimeMode: "approval-required" },
++    ]);
++    await state.manager.enqueue(message({ runtimeMode: "auto" }));
++    await runDrain();
++    expect(state.start).toHaveBeenCalledOnce();
++    expect(state.runtime).not.toHaveBeenCalled();
++  });
++
++  it("leaves a stricter permission that arrives while the message is confirmed", async () => {
++    setOperateGrant("secondary", true);
++    const confirming = vi.spyOn(state.manager, "confirmQueued").mockImplementationOnce(async () => {
++      appAtomRegistry.set(state.threadShells, [
++        { ...state.thread, nextRuntimeMode: "approval-required" },
++      ]);
++      return true;
++    });
++    await state.manager.enqueue(message({ runtimeMode: "auto-accept-edits" }));
++    await runDrain();
++    expect(confirming).toHaveBeenCalled();
++    confirming.mockRestore();
++    expect(state.start).toHaveBeenCalledOnce();
++    expect(state.runtime).not.toHaveBeenCalled();
++  });
++
+   it("keeps a permission picked for the next message while this one was on its way", async () => {
+     setOperateGrant("secondary", true);
+     state.draftSettings = { runtimeMode: "auto" };
+     await state.manager.enqueue(message({ runtimeMode: "approval-required" }));
+diff --git a/apps/mobile/src/state/threadOutboxDelivery.ts b/apps/mobile/src/state/threadOutboxDelivery.ts
+index c09cb05dce3f5ae29d0fb03e0361dbc3cc01a5f5..a9460455efab745a29fba7b292c9a83e0738689e 100644
+--- a/apps/mobile/src/state/threadOutboxDelivery.ts
++++ b/apps/mobile/src/state/threadOutboxDelivery.ts
+@@ -14,9 +14,13 @@ import {
+   type AtomCommandResult,
+   awaitAtomResult,
+   reportAtomCommandResult,
+ } from "@t3tools/client-runtime/state/runtime";
+-import { threadFamilyRead, type ThreadFamilyRead } from "@t3tools/client-runtime/state/threads";
++import {
++  changesRuntimeMode,
++  threadFamilyRead,
++  type ThreadFamilyRead,
++} from "@t3tools/client-runtime/state/threads";
+ import { currentThreadGroup } from "@t3tools/client-runtime/state/thread-groups";
+ import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
+ import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
+ import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+@@ -951,9 +955,9 @@ export function createThreadOutboxDelivery(): {
+     if (runtimeModeDenial !== undefined) {
+       return yield* restoreQueuedMessage(queuedMessage, runtimeModeDenial);
+     }
+ 
+-    if (settings.runtimeMode !== thread.runtimeMode) {
++    if (changesRuntimeMode(thread, settings.runtimeMode)) {
+       if (!hasAccess()) return;
+       const runtimeResult = yield* deliveryCommand(threadEnvironment.setRuntimeMode, {
+         environmentId: queuedMessage.environmentId,
+         input: {
+@@ -1550,13 +1554,14 @@ export function createThreadOutboxDelivery(): {
+       const m = yield* Effect.promise(() => getMessages());
+       if (!(yield* confirmQueued(nextQueuedMessage))) return;
+       // An editor that took the message after confirmation owns it; that is not a failure.
+       if (isEditingQueuedMessage(messageId)) return;
++      // Read again: another device can have chosen a stricter mode during the confirmation.
++      const liveThread = findThread(
++        appAtomRegistry.get(environmentThreadShells.threadShellsAtom),
++        nextQueuedMessage,
++      );
+       if (deliveryAction === "send") {
+-        const liveThread = findThread(
+-          appAtomRegistry.get(environmentThreadShells.threadShellsAtom),
+-          nextQueuedMessage,
+-        );
+         const liveDeliveryAction = resolveThreadOutboxDeliveryAction({
+           isCreation: creation !== undefined,
+           threadExists: liveThread !== undefined && !resendLaunch,
+           shellStatus,
+@@ -1581,10 +1586,10 @@ export function createThreadOutboxDelivery(): {
+         return yield* creationProjectCwd !== null
+           ? sendQueuedCreation(nextQueuedMessage, creation, creationProjectCwd)
+           : removeQueuedMessage("[thread-outbox] dropped pending task for a missing project");
+       }
+-      return yield* thread !== undefined
+-        ? sendQueuedMessage(nextQueuedMessage, thread)
++      return yield* liveThread !== undefined
++        ? sendQueuedMessage(nextQueuedMessage, liveThread)
+         : retryDelivery;
+     });
+     return { _tag: "Dispatch", messageId, run };
+   }
+diff --git a/apps/mobile/src/state/use-thread-composer-state.ts b/apps/mobile/src/state/use-thread-composer-state.ts
+index 1ea4f495c4e771c778e5dbc176e2228ca407a369..6bd27d55a6fe53e3a1f8040eb98e3a7fe19fc884 100644
+--- a/apps/mobile/src/state/use-thread-composer-state.ts
++++ b/apps/mobile/src/state/use-thread-composer-state.ts
+@@ -44,8 +44,10 @@ import {
+ } from "@t3tools/client-runtime/state/thread-execution";
+ import { useEffect, useMemo, useRef, useState } from "react";
+ 
+ import {
++  chosenRuntimeMode,
++  goalReachesTurn,
+   parseCodexFeedbackCommand,
+   submitCodexFeedback,
+   type CodexFeedbackSubmission,
+ } from "@t3tools/client-runtime/state/threads";
+@@ -387,9 +389,10 @@ export function useThreadComposerState(input: {
+     ? resolveThreadModelSelection(serverConfig, selectedThread)
+     : null;
+   const modelSelection = selectedDraft.modelSelection ?? threadModelSelection;
+   const providers = serverConfig?.providers;
+-  const runtimeMode = threadDraftSettings.runtimeMode ?? selectedThread?.runtimeMode ?? null;
++  const runtimeMode =
++    threadDraftSettings.runtimeMode ?? (selectedThread ? chosenRuntimeMode(selectedThread) : null);
+   // Plan mode is not offered to users; every send runs in build mode.
+   const interactionMode = selectedThread ? DEFAULT_PROVIDER_INTERACTION_MODE : null;
+   const canSwitchThreadProvider = threadAllowsProviderSwitch({
+     thread: selectedThreadShell,
+@@ -818,9 +821,9 @@ export function useThreadComposerState(input: {
+                 resolve,
+               ),
+             },
+             {
+-              runtimeMode: draft.runtimeMode ?? thread.runtimeMode,
++              runtimeMode: draft.runtimeMode ?? chosenRuntimeMode(thread),
+               modelSelection,
+             },
+           );
+         });
+@@ -949,9 +952,9 @@ export function useThreadComposerState(input: {
+     // An approval redirect must steer the waiting turn instead of queueing behind it.
+     const activeTurnDefault = beforeDispatch !== undefined ? "steer" : followUpBehavior;
+     const followUpAction = resolveComposerDispatchMode({
+       running: activeThreadBusy,
+-      canSteer: canSteerActiveTurn,
++      canSteer: canSteerActiveTurn || goalReachesTurn(selectedThread, draft.text),
+       alternateModifier: followUpOverride !== undefined && followUpOverride !== activeTurnDefault,
+       activeTurnDefault,
+     });
+     const setupRunning = [selectedThreadActivityRun?.status, selectedThreadRuntime?.status].some(
+diff --git a/apps/server/src/orchestration-v2/Orchestrator.ts b/apps/server/src/orchestration-v2/Orchestrator.ts
+index e48e7ee0b82ae1acfb0759e39bf8181a34fdc63b..1380e699660bfd258919196fe01ab88d02ddf33e 100644
+--- a/apps/server/src/orchestration-v2/Orchestrator.ts
++++ b/apps/server/src/orchestration-v2/Orchestrator.ts
+@@ -235,8 +235,13 @@ import {
+   isLaunchCompletion,
+   isUnreadSteer,
+   isUndeliveredMailboxSteer,
+ } from "./NotificationMailbox.ts";
++import {
++  makeKeptRuntimeModes,
++  turnLacksChosenMode,
++  withoutKeptRuntimeMode,
++} from "./keptRuntimeMode.ts";
+ import { EventSinkV2, type ReactorEventStream } from "./EventSink.ts";
+ import {
+   decideGuestMessageSend,
+   guestShareAfterCancelledSend,
+@@ -3385,8 +3390,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+       }
+       const queuedMessage = projection.messages.find(
+         (candidate) => candidate.id === storedQueuedRun.userMessageId,
+       );
++      // The last run ended after its kept mode was looked at; its end starts the queue again.
++      if (
++        projection.thread.nextRuntimeMode !== undefined &&
++        !(queuedMessage && isBufferedProviderNotification(queuedMessage))
++      ) {
++        return;
++      }
+       const modelSelection = queuedRunModelSelection(projection, storedQueuedRun);
+       const queuedRun = {
+         ...storedQueuedRun,
+         modelSelection,
+@@ -4332,11 +4344,30 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+         Effect.catch((cause) => failQueuedRunStart(threadId, cause, options?.queuedRunId)),
+       ),
+   );
+ 
++  const keptRuntimeModes = makeKeptRuntimeModes({
++    projections: projectionStore,
++    write: writeSystemEvents,
++    set: (threadId, runtimeMode) =>
++      idAllocator.allocate.command({ fixtureName: "kept-runtime-mode", commandName: "apply" }).pipe(
++        Effect.flatMap((commandId) =>
++          dispatchCommandWithReceipt({
++            type: "thread.runtime-mode.set",
++            commandId,
++            threadId,
++            runtimeMode,
++          }),
++        ),
++      ),
++  });
++
+   // A second pass starts the first run exempt from the provider failure hold.
+   const startNextQueuedRun = (...args: Parameters<typeof startNextQueuedRunOnce>) =>
+-    startNextQueuedRunOnce(...args).pipe(
++    keptRuntimeModes.apply(args[0]).pipe(
++      Effect.flatMap((applied) =>
++        applied ? startNextQueuedRunOnce(...args) : keptRuntimeModes.hold(args[0]),
++      ),
+       Effect.flatMap((runLeftUnheld) =>
+         runLeftUnheld === true ? startNextQueuedRunOnce(args[0]) : Effect.void,
+       ),
+     );
+@@ -7289,9 +7320,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+                 updatedAt: now,
+               }
+             : thread;
+         case "thread.runtime-mode.set":
+-          return { ...thread, runtimeMode: command.runtimeMode, updatedAt: now };
++          return {
++            ...withoutKeptRuntimeMode(thread),
++            runtimeMode: command.runtimeMode,
++            updatedAt: now,
++          };
+         case "thread.interaction-mode.set":
+           return { ...thread, interactionMode: command.interactionMode, updatedAt: now };
+         case "thread.model-selection.set":
+         case "provider.switch":
+@@ -9943,8 +9978,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+       )
+     ) {
+       dispatchMode = { type: "queue_after_active" };
+     }
++    // A turn keeps the mode it started in, so what is sent after a stricter choice waits for its own.
++    // The goal handling below queues a goal command itself, and still finds the run to stop here.
++    if (
++      goalCommand === null &&
++      (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active") &&
++      turnLacksChosenMode(projection, dispatchMode)
++    ) {
++      dispatchMode = { type: "queue_after_active" };
++    }
+     const freshContext = command.freshContext === true;
+     // A result is asked of one whole turn, so a send that declares one never joins a running turn.
+     // A run that continues one cut short still owes that run's result.
+     const answeredRun =
+@@ -15268,9 +15312,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+             ),
+             Effect.orElseSucceed(() => false),
+           )
+         : false;
+-    if (isCommand || needsOwnTurn || answerForAnotherSession) {
++    const lacksChosenMode = turnLacksChosenMode(projection, {
++      type: "steer_active",
++      targetRunId: command.targetRunId,
++    });
++    if (isCommand || needsOwnTurn || answerForAnotherSession || lacksChosenMode) {
+       if (command.unattended === true) return yield* unattendedRefusal;
+       if (goalCommand !== null) {
+         yield* ensureGoalCommandSupported(command, queuedMessage, modelSelection.instanceId);
+       }
+@@ -15288,8 +15336,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+         queuedRunsInDeliveryOrder(projection).find(
+           (run) => !isAutomaticCompletionRun(projection, run),
+         )?.id === queuedRun.id;
+       if (!stops && alreadyFirst && queuedRun.queueHeld !== true) {
++        if (lacksChosenMode) return yield* unattendedRefusal;
+         return yield* new OrchestratorDispatchError({
+           commandId: command.commandId,
+           commandType: command.type,
+           cause: isCommand
+@@ -20348,14 +20397,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+       case "thread.pull-request.watch":
+       case "thread.pull-request.sync":
+       case "thread.title.regeneration.complete":
+       case "thread.workspace.move":
+-      case "thread.runtime-mode.set":
+       case "thread.interaction-mode.set":
+       case "thread.model-selection.set":
+       case "provider.switch":
+         yield* dispatchThreadMutation(command, events, effects);
+         break;
++      case "thread.runtime-mode.set":
++        yield* dispatchThreadMutation(command, events, effects).pipe(
++          Effect.catchTags({
++            OrchestratorDispatchError: (refusal) =>
++              keptRuntimeModes.keep(command, refusal, emit(events, command)),
++          }),
++        );
++        break;
+       case "thread.metadata.update": {
+         let continuation = metadataUpdateContinuation(command);
+         if (command.continuation !== undefined) {
+           const { runs } = yield* loadProjectionForCommand(command, ["runs"], {
+@@ -20843,9 +20899,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+         ),
+       );
+     }
+ 
+-    const plan = yield* dispatchOnce(command, cascadeIds, pendingRestartStop, launcher).pipe(
++    const planOnce = dispatchOnce(command, cascadeIds, pendingRestartStop, launcher).pipe(
+       Effect.tap((planned) => refuseAboveRuntimeModeCeiling(command, planned.events)),
+       Effect.filterOrFail(
+         (planned) =>
+           planned.events.length > 0 ||
+@@ -20958,8 +21014,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+           return yield* cause;
+         }),
+       ),
+     );
++    // Background work can keep a stricter mode chosen earlier from the thread: start nothing then.
++    const plan = yield* keptRuntimeModes.plan(command, {
++      planOnce,
++      // The computer is linked or declined already, so its card says so and only the wake is lost.
++      startless:
++        command.type === "link_request.record"
++          ? dispatchOnce({ ...command, wake: undefined }, cascadeIds, pendingRestartStop, launcher)
++          : undefined,
++      refusal: new OrchestratorDispatchError({
++        commandId: command.commandId,
++        commandType: command.type,
++        cause: BACKGROUND_WORK_REFUSALS.sessionChange,
++      }),
++    });
+ 
+     if (plan.events.length === 0 && plan.effects.length === 0 && cancelledTask === undefined) {
+       // A settle that ended nothing still records its receipt: a replayed Stop
+       // effect then finds it instead of settling work that appeared since.
+@@ -21807,19 +21877,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+             // An earlier check may have finished while this update waited for the lock.
+             if (checkedSteers.get(threadId) === turn.runAttemptId) return;
+             // A thread with no projection, like a nested subagent's, has no queued messages.
+             const projection = yield* projectionStore
+-              .getThreadRecords(threadId, ["runs"], { runStatuses: ["queued", "running"] })
++              .getThreadRecords(threadId, ["runs", "attempts"], {
++                runStatuses: ["queued", "running"],
++                attemptIds: turn.runAttemptId === null ? [] : [turn.runAttemptId],
++              })
+               .pipe(
+                 Effect.catchTags({
+-                  ProjectionStoreThreadNotFoundError: () => Effect.succeed({ runs: [] }),
++                  ProjectionStoreThreadNotFoundError: () => Effect.undefined,
+                 }),
+               );
+-            const run = projection.runs.find(
++            const run = projection?.runs.find(
+               (candidate) =>
+                 candidate.activeAttemptId === turn.runAttemptId && candidate.status === "running",
+             );
+-            if (run === undefined) return;
++            if (projection === undefined || run === undefined) return;
+             const pending = projection.runs
+               .filter(
+                 (queued) => queued.status === "queued" && queued.steerWhenReadyRunId === run.id,
+               )
+@@ -21828,8 +21901,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+                   (left.queuePosition ?? left.ordinal) - (right.queuePosition ?? right.ordinal),
+               );
+             if (pending.length === 0 && turn.runAttemptId !== null)
+               checkedSteers.set(threadId, turn.runAttemptId);
++            if (turnLacksChosenMode(projection, { type: "steer_active", targetRunId: run.id }))
++              return yield* keptRuntimeModes.stopWaiting(threadId, pending);
+             for (const queued of pending) {
+               yield* dispatchWithReceiptEffect({
+                 type: "queued-message.promote-to-steer",
+                 commandId: CommandId.make(
+diff --git a/apps/server/src/orchestration-v2/ProjectionStore.ts b/apps/server/src/orchestration-v2/ProjectionStore.ts
+index 8123d90904a240d7cee88230145647e0f6b4a72b..8c714260a42328499ae5423c7e52486ad9edc0d6 100644
+--- a/apps/server/src/orchestration-v2/ProjectionStore.ts
++++ b/apps/server/src/orchestration-v2/ProjectionStore.ts
+@@ -2706,8 +2706,11 @@ export function threadShellFromProjection(
+     title: projection.thread.title,
+     providerInstanceId: projection.thread.providerInstanceId,
+     modelSelection: projection.thread.modelSelection,
+     runtimeMode: projection.thread.runtimeMode,
++    ...(projection.thread.nextRuntimeMode === undefined
++      ? {}
++      : { nextRuntimeMode: projection.thread.nextRuntimeMode }),
+     interactionMode: projection.thread.interactionMode,
+     branch: projection.thread.branch,
+     worktreePath: projection.thread.worktreePath,
+     pullRequests: threadPullRequestsOf(projection.thread),
+@@ -3023,8 +3026,11 @@ function shellFromState(input: {
+     title: input.state.thread.title,
+     providerInstanceId: input.state.thread.providerInstanceId,
+     modelSelection: input.state.thread.modelSelection,
+     runtimeMode: input.state.thread.runtimeMode,
++    ...(input.state.thread.nextRuntimeMode === undefined
++      ? {}
++      : { nextRuntimeMode: input.state.thread.nextRuntimeMode }),
+     interactionMode: input.state.thread.interactionMode,
+     branch: input.state.thread.branch,
+     worktreePath: input.state.thread.worktreePath,
+     pullRequests: threadPullRequestsOf(input.state.thread),
+diff --git a/apps/server/src/orchestration-v2/ProviderTurnStartService.ts b/apps/server/src/orchestration-v2/ProviderTurnStartService.ts
+index 660f94ba551967cef73401f5a9d04f363a18bc50..73750f02eeae0a6d2cb5ded3f8c1c4d3ba566af2 100644
+--- a/apps/server/src/orchestration-v2/ProviderTurnStartService.ts
++++ b/apps/server/src/orchestration-v2/ProviderTurnStartService.ts
+@@ -4095,8 +4095,9 @@ export const layer: Layer.Layer<
+               providerMessage,
+               promptText: userText,
+               attachments: promptAttachments,
+               session,
++              runtimeMode: projection.thread.runtimeMode,
+             }).pipe(
+               Effect.provideService(ProjectionStore.ProjectionStoreV2, projectionStore),
+               // The run is already running; left queued, they are steered in once its turn starts.
+               Effect.orElseSucceed(() => alone),
+diff --git a/apps/server/src/orchestration-v2/ThreadForkService.ts b/apps/server/src/orchestration-v2/ThreadForkService.ts
+index 9767c3c78e9e12c24c0a0e3a7514a8572c220008..c94f857d24ca9c7d7eae21a06c26c96dc1209fb8 100644
+--- a/apps/server/src/orchestration-v2/ThreadForkService.ts
++++ b/apps/server/src/orchestration-v2/ThreadForkService.ts
+@@ -113,15 +113,18 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
+         settleOnMerge: _settleOnMerge,
+         movedSubagentBranches: _movedSubagentBranches,
+         // The source's rewind is not the fork's to wait on.
+         rollbackRequestId: _rollbackRequestId,
++        // A stricter mode kept for the source's next message holds here from the first one.
++        nextRuntimeMode,
+         // A side chat or a hidden fork joins no group, and no fork does while Thread groups is off.
+         group: _group,
+         ...inherited
+       } = input.sourceProjection.thread;
+       const contextThreadId = input.sideChat ? null : sideChatContextThreadId(sourceLineage);
+       const targetThread: OrchestrationV2AppThread = {
+         ...inherited,
++        runtimeMode: nextRuntimeMode ?? inherited.runtimeMode,
+         ...(input.group === undefined ? {} : { group: input.group }),
+         // PR context follows the conversation; watches and review ownership stay with the source.
+         pullRequests: input.sourceProjection.thread.pullRequests?.map(
+           ({ watch: _watch, endedWatch: _endedWatch, reviewTarget: _reviewTarget, ...link }) =>
+diff --git a/apps/server/src/orchestration-v2/keptRuntimeMode.test.ts b/apps/server/src/orchestration-v2/keptRuntimeMode.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..bc34b1d747cf9796f204865dc12dde42a45a5c0a
+--- /dev/null
++++ b/apps/server/src/orchestration-v2/keptRuntimeMode.test.ts
+@@ -0,0 +1,56 @@
++import type { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
++import { ThreadId } from "@t3tools/contracts/baseSchemas";
++import { assert, it } from "@effect/vitest";
++import * as Effect from "effect/Effect";
++
++import { keepRuntimeMode, makeKeptRuntimeModes } from "./keptRuntimeMode.ts";
++import { BACKGROUND_WORK_REFUSALS } from "./UserFacingErrors.ts";
++
++const thread = {
++  creationSource: "web",
++  runtimeMode: "full-access",
++  lineage: { relationshipToParent: null },
++} as unknown as OrchestrationV2AppThread;
++const busy = { cause: BACKGROUND_WORK_REFUSALS.sessionChange };
++
++it("keeps a stricter mode only for a refusal that ends with the work", () => {
++  assert.equal(keepRuntimeMode(thread, "auto", busy)?.nextRuntimeMode, "auto");
++  assert.isUndefined(keepRuntimeMode(thread, "auto", { cause: "Thread x is deleted." }));
++  assert.isUndefined(keepRuntimeMode(thread, "auto", { cause: new Error("disk full") }));
++});
++
++it("keeps nothing for a thread the provider runs inside its parent's session", () => {
++  const child = {
++    ...thread,
++    creationSource: "provider",
++    lineage: { ...thread.lineage, relationshipToParent: "subagent" },
++  } as OrchestrationV2AppThread;
++  assert.isUndefined(keepRuntimeMode(child, "approval-required", busy));
++});
++
++it.effect("drops a kept mode that is wider than the thread's own, and sets nothing", () =>
++  Effect.gen(function* () {
++    const wider = {
++      ...thread,
++      id: ThreadId.make("strict-child"),
++      runtimeMode: "approval-required",
++      nextRuntimeMode: "auto",
++      archivedAt: null,
++      deletedAt: null,
++    } as OrchestrationV2AppThread;
++    const written: Array<unknown> = [];
++    const kept = makeKeptRuntimeModes({
++      projections: {
++        findThread: () => Effect.succeed(wider),
++        getThreadRecords: () => Effect.succeed({ runs: [] } as never),
++        getMessagesById: () => Effect.succeed(new Map()),
++      },
++      write: (events) => Effect.sync(() => void written.push(...events.map((e) => e.payload))),
++      set: (_threadId, mode) => Effect.die(`set to ${mode}`),
++    });
++    assert.isTrue(yield* kept.apply(wider.id));
++    assert.lengthOf(written, 1);
++    assert.include(written[0], { runtimeMode: "approval-required" });
++    assert.notProperty(written[0], "nextRuntimeMode");
++  }),
++);
+diff --git a/apps/server/src/orchestration-v2/keptRuntimeMode.ts b/apps/server/src/orchestration-v2/keptRuntimeMode.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..f89befa2f902c5732797965ef92500401d0b5dcc
+--- /dev/null
++++ b/apps/server/src/orchestration-v2/keptRuntimeMode.ts
+@@ -0,0 +1,263 @@
++import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import {
++  isProviderNativeSubagentThread,
++  type OrchestrationV2AppThread,
++  type OrchestrationV2DomainEvent,
++  type OrchestrationV2Run,
++  type OrchestrationV2ServerCommand,
++  type OrchestrationV2ThreadProjection,
++} from "@t3tools/contracts/orchestrationV2";
++import { isRuntimeModeAbove, type RuntimeMode } from "@t3tools/contracts/providerPolicy";
++import * as DateTime from "effect/DateTime";
++import * as Effect from "effect/Effect";
++
++import { isActiveRun } from "./CommandPolicy.ts";
++import { isBufferedProviderNotification } from "./NotificationMailbox.ts";
++import type { ProjectionStoreV2Shape } from "./ProjectionStore.ts";
++import { BACKGROUND_WORK_REFUSALS } from "./UserFacingErrors.ts";
++
++export function withoutKeptRuntimeMode(thread: OrchestrationV2AppThread): OrchestrationV2AppThread {
++  const { nextRuntimeMode: _nextRuntimeMode, ...rest } = thread;
++  return rest;
++}
++
++/**
++ * Whether the turn to join has a wider mode than the one last chosen for its thread, so that no
++ * text sent since may join it. A restart of the turn takes the thread's own mode, but not a kept one.
++ */
++export function turnLacksChosenMode(
++  projection: Pick<OrchestrationV2ThreadProjection, "thread" | "runs" | "attempts">,
++  join: { readonly type: "steer_active" | "restart_active"; readonly targetRunId: RunId },
++): boolean {
++  const { thread, runs, attempts } = projection;
++  const run = runs.find((candidate) => candidate.id === join.targetRunId);
++  if (run === undefined || !isActiveRun(run)) return false;
++  if (thread.nextRuntimeMode !== undefined) return true;
++  const started = attempts.find((attempt) => attempt.id === run.activeAttemptId)?.startedModes;
++  return (
++    join.type === "steer_active" &&
++    started !== undefined &&
++    isRuntimeModeAbove(started.runtimeMode, thread.runtimeMode)
++  );
++}
++
++/** The thread after a mode its session cannot take now, or undefined when that stays refused. */
++export function keepRuntimeMode(
++  thread: OrchestrationV2AppThread,
++  chosen: RuntimeMode,
++  refusal: { readonly cause?: unknown },
++): OrchestrationV2AppThread | undefined {
++  const { cause } = refusal;
++  const busy =
++    cause === BACKGROUND_WORK_REFUSALS.sessionChange ||
++    (typeof cause === "string" &&
++      cause.endsWith("Stop the current turn to change the runtime mode."));
++  // Kept is only what is not above the mode the thread has: applied later, it cannot widen it.
++  if (
++    !busy ||
++    isProviderNativeSubagentThread(thread) ||
++    isRuntimeModeAbove(chosen, thread.runtimeMode)
++  ) {
++    return undefined;
++  }
++  // Back to the thread's own mode: the last choice counts, so nothing stricter is left to come.
++  const own = withoutKeptRuntimeMode(thread);
++  return chosen === thread.runtimeMode ? own : { ...own, nextRuntimeMode: chosen };
++}
++
++/** Gives a thread the mode kept for it before anything new starts. Call it under its lock. */
++export function makeKeptRuntimeModes<WriteError, SetError>(input: {
++  readonly projections: Pick<
++    ProjectionStoreV2Shape,
++    "findThread" | "getMessagesById" | "getThreadRecords"
++  >;
++  readonly write: (
++    events: ReadonlyArray<Omit<OrchestrationV2DomainEvent, "id">>,
++  ) => Effect.Effect<void, WriteError>;
++  /** The ordinary change of the mode, with all that it does to the thread's session. */
++  readonly set: (threadId: ThreadId, runtimeMode: RuntimeMode) => Effect.Effect<unknown, SetError>;
++}) {
++  const { projections } = input;
++  const applying = new Set<ThreadId>();
++
++  /** False when the thread still lacks its kept mode, so that nothing may start in the old one. */
++  const apply = Effect.fn("KeptRuntimeMode.apply")(
++    function* (threadId: ThreadId) {
++      const thread = yield* projections.findThread(threadId);
++      const kept = thread?.nextRuntimeMode;
++      if (
++        !thread ||
++        kept === undefined ||
++        thread.archivedAt !== null ||
++        thread.deletedAt !== null
++      ) {
++        return true;
++      }
++      const { runs } = yield* projections.getThreadRecords(threadId, ["runs"], {
++        runStatuses: ["preparing", "starting", "running", "waiting"],
++      });
++      if (runs.some(isActiveRun)) return true;
++      if (isRuntimeModeAbove(kept, thread.runtimeMode)) {
++        // However it came to stand there, a kept mode never widens the thread's own.
++        const now = yield* DateTime.now;
++        yield* input.write([
++          {
++            type: "thread.runtime-mode-updated",
++            threadId,
++            occurredAt: now,
++            payload: { ...withoutKeptRuntimeMode(thread), updatedAt: now },
++          },
++        ]);
++        return true;
++      }
++      applying.add(threadId);
++      yield* input
++        .set(threadId, kept)
++        .pipe(Effect.ensuring(Effect.sync(() => applying.delete(threadId))));
++      return true;
++    },
++    (effect, threadId) =>
++      effect.pipe(
++        Effect.catch((cause) =>
++          Effect.logInfo("A kept access mode cannot be applied yet", { threadId, cause }).pipe(
++            Effect.as(false),
++          ),
++        ),
++      ),
++  );
++
++  return {
++    apply,
++
++    /**
++     * Plans a command so that it starts no run in the old mode, else fails with the refusal. The
++     * end of a run is written outside the lock, so `apply` can still find the run active that the
++     * planner finds ended: only the plan itself tells whether something starts.
++     */
++    plan: Effect.fn("KeptRuntimeMode.plan")(function* <
++      Plan extends { readonly events: ReadonlyArray<OrchestrationV2DomainEvent> },
++      PlanError,
++      Refusal,
++    >(
++      command: OrchestrationV2ServerCommand,
++      options: {
++        readonly planOnce: Effect.Effect<Plan, PlanError>;
++        /** What can be recorded without a start, where the rest of the command already happened. */
++        readonly startless?: Effect.Effect<Plan, PlanError> | undefined;
++        readonly refusal: Refusal;
++      },
++    ) {
++      const { planOnce, startless, refusal } = options;
++      const lackingKeptMode = Effect.fnUntraced(function* (plan: Plan) {
++        // The provider has already produced what this wake shows.
++        if (command.type === "message.dispatch" && isBufferedProviderNotification(command)) return;
++        const start = plan.events.find(
++          (event) =>
++            (event.type === "run.created" && event.payload.status !== "queued") ||
++            // A failed launch that is retried starts its old run again. Other runs may have followed.
++            (command.type === "prepared-run.retry" &&
++              event.type === "run.updated" &&
++              event.payload.status === "preparing"),
++        );
++        if (start === undefined) return;
++        const thread = yield* projections
++          .findThread(start.threadId)
++          .pipe(Effect.mapError(() => refusal));
++        return thread?.nextRuntimeMode === undefined ? undefined : thread.id;
++      });
++
++      const planned = yield* planOnce;
++      const threadId = yield* lackingKeptMode(planned);
++      if (threadId === undefined) return planned;
++      if (yield* apply(threadId)) {
++        const again = yield* planOnce;
++        if ((yield* lackingKeptMode(again)) === undefined) return again;
++      }
++      return yield* startless ?? Effect.fail(refusal);
++    }),
++
++    /** Keeps a choice the thread's session refused, where it is stricter; else it stays refused. */
++    keep: Effect.fn("KeptRuntimeMode.keep")(function* <
++      Refusal extends { readonly cause?: unknown },
++      EmitError,
++    >(
++      command: { readonly threadId: ThreadId; readonly runtimeMode: RuntimeMode },
++      refusal: Refusal,
++      emit: (event: Omit<OrchestrationV2DomainEvent, "id">) => Effect.Effect<unknown, EmitError>,
++    ) {
++      const { threadId } = command;
++      // A kept mode that is refused again is still kept.
++      const thread = applying.has(threadId)
++        ? null
++        : yield* projections.findThread(threadId).pipe(Effect.mapError(() => refusal));
++      const kept = thread && keepRuntimeMode(thread, command.runtimeMode, refusal);
++      if (!kept) return yield* Effect.fail(refusal);
++      const now = yield* DateTime.now;
++      yield* emit({
++        type: "thread.runtime-mode-updated",
++        threadId,
++        occurredAt: now,
++        payload: { ...kept, updatedAt: now },
++      });
++    }),
++
++    /** Messages that waited to join a turn wait for turns of their own, each in its place. */
++    stopWaiting: Effect.fn("KeptRuntimeMode.stopWaiting")(function* (
++      threadId: ThreadId,
++      waiting: ReadonlyArray<OrchestrationV2Run>,
++    ) {
++      if (waiting.length === 0) return;
++      const now = yield* DateTime.now;
++      yield* input.write(
++        waiting.map(({ steerWhenReadyRunId: _steerWhenReadyRunId, ...run }) => ({
++          type: "run.updated" as const,
++          threadId,
++          runId: run.id,
++          providerInstanceId: run.providerInstanceId,
++          occurredAt: now,
++          payload: run,
++        })),
++      );
++    }),
++
++    /** Holds the queue for a person. True when a wake is left that only shows finished output. */
++    hold: Effect.fn("KeptRuntimeMode.hold")(
++      function* (threadId: ThreadId) {
++        const { runs } = yield* projections.getThreadRecords(threadId, ["runs"], {
++          runStatuses: ["queued"],
++        });
++        const waiting = runs.filter((run) => run.status === "queued" && run.queueHeld !== true);
++        if (waiting.length === 0) return false;
++        const messages = yield* projections.getMessagesById(
++          threadId,
++          waiting.map((run) => run.userMessageId),
++        );
++        const held = waiting.filter((run) => {
++          const message = messages.get(run.userMessageId);
++          return message === undefined || !isBufferedProviderNotification(message);
++        });
++        const now = yield* DateTime.now;
++        yield* input.write(
++          held.map((run) => ({
++            type: "run.updated" as const,
++            threadId,
++            runId: run.id,
++            providerInstanceId: run.providerInstanceId,
++            occurredAt: now,
++            payload: { ...run, queueHeld: true },
++          })),
++        );
++        return held.length < waiting.length;
++      },
++      (effect, threadId) =>
++        effect.pipe(
++          Effect.catch((cause) =>
++            Effect.logWarning("Failed to hold the queue for a kept access mode", {
++              threadId,
++              cause,
++            }).pipe(Effect.as(false)),
++          ),
++        ),
++    ),
++  };
++}
+diff --git a/apps/server/src/orchestration-v2/restartSteerPrompt.ts b/apps/server/src/orchestration-v2/restartSteerPrompt.ts
+index 923a1d2277a37799afea8ee5e0420fee84008f8f..07d016b69fe911265f3f21eaecf68a36e4b4e5fc 100644
+--- a/apps/server/src/orchestration-v2/restartSteerPrompt.ts
++++ b/apps/server/src/orchestration-v2/restartSteerPrompt.ts
+@@ -8,8 +8,9 @@ import {
+   type OrchestrationV2Run,
+   type OrchestrationV2RunAttempt,
+   withMessageSenderNote,
+ } from "@t3tools/contracts/orchestrationV2";
++import { isRuntimeModeAbove, type RuntimeMode } from "@t3tools/contracts/providerPolicy";
+ import type { ProviderAdapterSessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
+ import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
+ import { isSlashCommand } from "@t3tools/shared/composerTrigger";
+ import { modelSelectionsEqual } from "@t3tools/shared/model";
+@@ -53,8 +54,9 @@ export const joinWaitingSteers = Effect.fn("ProviderTurnStartService.joinWaiting
+     readonly providerMessage: OrchestrationV2ConversationMessage;
+     readonly promptText: string;
+     readonly attachments: ReadonlyArray<ChatAttachment>;
+     readonly session: ProviderAdapterSessionRuntime;
++    readonly runtimeMode: RuntimeMode;
+   }) {
+     const { run, session } = input;
+     const store = yield* ProjectionStore.ProjectionStoreV2;
+     const steers: Array<{
+@@ -69,8 +71,12 @@ export const joinWaitingSteers = Effect.fn("ProviderTurnStartService.joinWaiting
+     const waiting = runs
+       .filter((queued) => queued.steerWhenReadyRunId === run.id)
+       .toSorted((a, b) => (a.queuePosition ?? a.ordinal) - (b.queuePosition ?? b.ordinal));
+     if (waiting.length === 0) return { steers, promptText, attachments };
++    // The turn took its mode before this read; a stricter one chosen since is for a turn of its own.
++    if (isRuntimeModeAbove(input.runtimeMode, thread.nextRuntimeMode ?? thread.runtimeMode)) {
++      return { steers, promptText, attachments };
++    }
+     const messages = yield* store.getMessagesById(
+       run.threadId,
+       waiting.map((queued) => queued.userMessageId),
+     );
+diff --git a/apps/server/src/peer/handoff/ThreadHandoff.ts b/apps/server/src/peer/handoff/ThreadHandoff.ts
+index 82fb49a2143999eec54f490bdb7492bddbd6d21e..00b5c61be0a11e215393738d2dfa18e58a280c9c 100644
+--- a/apps/server/src/peer/handoff/ThreadHandoff.ts
++++ b/apps/server/src/peer/handoff/ThreadHandoff.ts
+@@ -968,9 +968,12 @@ const make = Effect.gen(function* () {
+         },
+         ...(scratch === undefined ? { projectId } : {}),
+         title: thread.title,
+         modelSelection: thread.modelSelection,
+-        runtimeMode: yield* modeWithinLink(handoff.environmentId, thread.runtimeMode),
++        runtimeMode: yield* modeWithinLink(
++          handoff.environmentId,
++          thread.nextRuntimeMode ?? thread.runtimeMode,
++        ),
+         interactionMode: thread.interactionMode,
+         messages: messagesToMove(true),
+         continuationPrompt: promptWith(lfsNotice),
+         ...(subagentBranches.length === 0 ? {} : { subagentBranches }),
+diff --git a/apps/server/stories/RunExecution.story.ts b/apps/server/stories/RunExecution.story.ts
+index 74134129bab5697fe6093f3c9d6230941cf40111..331f0d5640cf66c9672abd4eb6b95d36c475198b 100644
+--- a/apps/server/stories/RunExecution.story.ts
++++ b/apps/server/stories/RunExecution.story.ts
+@@ -365,10 +365,12 @@ describe("Spec: Run Execution", () => {
+       },
+     });
+     const t1 = Thread.ref("runtime-mode-mid-turn");
+     return fixedMode(
+-      Story.runningTurn(t1, "long answer"),
+-      Story.when(Thread.setRuntimeMode(t1, "approval-required")),
++      Story.when(Thread.create(t1, { runtimeMode: "approval-required" })),
++      Story.when(Thread.send(t1, "long answer")),
++      Story.turnStarts(t1, "long answer"),
++      Story.when(Thread.setRuntimeMode(t1, "full-access")),
+       Story.rejected(
+         "OrchestratorDispatchError",
+         /Stop the current turn to change the runtime mode/,
+       ),
+diff --git a/apps/server/stories/StricterChoiceHolds.story.ts b/apps/server/stories/StricterChoiceHolds.story.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..9406d7afb554c6f94516fbd39d6ccdd66bc0e31f
+--- /dev/null
++++ b/apps/server/stories/StricterChoiceHolds.story.ts
+@@ -0,0 +1,792 @@
++import {
++  MessageId,
++  ScheduledTaskId,
++  type ThreadId,
++  TurnItemId,
++} from "@t3tools/contracts/baseSchemas";
++import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
++import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
++import { assert, describe, it } from "@effect/vitest";
++import * as Effect from "effect/Effect";
++import * as Exit from "effect/Exit";
++import type { ProjectionStoreV2Shape } from "../src/orchestration-v2/ProjectionStore.ts";
++import type { Step } from "../testkit/story/Step.ts";
++import { Provider, Story, Thread } from "../testkit/story/Story.ts";
++import { type CommandBuilder, projectionOf } from "../testkit/story/ThreadCommands.ts";
++
++/** A turn starts with `text`, and the provider is told to run it in `mode`. */
++const startsIn = (
++  threadId: ThreadId,
++  text: string | RegExp,
++  mode: RuntimeMode,
++): ReadonlyArray<Step> => [
++  Story.call(Provider.startTurn, { threadId, text }),
++  {
++    _tag: "Answer",
++    op: Provider.startTurn,
++    summary: `ok in ${mode}`,
++    answer: (calls) =>
++      calls.answer(Provider.startTurn, (view) => {
++        assert.equal(view.raw.runtimePolicy.runtimeMode, mode);
++        return Exit.succeed(undefined);
++      }),
++  },
++  Story.emit(Provider.turnRunning(threadId)),
++];
++
++/** A shared session lets go of the thread, whose next turn opens one in the new mode. */
++const unloads = (threadId: ThreadId) => [
++  Story.call(Provider.unloadThread, { threadId }),
++  Story.succeed(Provider.unloadThread),
++];
++
++const modes = (threadId: ThreadId, runtimeMode: RuntimeMode, kept: RuntimeMode | undefined) => [
++  Story.projection(threadId, ({ thread }) => {
++    assert.equal(thread.runtimeMode, runtimeMode);
++    assert.equal(thread.nextRuntimeMode, kept);
++  }),
++  Story.shell(threadId, (shell) => {
++    assert.equal(shell.runtimeMode, runtimeMode);
++    assert.equal(shell.nextRuntimeMode, kept);
++  }),
++];
++
++/** Like Claude: its session has one mode for good, and changing the thread's ends that session. */
++const fixedMode = { capabilities: { sessions: { supportsRuntimeModeSwitchInSession: false } } };
++
++describe("Spec: a stricter access mode chosen during a turn", () => {
++  const story = Story.make({
++    name: "stricter-choice-holds",
++    continueThreadsAfterServerUpdate: true,
++    providers: { codex: fixedMode },
++  });
++
++  it.effect("holds for the queued message, and the running turn keeps its own", () => {
++    const t1 = Thread.ref("strict-queue");
++    return story(
++      Story.runningTurn(t1, "first"),
++      Story.when(Thread.queue(t1, "run a command")),
++      Story.when(Thread.setRuntimeMode(t1, "approval-required")),
++      ...modes(t1, "full-access", "approval-required"),
++      Story.runs(t1, ["running", "queued"]),
++      // No client does anything from here on.
++      Story.emit(Provider.turnCompleted(t1)),
++      ...unloads(t1),
++      ...startsIn(t1, "run a command", "approval-required"),
++      ...modes(t1, "approval-required", undefined),
++    );
++  });
++
++  it.effect("is the thread's own mode once the turn ends with nothing queued", () => {
++    const t1 = Thread.ref("strict-idle");
++    return story(
++      Story.runningTurn(t1, "first"),
++      Story.when(Thread.setRuntimeMode(t1, "approval-required")),
++      Story.emit(Provider.turnCompleted(t1)),
++      ...unloads(t1),
++      ...modes(t1, "approval-required", undefined),
++      Story.when(Thread.send(t1, "second")),
++      ...startsIn(t1, "second", "approval-required"),
++    );
++  });
++
++  it.effect("survives a restart of the server before the turn ended", () => {
++    const t1 = Thread.ref("strict-restart");
++    return story(
++      Story.runningTurn(t1, "first"),
++      Story.when(Thread.queue(t1, "run a command")),
++      Story.when(Thread.setRuntimeMode(t1, "approval-required")),
++      Story.reconcile("startup", { abortInFlightCalls: true }),
++      ...startsIn(t1, /^Continue where you left off/, "approval-required"),
++      ...modes(t1, "approval-required", undefined),
++      Story.emit(Provider.turnCompleted(t1)),
++      // A restart holds the queue for a person, as before.
++      Story.when(Thread.resumeQueue(t1)),
++      ...startsIn(t1, "run a command", "approval-required"),
++    );
++  });
++
++  it.effect.each([
++    { later: "full-access", kept: undefined, next: "full-access" },
++    { later: "auto-accept-edits", kept: "auto-accept-edits", next: "auto-accept-edits" },
++  ] as const)("gives way to $later chosen after it, and does not come back", (choice) => {
++    const t1 = Thread.ref(`strict-then-${choice.later}`);
++    return story(
++      Story.runningTurn(t1, "first"),
++      Story.when(Thread.queue(t1, "second")),
++      Story.when(Thread.setRuntimeMode(t1, "approval-required")),
++      Story.when(Thread.setRuntimeMode(t1, choice.later)),
++      ...modes(t1, "full-access", choice.kept),
++      Story.emit(Provider.turnCompleted(t1)),
++      ...(choice.kept ? unloads(t1) : []),
++      ...startsIn(t1, "second", choice.next),
++      ...modes(t1, choice.next, undefined),
++    );
++  });
++
++  it.effect("still refuses a wider one, which leaves the stricter one standing", () => {
++    const t1 = Thread.ref("strict-wider");
++    return story(
++      Story.when(Thread.create(t1, { runtimeMode: "auto" })),
++      Story.when(Thread.send(t1, "first")),
++      ...startsIn(t1, "first", "auto"),
++      Story.when(Thread.queue(t1, "second")),
++      Story.when(Thread.setRuntimeMode(t1, "approval-required")),
++      Story.when(Thread.setRuntimeMode(t1, "full-access")),
++      Story.rejected(
++        "OrchestratorDispatchError",
++        /Stop the current turn to change the runtime mode/,
++      ),
++      ...modes(t1, "auto", "approval-required"),
++      Story.emit(Provider.turnCompleted(t1)),
++      ...unloads(t1),
++      ...startsIn(t1, "second", "approval-required"),
++    );
++  });
++
++  const agent = { createdBy: "agent", creationSource: "mcp" } as const;
++  it.effect.each([
++    { from: "Enter", send: Thread.send, options: { deliveryIntent: "steer" } },
++    { from: "a restart", send: Thread.send, options: { deliveryIntent: "restart" } },
++    { from: "a steer that names the turn", send: Thread.steer, options: {} },
++    { from: "a restart that names the turn", send: Thread.restart, options: {} },
++    {
++      from: "another agent",
++      send: Thread.steer,
++      options: { ...agent, deliveryIntent: "steer", senderThreadId: Thread.ref("other") },
++    },
++    {
++      from: "a scheduled task",
++      send: Thread.steer,
++      options: {
++        creationSource: "server",
++        deliveryIntent: "auto",
++        scheduledTaskId: ScheduledTaskId.make("nightly"),
++      },
++    },
++  ] as const)("keeps a message from $from out of the running turn", ({ from, send, options }) => {
++    const t1 = Thread.ref(`strict-sent-by-${from.replaceAll(" ", "-")}`);
++    return story(
++      Story.runningTurn(t1, "first"),
++      Story.when(Thread.setRuntimeMode(t1, "approval-required")),
++      // Nothing is asked of the provider until the turn ends: no steer, no interrupt.
++      Story.when(send(t1, "run a command", options)),
++      Story.runs(t1, ["running", "queued"]),
++      ...modes(t1, "full-access", "approval-required"),
++      Story.emit(Provider.turnCompleted(t1)),
++      ...unloads(t1),
++      ...startsIn(t1, /run a command$/, "approval-required"),
++      ...modes(t1, "approval-required", undefined),
++    );
++  });
++
++  it.effect("lets a goal command sent as a restart stop the running turn and go first", () => {
++    const t1 = Thread.ref("strict-goal");
++    return story(
++      Story.runningTurn(t1, "first"),
++      Story.when(Thread.queue(t1, "second")),
++      Story.when(Thread.setRuntimeMode(t1, "approval-required")),
++      Story.when(
++        Thread.restart(t1, "/goal ship it", { ...agent, senderThreadId: Thread.ref("other") }),
++      ),
++      Story.call(Provider.interruptTurn, { threadId: t1 }),
++      Story.runs(t1, ["running", "queued", "queued"]),
++      Story.succeed(Provider.interruptTurn),
++      Story.emit(Provider.turnInterrupted(t1)),
++      ...unloads(t1),
++      ...startsIn(t1, /goal ship it/, "approval-required"),
++      Story.runs(t1, ["interrupted", "queued", "running"]),
++    );
++  });
++
++  it.effect(
++    "lets a goal command typed beside the choice stop the running turn and go first",
++    () => {
++      const t1 = Thread.ref("strict-goal-typed");
++      return story(
++        Story.runningTurn(t1, "first"),
++        Story.when(Thread.queue(t1, "second")),
++        Story.when(Thread.setRuntimeMode(t1, "approval-required")),
++        Story.when(Thread.send(t1, "/goal ship it", { deliveryIntent: "steer" })),
++        Story.call(Provider.interruptTurn, { threadId: t1 }),
++        Story.succeed(Provider.interruptTurn),
++        Story.emit(Provider.turnInterrupted(t1)),
++        ...unloads(t1),
++        ...startsIn(t1, /goal ship it/, "approval-required"),
++        Story.runs(t1, ["interrupted", "queued", "running"]),
++      );
++    },
++  );
++
++  it.effect("keeps a goal command out of the turn of a provider for which it is only text", () => {
++    const t1 = Thread.ref("strict-goal-as-text");
++    return Story.make({
++      name: "stricter-choice-goal-as-text",
++      providers: { codex: { ...fixedMode, driver: "cursor" } },
++    })(
++      Story.runningTurn(t1, "first"),
++      Story.when(Thread.setRuntimeMode(t1, "approval-required")),
++      Story.when(Thread.send(t1, "/goal ship it", { deliveryIntent: "steer" })),
++      Story.runs(t1, ["running", "queued"]),
++      Story.emit(Provider.turnCompleted(t1)),
++      ...unloads(t1),
++      ...startsIn(t1, /goal ship it$/, "approval-required"),
++    );
++  });
++
++  const staysQueued = Story.rejected("OrchestratorDispatchError", /so it stays queued/);
++
++  it.effect('"Send now" puts a waiting message first and starts it when the turn ends', () => {
++    const t1 = Thread.ref("strict-send-now");
++    return story(
++      Story.runningTurn(t1, "first"),
++      Story.when(Thread.queue(t1, "second")),
++      Story.when(Thread.queue(t1, "run a command")),
++      Story.when(Thread.setRuntimeMode(t1, "approval-required")),
++      Story.when(Thread.promoteQueued(t1, 1, { unattended: true })),
++      staysQueued,
++      Story.when(Thread.promoteQueued(t1, 1)),
++      Story.runs(t1, ["running", "queued", "queued"]),
++      Story.projection(t1, ({ runs }) => {
++        const [, second, command] = runs;
++        assert.isBelow(
++          command!.queuePosition ?? command!.ordinal,
++          second!.queuePosition ?? second!.ordinal,
++        );
++      }),
++      Story.emit(Provider.turnCompleted(t1)),
++      ...unloads(t1),
++      ...startsIn(t1, "run a command", "approval-required"),
++    );
++  });
++
++  it.effect('"Send now" on the message that is first says that it stays queued', () => {
++    const t1 = Thread.ref("strict-send-now-first");
++    return story(
++      Story.runningTurn(t1, "first"),
++      Story.when(Thread.queue(t1, "run a command")),
++      Story.when(Thread.setRuntimeMode(t1, "approval-required")),
++      Story.when(Thread.promoteQueued(t1)),
++      staysQueued,
++      Story.runs(t1, ["running", "queued"]),
++      Story.emit(Provider.turnCompleted(t1)),
++      ...unloads(t1),
++      ...startsIn(t1, "run a command", "approval-required"),
++    );
++  });
++
++  it.effect("keeps the answer to a question asked in passing for the next turn", () => {
++    const t1 = Thread.ref("strict-answer");
++    return story(
++      Story.runningTurn(t1, "first"),
++      Story.emit(
++        Provider.userInputRequest(t1, {
++          id: "ask",
++          responseMode: "message",
++          questions: [{ id: "port", header: "Port", question: "Which port?", options: [] }],
++        }),
++      ),
++      Story.when(Thread.setRuntimeMode(t1, "approval-required")),
++      Story.when(Thread.respond(t1, "ask", { answers: { port: "8080" } })),
++      Story.runs(t1, ["running", "queued"]),
++      Story.emit(Provider.turnCompleted(t1)),
++      ...unloads(t1),
++      ...startsIn(t1, /8080/, "approval-required"),
++    );
++  });
++
++  it.effect("lets a steer in again once it is taken back", () => {
++    const t1 = Thread.ref("strict-steer-again");
++    return story(
++      Story.runningTurn(t1, "first"),
++      Story.when(Thread.setRuntimeMode(t1, "approval-required")),
++      Story.when(Thread.setRuntimeMode(t1, "full-access")),
++      Story.when(Thread.steer(t1, "also this")),
++      Story.call(Provider.steerTurn, { threadId: t1, text: "also this" }),
++      Story.succeed(Provider.steerTurn),
++      Story.runs(t1, ["running"]),
++    );
++  });
++
++  it.effect("leaves the turn the results of what it started itself", () => {
++    const t1 = Thread.ref("strict-own-result");
++    return story(
++      Story.runningTurn(t1, "first"),
++      Story.when(Thread.setRuntimeMode(t1, "approval-required")),
++      Story.when(
++        Thread.queue(t1, "the check has ended", {
++          createdBy: "agent",
++          creationSource: "server",
++          notification: {
++            source: { kind: "delegated_task", taskIds: [] },
++            outcome: "completed",
++            summary: "The check has ended",
++          },
++        }),
++      ),
++      Story.call(Provider.steerTurn, { threadId: t1 }),
++      Story.succeed(Provider.steerTurn),
++      Story.runs(t1, ["running"]),
++    );
++  });
++
++  it.effect.each([
++    { sent: "after", like: "Codex", providers: { codex: {} }, kept: undefined },
++    { sent: "before", like: "Claude", providers: { codex: fixedMode }, kept: "approval-required" },
++  ] as const)(
++    "does not join a message sent $sent it to a turn that was starting ($like)",
++    ({ sent, providers, kept }) => {
++      const source = Thread.ref(`strict-starting-source-${sent}`);
++      const t1 = Thread.ref(`strict-starting-${sent}`);
++      const choose = Story.when(Thread.setRuntimeMode(t1, "approval-required"));
++      const send = Story.when(Thread.send(t1, "run a command", { deliveryIntent: "steer" }));
++      return Story.make({ name: `stricter-choice-starting-${sent}`, providers })(
++        Story.runningTurn(source, "seed"),
++        Story.emit(Provider.turnCompleted(source)),
++        Story.when(Thread.fork(source, t1)),
++        Story.when(Thread.send(t1, "first")),
++        // The turn has its mode by now, and has not started.
++        Story.call(Provider.forkThread, { threadId: t1 }),
++        ...(sent === "after" ? [choose, send] : [send, choose]),
++        Story.succeed(Provider.forkThread),
++        ...startsIn(t1, /first$/, "full-access"),
++        Story.runs(t1, ["running", "queued"]),
++        ...modes(t1, kept ? "full-access" : "approval-required", kept),
++        Story.emit(Provider.turnCompleted(t1)),
++        ...(kept ? unloads(t1) : []),
++        ...startsIn(t1, /run a command$/, "approval-required"),
++      );
++    },
++  );
++
++  it.effect("lets a message that waited for the turn's start wait like any other", () => {
++    const source = Thread.ref("strict-waited-source");
++    const t1 = Thread.ref("strict-waited");
++    const waits = (forTurn: boolean) =>
++      Story.projection(t1, ({ runs }) => {
++        const [first, second, command] = runs;
++        assert.equal(command!.steerWhenReadyRunId, forTurn ? first!.id : undefined);
++        // It keeps its place.
++        assert.isBelow(
++          second!.queuePosition ?? second!.ordinal,
++          command!.queuePosition ?? command!.ordinal,
++        );
++      });
++    return story(
++      Story.runningTurn(source, "seed"),
++      Story.emit(Provider.turnCompleted(source)),
++      Story.when(Thread.fork(source, t1)),
++      Story.when(Thread.send(t1, "first")),
++      Story.call(Provider.forkThread, { threadId: t1 }),
++      Story.when(Thread.queue(t1, "second")),
++      Story.when(Thread.queue(t1, "run a command")),
++      Story.when(Thread.promoteQueued(t1, 1)),
++      waits(true),
++      Story.when(Thread.setRuntimeMode(t1, "approval-required")),
++      Story.succeed(Provider.forkThread),
++      ...startsIn(t1, /first$/, "full-access"),
++      Story.runs(t1, ["running", "queued", "queued"]),
++      waits(false),
++      // "Send now" moves it first, as it does any other.
++      Story.when(Thread.promoteQueued(t1, 1)),
++      Story.emit(Provider.turnCompleted(t1)),
++      ...unloads(t1),
++      ...startsIn(t1, "run a command", "approval-required"),
++      Story.runs(t1, ["completed", "queued", "running"]),
++    );
++  });
++
++  // Like Codex: the thread has the new mode at once, its running turn does not.
++  it.effect(
++    "keeps a message out of a turn whose session changes its mode with the next one",
++    () => {
++      const t1 = Thread.ref("strict-next-turn");
++      return Story.make({ name: "stricter-choice-next-turn" })(
++        Story.runningTurn(t1, "first"),
++        Story.when(Thread.setRuntimeMode(t1, "approval-required")),
++        ...modes(t1, "approval-required", undefined),
++        Story.when(Thread.send(t1, "run a command", { deliveryIntent: "steer" })),
++        Story.runs(t1, ["running", "queued"]),
++        Story.when(Thread.promoteQueued(t1)),
++        staysQueued,
++        Story.emit(Provider.turnCompleted(t1)),
++        ...startsIn(t1, "run a command", "approval-required"),
++      );
++    },
++  );
++
++  it.effect("holds in a fork from its first message on, and still in the source", () => {
++    const source = Thread.ref("strict-fork-source");
++    const fork = Thread.ref("strict-fork");
++    return story(
++      Story.runningTurn(source, "seed"),
++      Story.emit(Provider.turnCompleted(source)),
++      Story.when(Thread.send(source, "second")),
++      ...startsIn(source, "second", "full-access"),
++      Story.when(Thread.setRuntimeMode(source, "approval-required")),
++      Story.when(Thread.fork(source, fork)),
++      ...modes(fork, "approval-required", undefined),
++      ...modes(source, "full-access", "approval-required"),
++    );
++  });
++
++  it.effect("holds for a delegated thread, which has a session of its own", () => {
++    const parent = Thread.ref("strict-parent");
++    const child = Thread.ref("strict-child");
++    return story(
++      Story.runningTurn(parent, "delegate"),
++      Story.when(Thread.delegate(parent, "check", { as: child })),
++      Story.turnStarts(child, /check/),
++      Story.when(Thread.queue(child, "more")),
++      Story.when(Thread.setRuntimeMode(child, "approval-required")),
++      ...modes(child, "full-access", "approval-required"),
++      ...modes(parent, "full-access", undefined),
++      Story.emit(Provider.turnCompleted(child)),
++      ...unloads(child),
++      ...startsIn(child, "more", "approval-required"),
++    );
++  });
++
++  it.effect("of a parent leaves a stricter delegated thread as it is", () => {
++    const parent = Thread.ref("strict-wide-parent");
++    const child = Thread.ref("strict-narrow-child");
++    const delegate = Thread.delegate(parent, "check", { as: child });
++    return story(
++      Story.runningTurn(parent, "delegate"),
++      Story.when(Thread.setRuntimeMode(parent, "auto")),
++      Story.when({
++        ...delegate,
++        build: (ctx, threadId) =>
++          delegate
++            .build(ctx, threadId, threadId)
++            .pipe(
++              Effect.map((command) =>
++                command.type === "delegated_task.request"
++                  ? { ...command, runtimeMode: "approval-required" as const }
++                  : command,
++              ),
++            ),
++      } as CommandBuilder),
++      ...startsIn(child, /check/, "approval-required"),
++      ...modes(child, "approval-required", undefined),
++      ...modes(parent, "full-access", "auto"),
++      Story.when(Thread.queue(child, "more")),
++      Story.emit(Provider.turnCompleted(child)),
++      ...startsIn(child, "more", "approval-required"),
++    );
++  });
++});
++
++describe("Spec: a stricter access mode while background work holds the session", () => {
++  const busyStory = (
++    name: string,
++    isBusy: () => boolean,
++    wrapProjectionStore = (store: ProjectionStoreV2Shape) => store,
++  ) =>
++    Story.make({
++      name,
++      wrapProjectionStore,
++      providers: {
++        codex: {
++          capabilities: {
++            sessions: {
++              supportsRuntimeModeSwitchInSession: false,
++              supportsMultipleProviderThreadsPerSession: false,
++            },
++          },
++          hasPendingBackgroundWork: Effect.sync(isBusy),
++        },
++      },
++    });
++  const refused = Story.rejected(
++    "OrchestratorDispatchError",
++    /still running background agents or commands/,
++  );
++
++  it.effect("starts nothing in the old mode until the work has ended", () => {
++    let busy = true;
++    const t1 = Thread.ref("strict-busy");
++    return busyStory("stricter-choice-busy", () => busy)(
++      Story.runningTurn(t1, "start a server"),
++      Story.when(Thread.queue(t1, "run a command")),
++      Story.when(Thread.setRuntimeMode(t1, "approval-required")),
++      Story.emit(Provider.turnCompleted(t1)),
++      Story.runs(t1, ["completed", "queued:held"]),
++      ...modes(t1, "full-access", "approval-required"),
++      Story.when(Thread.send(t1, "from another device")),
++      refused,
++      Story.when(Thread.resumeQueue(t1)),
++      Story.runs(t1, ["completed", "queued:held"]),
++      Story.projection(t1, () => {
++        busy = false;
++      }),
++      Story.when(Thread.resumeQueue(t1)),
++      ...startsIn(t1, "run a command", "approval-required"),
++      ...modes(t1, "approval-required", undefined),
++    );
++  });
++
++  it.effect("is kept when it is chosen only after the turn, and can be taken back", () => {
++    const t1 = Thread.ref("strict-busy-idle");
++    return busyStory("stricter-choice-busy-idle", () => true)(
++      Story.runningTurn(t1, "start a server"),
++      Story.emit(Provider.turnCompleted(t1)),
++      Story.when(Thread.setRuntimeMode(t1, "approval-required")),
++      ...modes(t1, "full-access", "approval-required"),
++      Story.when(Thread.setRuntimeMode(t1, "full-access")),
++      ...modes(t1, "full-access", undefined),
++      Story.when(Thread.send(t1, "second")),
++      ...startsIn(t1, "second", "full-access"),
++    );
++  });
++
++  it.effect("lets a wake through that only shows what the provider has done", () => {
++    const t1 = Thread.ref("strict-busy-wake");
++    return busyStory("stricter-choice-busy-wake", () => true)(
++      Story.runningTurn(t1, "start two servers"),
++      Story.when(
++        Thread.queue(t1, "one server ended", {
++          createdBy: "agent",
++          creationSource: "provider",
++          notification: {
++            source: { kind: "background_task" },
++            outcome: "updated",
++            summary: "Background activity updated",
++          },
++        }),
++      ),
++      Story.when(Thread.queue(t1, "run a command")),
++      Story.when(Thread.setRuntimeMode(t1, "approval-required")),
++      Story.emit(Provider.turnCompleted(t1)),
++      Story.turnStarts(t1, /one server ended/),
++      Story.runs(t1, ["completed", "running", "queued:held"]),
++    );
++  });
++
++  it.effect("does not start a failed launch again in the old mode", () => {
++    let busy = true;
++    const t1 = Thread.ref("strict-busy-retry");
++    const first = Thread.send(t1, "first");
++    const launch = {
++      ...first,
++      build: (ctx, threadId) =>
++        first.build(ctx, threadId, threadId).pipe(
++          Effect.map((command) =>
++            command.type === "message.dispatch"
++              ? {
++                  ...command,
++                  dispatchMode: { type: "defer_start", workspaceStrategy: { type: "root" } },
++                }
++              : command,
++          ),
++        ),
++    } as CommandBuilder;
++    const preparation = (step: "fail" | "retry" | "release"): CommandBuilder => ({
++      _tag: "CommandBuilder",
++      label: `prepared-run.${step}`,
++      threadId: t1,
++      build: Effect.fn("Story.preparation")(function* (ctx, threadId) {
++        const { runs } = yield* projectionOf(ctx.orchestrator, threadId);
++        const target = { commandId: ctx.nextCommandId(step), threadId, runId: runs[0]!.id };
++        if (step !== "fail") return { type: `prepared-run.${step}` as const, ...target };
++        const failure = {
++          class: "unknown",
++          message: "The branch is gone.",
++          code: null,
++          retryable: null,
++        } as const;
++        return { type: "prepared-run.fail", ...target, failure };
++      }),
++    });
++    return busyStory("stricter-choice-busy-retry", () => busy)(
++      Story.when(Thread.create(t1)),
++      Story.when(launch),
++      Story.when(preparation("fail")),
++      Story.when(Thread.send(t1, "start a server")),
++      ...startsIn(t1, /start a server$/, "full-access"),
++      Story.when(Thread.setRuntimeMode(t1, "approval-required")),
++      Story.emit(Provider.turnCompleted(t1)),
++      Story.when(preparation("retry")),
++      refused,
++      Story.runs(t1, ["failed", "completed"]),
++      Story.projection(t1, () => {
++        busy = false;
++      }),
++      Story.when(preparation("retry")),
++      Story.when(preparation("release")),
++      ...startsIn(t1, /first$/, "approval-required"),
++      ...modes(t1, "approval-required", undefined),
++    );
++  });
++
++  it.effect("starts no turn for the answer to a question asked in passing", () => {
++    const t1 = Thread.ref("strict-busy-answer");
++    return busyStory("stricter-choice-busy-answer", () => true)(
++      Story.runningTurn(t1, "start a server"),
++      Story.emit(
++        Provider.userInputRequest(t1, {
++          id: "ask",
++          responseMode: "message",
++          questions: [{ id: "port", header: "Port", question: "Which port?", options: [] }],
++        }),
++      ),
++      Story.when(Thread.setRuntimeMode(t1, "approval-required")),
++      Story.emit(Provider.turnCompleted(t1)),
++      Story.when(Thread.respond(t1, "ask", { answers: { port: "8080" } })),
++      refused,
++      Story.runs(t1, ["completed"]),
++    );
++  });
++
++  it.effect("passes the answer to an approval that a living session waits for", () => {
++    const t1 = Thread.ref("strict-busy-approval");
++    return busyStory("stricter-choice-busy-approval", () => true)(
++      Story.runningTurn(t1, "clean up in the background"),
++      Story.emit(Provider.approvalRequest(t1, { id: "rm", background: true })),
++      Story.when(Thread.setRuntimeMode(t1, "approval-required")),
++      Story.emit(Provider.turnCompleted(t1)),
++      Story.when(Thread.respond(t1, "rm", { decision: "accept" })),
++      Story.call(Provider.respondToRuntimeRequest, { threadId: t1, decision: "accept" }),
++      Story.succeed(Provider.respondToRuntimeRequest),
++      Story.runs(t1, ["completed"]),
++      ...modes(t1, "full-access", "approval-required"),
++    );
++  });
++
++  it.effect("puts a steer the turn never read into the held queue", () => {
++    const t1 = Thread.ref("strict-busy-steer");
++    return busyStory("stricter-choice-busy-steer", () => true)(
++      Story.runningTurn(t1, "start a server"),
++      Story.when(Thread.steer(t1, "also this")),
++      Story.call(Provider.steerTurn, { threadId: t1, text: "also this" }),
++      Story.succeed(Provider.steerTurn),
++      Story.emit(Provider.steerUpdated(t1, { status: "pending" })),
++      Story.when(Thread.setRuntimeMode(t1, "approval-required")),
++      Story.emit(Provider.turnCompleted(t1)),
++      Story.runs(t1, ["completed", "queued:held"]),
++      Story.projection(t1, ({ runs, messages }) => {
++        const waiting = messages.find(({ id }) => id === runs.at(-1)?.userMessageId);
++        assert.equal(waiting?.text, "also this");
++      }),
++    );
++  });
++
++  it.effect.each(["declined", "linked"] as const)(
++    "records a computer as %s and starts nothing",
++    (outcome) => {
++      const t1 = Thread.ref(`strict-busy-${outcome}`);
++      const card = (linkStatus: "pending" | "declined" | "linked"): CommandBuilder => ({
++        _tag: "CommandBuilder",
++        label: `link_request.record (${linkStatus})`,
++        threadId: t1,
++        build: Effect.fn("Story.linkRequest")(function* (ctx, threadId) {
++          const run = (yield* projectionOf(ctx.orchestrator, threadId)).runs[0]!;
++          return {
++            type: "link_request.record",
++            commandId: ctx.nextCommandId("link"),
++            threadId,
++            runId: run.id,
++            nodeId: run.rootNodeId!,
++            turnItemId: TurnItemId.make("item:link"),
++            url: "https://box.example",
++            reason: "To run the tests there",
++            linkStatus,
++            ...(linkStatus !== "pending" && {
++              wake: {
++                messageId: MessageId.make("message:link"),
++                text: `The user's answer: ${linkStatus}`,
++                notification: {
++                  source: { kind: "background_task" },
++                  outcome: "completed",
++                  summary: linkStatus,
++                },
++              },
++            }),
++          };
++        }),
++      });
++      return busyStory(`stricter-choice-busy-${outcome}`, () => true)(
++        Story.runningTurn(t1, "start a server"),
++        Story.when(card("pending")),
++        Story.when(Thread.setRuntimeMode(t1, "approval-required")),
++        Story.emit(Provider.turnCompleted(t1)),
++        Story.when(card(outcome)),
++        Story.projection(t1, ({ turnItems }) => {
++          const item = turnItems.find(({ type }) => type === "link_request");
++          assert.equal(item?.type === "link_request" && item.linkStatus, outcome);
++        }),
++        Story.runs(t1, ["completed"]),
++      );
++    },
++  );
++
++  /**
++   * A run's end is written outside the thread's lock. `endNow` is that moment: the work has ended,
++   * and the next look at the active runs still sees the last one running, every later one not.
++   */
++  const endingStory = (name: string, threadId: ThreadId) => {
++    let busy = true;
++    let looksEarly = false;
++    const story = busyStory(
++      name,
++      () => busy,
++      (store) => ({
++        ...store,
++        getThreadRecords: (id, fields, filter) => {
++          if (!looksEarly || filter?.runStatuses?.join() !== "preparing,starting,running,waiting") {
++            return store.getThreadRecords(id, fields, filter);
++          }
++          looksEarly = false;
++          return store.getThreadRecords(id, fields).pipe(
++            Effect.map((records) => ({
++              ...records,
++              runs: (records as unknown as Pick<OrchestrationV2ThreadProjection, "runs">).runs.map(
++                (run) =>
++                  run.status === "completed" ? { ...run, status: "running" as const } : run,
++              ),
++            })),
++          );
++        },
++      }),
++    );
++    const endNow = Story.projection(threadId, () => {
++      busy = false;
++      looksEarly = true;
++    });
++    const looked = Story.projection(threadId, () => assert.isFalse(looksEarly));
++    return { story, endNow, looked };
++  };
++
++  it.effect("starts no message in the old mode when the turn ends as it is sent", () => {
++    const t1 = Thread.ref("strict-ending-send");
++    const { story, endNow, looked } = endingStory("stricter-choice-ending-send", t1);
++    return story(
++      Story.runningTurn(t1, "first"),
++      Story.when(Thread.setRuntimeMode(t1, "approval-required")),
++      Story.emit(Provider.turnCompleted(t1)),
++      endNow,
++      Story.when(Thread.send(t1, "second")),
++      looked,
++      ...startsIn(t1, "second", "approval-required"),
++      ...modes(t1, "approval-required", undefined),
++    );
++  });
++
++  it.effect("starts nothing queued in the old mode when the turn ends meanwhile", () => {
++    const t1 = Thread.ref("strict-ending-queue");
++    const { story, endNow, looked } = endingStory("stricter-choice-ending-queue", t1);
++    return story(
++      Story.runningTurn(t1, "first"),
++      Story.when(Thread.queue(t1, "second")),
++      Story.when(Thread.setRuntimeMode(t1, "approval-required")),
++      Story.emit(Provider.turnCompleted(t1)),
++      endNow,
++      Story.when(Thread.resumeQueue(t1)),
++      looked,
++      Story.runs(t1, ["completed", "queued"]),
++      // The end of the turn starts the queue, as after every turn.
++      Story.resumeQueuedRuns(),
++      ...startsIn(t1, "second", "approval-required"),
++    );
++  });
++});
+diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
+index e4e363901d908fa154849af84df1b6ba366ac7f7..ffca703950ee4df76bc204d463eb36e1fc76a78b 100644
+--- a/apps/web/src/components/ChatView.tsx
++++ b/apps/web/src/components/ChatView.tsx
+@@ -74,9 +74,13 @@ import {
+ import {
+   deriveProactiveSubagentsKey,
+   hasActiveFamilySubagents,
+ } from "./chat/threadSubagentsPanel.logic";
+-import { subagentRequest } from "@t3tools/client-runtime/state/threads";
++import {
++  changesRuntimeMode,
++  chosenRuntimeMode,
++  subagentRequest,
++} from "@t3tools/client-runtime/state/threads";
+ import { usePendingThreadRequests } from "./chat/usePendingThreadRequests";
+ import { createWorktreeWhileTyping } from "@t3tools/client-runtime/state/vcs";
+ import { isScratchProject } from "@t3tools/client-runtime/state/projects";
+ import { resolveWorktreeRepositorySelection } from "@t3tools/client-runtime/state/thread-repositories";
+@@ -1220,9 +1224,9 @@ export default function ChatView(props: ChatViewProps) {
+   const defaultRuntimeMode = resolveProjectSettings(settings, activeThread?.projectId ?? null)
+     .settings.defaultRuntimeMode;
+   const runtimeMode =
+     composerRuntimeMode ??
+-    (isServerThread ? activeThread?.runtimeMode : undefined) ??
++    (isServerThread && activeThread ? chosenRuntimeMode(activeThread) : undefined) ??
+     defaultRuntimeMode;
+   const isLocalDraftThread = !isServerThread && localDraftThread !== undefined;
+   const canCheckoutPullRequestIntoThread = canWriteSourceControl && isLocalDraftThread;
+   const activeThreadId = activeThread?.id ?? null;
+@@ -2560,9 +2564,9 @@ export default function ChatView(props: ChatViewProps) {
+         return result;
+       }
+     }
+ 
+-    if (input.runtimeMode !== serverThread.runtimeMode) {
++    if (changesRuntimeMode(serverThread, input.runtimeMode)) {
+       result = mapAtomCommandResult(
+         await setThreadRuntimeMode({
+           environmentId,
+           input: {
+diff --git a/apps/web/src/components/chat/ChatComposer.tsx b/apps/web/src/components/chat/ChatComposer.tsx
+index 97bf5f82d73f37cc61c88c4cecd58b3ae8eaffd7..4b82d445eae8c96babe9a62a004e643114cc499a 100644
+--- a/apps/web/src/components/chat/ChatComposer.tsx
++++ b/apps/web/src/components/chat/ChatComposer.tsx
+@@ -351,9 +351,14 @@ import {
+   type ComposerDispatchMode,
+   type ForkLatest,
+ } from "@t3tools/client-runtime/state/composer-dispatch";
+ import type { AttachmentAddition } from "@t3tools/client-runtime/state/attachments";
+-import { parseCodexFeedbackCommand } from "@t3tools/client-runtime/state/threads";
++import {
++  goalReachesTurn,
++  isRuntimeModeAhead,
++  labelRuntimeModeAhead,
++  parseCodexFeedbackCommand,
++} from "@t3tools/client-runtime/state/threads";
+ import {
+   providerSkillHasFile,
+   providerSkillInstructions,
+   resolveProviderSkillsForCwd,
+@@ -790,9 +795,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+     canResume,
+     isRevertingCheckpoint = false,
+     sendDisabledReason: externalSendDisabledReason,
+     isPreparingWorktree,
+-    canSteer,
++    canSteer: canSteerText,
+     environmentUnavailable,
+     activePendingApproval: incomingPendingApproval,
+     pendingApprovals,
+     onHeldRequestIdsChange,
+@@ -977,8 +982,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+     };
+   }, []);
+   const questionPreparations = useQuestionAttachmentPreparation((state) => state.counts);
+   const prompt = composerDraft.prompt;
++  const canSteer = canSteerText || goalReachesTurn(activeThread, prompt);
+   const composerImages = attachmentDraft.images;
+   const composerFiles = attachmentDraft.files;
+   const inlineFileIdSet = (() => {
+     if (questionAttachmentTarget || composerFiles.length === 0) return new Set<string>();
+@@ -1369,14 +1375,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+       ),
+     );
+   // Modes above an administrator's ceiling, or that the provider cannot run in this folder,
+   // stay listed, disabled with the reason.
+-  const compatibleRuntimeModeOptions = resolveRuntimeModeOptions(
++  const resolvedRuntimeModeOptions = resolveRuntimeModeOptions(
+     compatibleRuntimeModes,
+     managedPolicy,
+     m,
+     runtimeModeLimits,
+   );
++  const runtimeModeAhead = routeKind === "server" && isRuntimeModeAhead(activeThread, runtimeMode);
++  const compatibleRuntimeModeOptions = runtimeModeAhead
++    ? labelRuntimeModeAhead(resolvedRuntimeModeOptions, compatibleRuntimeMode, m)
++    : resolvedRuntimeModeOptions;
+   // A thread or draft already above the ceiling would be refused; offer the broadest mode left.
+   const runtimeModeCeilingDenial = runtimeModeDenial(managedPolicy, compatibleRuntimeMode, m);
+   const runtimeModeCeilingFallback =
+     runtimeModeCeilingDenial === undefined
+@@ -3546,9 +3556,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+         reportedModelSelection={reportedModelSelection}
+         promptUltrathink={promptUltrathink}
+         onPromptEdit={editPromptFromTraitsStable}
+         compatibleRuntimeMode={compatibleRuntimeMode}
+-        defaultRuntimeMode={props.defaultRuntimeMode}
++        defaultRuntimeMode={runtimeModeAhead ? undefined : props.defaultRuntimeMode}
+         compatibleRuntimeModeOptions={compatibleRuntimeModeOptions}
+         handleRuntimeModeChange={handleRuntimeModeChange}
+         composerControlsCollapsed={composerControlsCollapsed}
+         effortDisplay={settings.effortDisplay}
+diff --git a/apps/web/src/components/chat/keptAccessMode.browser.test.tsx b/apps/web/src/components/chat/keptAccessMode.browser.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..6c67186b1bd2febeafd8184102489b3b55b5e559
+--- /dev/null
++++ b/apps/web/src/components/chat/keptAccessMode.browser.test.tsx
+@@ -0,0 +1,69 @@
++import type * as Context from "effect/Context";
++import { expect, it, vi } from "vite-plus/test";
++import { cdp, page, userEvent } from "vite-plus/test/browser";
++
++// Loads the lazy chat route before the test's own time starts.
++import "~/components/ChatView";
++import "~/index.css";
++import {
++  dispatchedCommands,
++  ENVIRONMENT_ID,
++  installFakeEnvironment,
++  threadWithHistory,
++  type FakeDriver,
++} from "../../../test/fakeEnvironment";
++import { openApp } from "../../../test/openApp";
++
++// The socket is the only fake layer, as in upstream's own tests of the whole app.
++// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- the fake environment is reached only so.
++vi.mock(
++  "../../../../../packages/client-runtime/src/connection/driver.ts",
++  async (importOriginal) => {
++    const [actual, { fakeDriver }, Layer] = await Promise.all([
++      importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
++      import("../../../test/fakeEnvironment"),
++      import("effect/Layer"),
++    ]);
++    return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
++  },
++);
++
++it("does not call a thread supervised whose running turn is not", async () => {
++  await page.viewport(1400, 900);
++  const thread = {
++    ...threadWithHistory("kept-access", 1),
++    nextRuntimeMode: "approval-required" as const,
++  };
++  // Also when it is the default, which hides the control of a thread that has it.
++  using _environment = installFakeEnvironment([thread], {
++    settings: { defaultRuntimeMode: "approval-required" },
++  });
++  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
++  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
++  await expect
++    .element(page.getByRole("button", { name: /Supervised from your next message/ }))
++    .toBeVisible();
++});
++
++it.each([
++  { text: "/goal clear", deliveryIntent: "steer" },
++  { text: "Run the tests too", deliveryIntent: undefined },
++])("sends $text beside a kept choice as $deliveryIntent", async ({ text, deliveryIntent }) => {
++  await page.viewport(1400, 900);
++  const base = threadWithHistory(deliveryIntent ? "kept-goal" : "kept-text", 1);
++  const thread = {
++    ...base,
++    nextRuntimeMode: "approval-required" as const,
++    runs: [{ ...base.runs[0]!, status: "running" as const, completedAt: null }],
++  };
++  using _environment = installFakeEnvironment([thread], { acceptCommands: true });
++  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
++  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
++  await userEvent.click(page.getByTestId("composer-editor"));
++  await cdp().send("Input.insertText", { text });
++  await userEvent.keyboard("{Enter}");
++  const sent = () => dispatchedCommands().filter(({ type }) => type === "message.dispatch");
++  await vi.waitFor(() => expect(sent()).toHaveLength(1));
++  expect(sent()[0]).toMatchObject({ text });
++  expect((sent()[0] as { deliveryIntent?: string }).deliveryIntent).toBe(deliveryIntent);
++});
+diff --git a/apps/web/test/fakeEnvironment.ts b/apps/web/test/fakeEnvironment.ts
+index 04c6dbf1716c00e877aa9492f9c4ef1018fb7789..3ea64a1dbb16e21e0d8ace3288276f653bd68d2e 100644
+--- a/apps/web/test/fakeEnvironment.ts
++++ b/apps/web/test/fakeEnvironment.ts
+@@ -263,8 +263,10 @@ export interface FakeThread {
+   readonly delegatedFrom?: OrchestrationV2ThreadShell["delegatedFrom"];
+   readonly runs: ReadonlyArray<OrchestrationV2Run>;
+   readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
+   readonly runtimeRequests?: OrchestrationV2ThreadProjection["runtimeRequests"];
++  /** A stricter mode the server keeps for the next message. */
++  readonly nextRuntimeMode?: OrchestrationV2ThreadShell["nextRuntimeMode"];
+ }
+ 
+ /** A thread of `turns` user prompts, each answered in markdown with a list and inline code. */
+ export function threadWithHistory(
+@@ -304,8 +306,9 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
+     title: thread.title,
+     providerInstanceId: modelSelection.instanceId,
+     modelSelection,
+     runtimeMode: "full-access",
++    ...(thread.nextRuntimeMode ? { nextRuntimeMode: thread.nextRuntimeMode } : {}),
+     interactionMode: "default",
+     branch: "main",
+     worktreePath: null,
+     activeProviderThreadId: thread.providerThreads?.[0]?.id ?? null,
+@@ -364,8 +367,9 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
+       title: shell.title,
+       providerInstanceId: shell.providerInstanceId,
+       modelSelection: shell.modelSelection,
+       runtimeMode: shell.runtimeMode,
++      ...(shell.nextRuntimeMode ? { nextRuntimeMode: shell.nextRuntimeMode } : {}),
+       interactionMode: shell.interactionMode,
+       branch: shell.branch,
+       worktreePath: shell.worktreePath,
+       activeProviderThreadId: shell.activeProviderThreadId,
+diff --git a/packages/client-runtime/src/state/accessModePicks.test.ts b/packages/client-runtime/src/state/accessModePicks.test.ts
+index 75f2215d7c7b5093df29728ad731ed3d99d439e6..6d9f70244fa144d30b59bbaf9dbdbfc6e95e00ef 100644
+--- a/packages/client-runtime/src/state/accessModePicks.test.ts
++++ b/packages/client-runtime/src/state/accessModePicks.test.ts
+@@ -36,10 +36,15 @@ function device(thread: RuntimeMode, draft: RuntimeMode | null = null) {
+       task();
+       return () => {};
+     },
+   });
+-  const row = (runtimeMode: RuntimeMode, activeRunId: string | null = null) => ({
++  const row = (
++    runtimeMode: RuntimeMode,
++    activeRunId: string | null = null,
++    nextRuntimeMode?: RuntimeMode,
++  ) => ({
+     runtimeMode,
++    nextRuntimeMode,
+     pendingBackgroundTasks: [],
+     source: { activeRunId },
+   });
+   const threadAtom = Atom.make(row(thread)).pipe(Atom.keepAlive);
+@@ -84,9 +89,14 @@ function device(thread: RuntimeMode, draft: RuntimeMode | null = null) {
+     held: () => registry.get(draftAtom),
+     /** What the screen shows and the next message is sent with. */
+     mode: () => registry.get(draftAtom) ?? registry.get(threadAtom).runtimeMode,
+     turn: (activeRunId: string | null) =>
+-      registry.update(threadAtom, ({ runtimeMode }) => row(runtimeMode, activeRunId)),
++      registry.update(threadAtom, (now) => row(now.runtimeMode, activeRunId, now.nextRuntimeMode)),
++    /** The server keeps `kept` for the message after the running turn. */
++    keeps: (kept: RuntimeMode, snapshotSequence: number) => {
++      registry.set(threadAtom, row("full-access", "run", kept));
++      registry.set(shellAtom, shell("live", session, snapshotSequence));
++    },
+     /** The server's row arrives: `mode` is what any device saved last. */
+     arrive: (mode: RuntimeMode, snapshotSequence = 1) => {
+       registry.set(threadAtom, row(mode));
+       registry.set(shellAtom, shell("live", session, snapshotSequence));
+@@ -328,4 +338,38 @@ it("sends nothing for the mode the thread has, which would end its idle session"
+   await phone.pick("full-access");
+   expect(phone.saves).toEqual([]);
+   expect(phone.mode()).toBe("full-access");
+ });
++
++it("lets go of a stricter pick that the server keeps for the next message", async () => {
++  const phone = device("full-access");
++  phone.follow();
++  phone.turn("run");
++  const picked = phone.pick("approval-required");
++  phone.saves[0]!.reply(AsyncResult.success({ sequence: 5 }));
++  phone.keeps("approval-required", 5);
++  await picked;
++  expect(phone.held()).toBeNull();
++  // It is the server's now: this device sends nothing more when the turn ends.
++  phone.turn(null);
++  expect(phone.saves).toHaveLength(1);
++  expect(phone.said).toEqual([]);
++});
++
++it("sends the thread's own mode to take back a stricter one the server keeps", async () => {
++  const phone = device("full-access");
++  phone.follow();
++  phone.keeps("approval-required", 1);
++  const picked = phone.pick("full-access");
++  expect(phone.saves.map(({ mode }) => mode)).toEqual(["full-access"]);
++  phone.saves[0]!.reply(AsyncResult.success({ sequence: 2 }));
++  phone.arrive("full-access", 2);
++  await picked;
++  expect(phone.held()).toBeNull();
++});
++
++it("lets go of a wider mode than the one the server keeps", () => {
++  const phone = device("full-access", "auto");
++  phone.follow();
++  phone.keeps("approval-required", 1);
++  expect(phone.held()).toBeNull();
++});
+diff --git a/packages/client-runtime/src/state/accessModePicks.ts b/packages/client-runtime/src/state/accessModePicks.ts
+index 34f33cf38111e4140084ac1212d17f8ee7947be8..85e7f28b9c08463a6e22cc5ef36f2896b7a67838 100644
+--- a/packages/client-runtime/src/state/accessModePicks.ts
++++ b/packages/client-runtime/src/state/accessModePicks.ts
+@@ -7,14 +7,16 @@ import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
+ 
+ import { parseScopedThreadKey, scopedThreadKey } from "../environment/scoped.ts";
+ import { isLostTransportCause } from "../rpc/client.ts";
+ import { type EnvironmentShellState, shellSnapshotSequence } from "./environmentShells.ts";
++import { chosenRuntimeMode } from "./keptAccessMode.ts";
+ import type { AtomCommandResult } from "./runtime.ts";
+ 
+ const SHOWN_WITHIN_MS = 3_000;
+ 
+ interface ThreadAccess {
+   readonly runtimeMode: RuntimeMode;
++  readonly nextRuntimeMode?: RuntimeMode | undefined;
+   readonly pendingBackgroundTasks: ReadonlyArray<unknown>;
+   readonly source: { readonly activeRunId: string | null };
+ }
+ 
+@@ -64,15 +66,15 @@ export function createAccessModePicks<E>(input: AccessModePicksInput<E>) {
+     const live = shell?.status === "live";
+     const inDoubt = lostIn.has(key) && lostIn.get(key) === session;
+     return {
+       session,
+-      wider: thread !== null && isRuntimeModeAbove(held, thread.runtimeMode),
+-      settled: thread?.runtimeMode === held && live && !inDoubt,
++      wider: thread !== null && isRuntimeModeAbove(held, chosenRuntimeMode(thread)),
++      settled: thread !== null && chosenRuntimeMode(thread) === held && live && !inDoubt,
+       // Only the strictest mode: any other could widen what another device chose a moment before.
+       ready:
+         held === "approval-required" &&
+         thread !== null &&
+-        isRuntimeModeAbove(thread.runtimeMode, held) &&
++        isRuntimeModeAbove(chosenRuntimeMode(thread), held) &&
+         live &&
+         thread.source.activeRunId === null &&
+         thread.pendingBackgroundTasks.length === 0,
+     };
+diff --git a/packages/client-runtime/src/state/keptAccessMode.test.ts b/packages/client-runtime/src/state/keptAccessMode.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..4693b067852c3920f19406b46e17729e4439179a
+--- /dev/null
++++ b/packages/client-runtime/src/state/keptAccessMode.test.ts
+@@ -0,0 +1,97 @@
++import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
++import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
++import { expect, it } from "vite-plus/test";
++
++import {
++  changesRuntimeMode,
++  chosenRuntimeMode,
++  goalReachesTurn,
++  isRuntimeModeAhead,
++  labelRuntimeModeAhead,
++} from "./keptAccessMode.ts";
++import { deriveThreadQueueWorkflowState, threadCanSteer } from "./threadWorkflows.ts";
++
++it("shows the mode kept for the next message, and that the thread does not have it yet", () => {
++  const thread = { runtimeMode: "full-access", nextRuntimeMode: "approval-required" } as const;
++  const shown = chosenRuntimeMode(thread);
++  expect(shown).toBe("approval-required");
++  expect(isRuntimeModeAhead(thread, shown)).toBe(true);
++  const options: ReadonlyArray<{ mode: RuntimeMode; label: string }> = [
++    { mode: "approval-required", label: "Supervised" },
++    { mode: "full-access", label: "Full access" },
++  ];
++  expect(labelRuntimeModeAhead(options, shown).map(({ label }) => label)).toEqual([
++    "Supervised from your next message",
++    "Full access",
++  ]);
++});
++
++it.each([
++  { thread: { runtimeMode: "approval-required" }, shown: "approval-required" },
++  // A wider mode on its way is given up when it is refused; it is no promise.
++  { thread: { runtimeMode: "auto" }, shown: "full-access" },
++  { thread: undefined, shown: "approval-required" },
++] as const)("says nothing of $shown on $thread.runtimeMode", ({ thread, shown }) => {
++  expect(isRuntimeModeAhead(thread, shown)).toBe(false);
++});
++
++it("sets a captured mode beside a kept one only where that is stricter", () => {
++  const kept = { runtimeMode: "full-access", nextRuntimeMode: "auto-accept-edits" } as const;
++  expect(changesRuntimeMode(kept, "full-access")).toBe(false);
++  expect(changesRuntimeMode(kept, "auto")).toBe(false);
++  expect(changesRuntimeMode(kept, "auto-accept-edits")).toBe(false);
++  expect(changesRuntimeMode(kept, "approval-required")).toBe(true);
++  expect(changesRuntimeMode({ runtimeMode: "auto" }, "full-access")).toBe(true);
++  expect(changesRuntimeMode({ runtimeMode: "auto" }, "auto")).toBe(false);
++});
++
++it.each([
++  { nextRuntimeMode: undefined, steers: true },
++  { nextRuntimeMode: "approval-required", steers: false },
++] as const)("offers to steer the running turn: $steers", ({ nextRuntimeMode, steers }) => {
++  const projection = {
++    thread: { id: "thread", activeProviderThreadId: "provider-thread", nextRuntimeMode },
++    runs: [
++      {
++        id: "active",
++        ordinal: 1,
++        status: "running",
++        userMessageId: "first",
++        activeAttemptId: "attempt",
++        providerThreadId: "provider-thread",
++      },
++      { id: "queued", ordinal: 2, status: "queued", userMessageId: "second" },
++    ],
++    messages: [
++      { id: "first", text: "First" },
++      { id: "second", text: "Second", attachments: [] },
++    ],
++    providerThreads: [
++      { id: "provider-thread", appThreadId: "thread", providerSessionId: "session" },
++    ],
++    providerSessions: [
++      {
++        id: "session",
++        status: "running",
++        capabilities: { turns: { supportsActiveSteering: true } },
++      },
++    ],
++    providerTurns: [{ runAttemptId: "attempt", status: "running" }],
++    turnItems: [],
++  } as unknown as OrchestrationV2ThreadProjection;
++  const input = { compactCommandIsActive: false, compactionRunning: false };
++  const activeRunId = projection.runs[0]!.id;
++  // The composer of the web and desktop app, then "Send now" everywhere and the phones' composers.
++  expect(threadCanSteer(projection, { ...input, activeRunId })).toBe(steers);
++  expect(deriveThreadQueueWorkflowState(projection).canPromoteToSteer).toBe(steers);
++});
++
++it.each([
++  { text: "/goal clear", nextRuntimeMode: "approval-required", reaches: true },
++  { text: "/goal ship it", nextRuntimeMode: "approval-required", reaches: true },
++  { text: "/goal pause", nextRuntimeMode: "approval-required", reaches: true },
++  { text: "clear the goal", nextRuntimeMode: "approval-required", reaches: false },
++  { text: "/goal clear", nextRuntimeMode: undefined, reaches: false },
++] as const)("$text beside $nextRuntimeMode goes to the running turn: $reaches", (sent) => {
++  expect(goalReachesTurn({ nextRuntimeMode: sent.nextRuntimeMode }, sent.text)).toBe(sent.reaches);
++});
+diff --git a/packages/client-runtime/src/state/keptAccessMode.ts b/packages/client-runtime/src/state/keptAccessMode.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..739dc4be0e3f33730c0f2f93cc9639bb87ca600a
+--- /dev/null
++++ b/packages/client-runtime/src/state/keptAccessMode.ts
+@@ -0,0 +1,54 @@
++import { parseGoalCommand } from "@t3tools/contracts/orchestrationV2";
++import { isRuntimeModeAbove, type RuntimeMode } from "@t3tools/contracts/providerPolicy";
++import { mSource, msg } from "gt-i18n";
++import type { M } from "gt-i18n";
++
++/** The mode last chosen for a started thread: the one kept for its next message, else its own. */
++export const chosenRuntimeMode = (thread: {
++  readonly runtimeMode: RuntimeMode;
++  readonly nextRuntimeMode?: RuntimeMode | undefined;
++}): RuntimeMode => thread.nextRuntimeMode ?? thread.runtimeMode;
++
++/**
++ * Whether a mode captured with a message still has to be set. Beside a kept choice only a stricter
++ * one has: the capture can be older than that choice, which it must not take back.
++ */
++export const changesRuntimeMode = (
++  thread: Parameters<typeof chosenRuntimeMode>[0],
++  captured: RuntimeMode,
++): boolean =>
++  thread.nextRuntimeMode === undefined
++    ? captured !== thread.runtimeMode
++    : isRuntimeModeAbove(thread.nextRuntimeMode, captured);
++
++/** Whether `shown` is stricter than what the started thread has, so its turn does not have it. */
++export const isRuntimeModeAhead = (
++  thread: { readonly runtimeMode: RuntimeMode } | null | undefined,
++  shown: RuntimeMode,
++): boolean => thread != null && isRuntimeModeAbove(thread.runtimeMode, shown);
++
++/**
++ * Whether a text still goes to the running turn beside a kept choice: a goal command, which only
++ * stops that turn and then runs in the kept mode. Sent as "queue" it would wait for the goal's end.
++ */
++export const goalReachesTurn = (
++  thread: { readonly nextRuntimeMode?: RuntimeMode | undefined } | null | undefined,
++  text: string,
++): boolean => thread?.nextRuntimeMode !== undefined && parseGoalCommand({ text }) !== null;
++
++/** Says of the shown mode that it holds only from the next message on. */
++export const labelRuntimeModeAhead = <
++  Option extends { readonly mode: RuntimeMode; readonly label: string },
++>(
++  options: ReadonlyArray<Option>,
++  shown: RuntimeMode,
++  resolve: M = mSource,
++): ReadonlyArray<Option> =>
++  options.map((option) =>
++    option.mode === shown
++      ? {
++          ...option,
++          label: resolve(msg`${{ mode: resolve(option.label) }} from your next message`),
++        }
++      : option,
++  );
+diff --git a/packages/client-runtime/src/state/models.ts b/packages/client-runtime/src/state/models.ts
+index 3acf5183a746a9bc8a008886d23b683444dc01fe..ba08feb3d1da18689d216e004bbd3cdf6adf5ed1 100644
+--- a/packages/client-runtime/src/state/models.ts
++++ b/packages/client-runtime/src/state/models.ts
+@@ -215,8 +215,9 @@ export interface EnvironmentThreadShell {
+   readonly title: string;
+   readonly providerInstanceId: ProviderInstanceId;
+   readonly modelSelection: OrchestrationV2ThreadShell["modelSelection"];
+   readonly runtimeMode: OrchestrationV2ThreadShell["runtimeMode"];
++  readonly nextRuntimeMode?: OrchestrationV2ThreadShell["nextRuntimeMode"];
+   readonly interactionMode: OrchestrationV2ThreadShell["interactionMode"];
+   readonly branch: string | null;
+   readonly worktreePath: string | null;
+   readonly lineage: OrchestrationV2ThreadShell["lineage"];
+@@ -405,8 +406,9 @@ export function presentThreadShell(
+         : thread.title,
+     providerInstanceId: thread.providerInstanceId,
+     modelSelection: thread.modelSelection,
+     runtimeMode: thread.runtimeMode,
++    ...(thread.nextRuntimeMode ? { nextRuntimeMode: thread.nextRuntimeMode } : {}),
+     interactionMode: thread.interactionMode,
+     branch: thread.branch,
+     worktreePath: thread.worktreePath,
+     pullRequests,
+diff --git a/packages/client-runtime/src/state/resumeThread.test.ts b/packages/client-runtime/src/state/resumeThread.test.ts
+index f948204a655b01d75dad0cf43806c53d60ce611a..52f7d5ad883791cfe211c83f332885e815027052 100644
+--- a/packages/client-runtime/src/state/resumeThread.test.ts
++++ b/packages/client-runtime/src/state/resumeThread.test.ts
+@@ -73,8 +73,17 @@ describe("resumeThread", () => {
+       "startTurn",
+     ]);
+   });
+ 
++  it("leaves a stricter mode kept for the next message to the server", async () => {
++    const { calls, base } = setup();
++    const thread = { ...base.thread, nextRuntimeMode: "approval-required" } as const;
++    const older = { thread, runtimeMode: "auto" } as const;
++    await resumeThread({ ...base, ...older, resumableRunId: runId, queueHeld: false });
++
++    expect(calls.map((call) => call.command)).toEqual(["startTurn"]);
++  });
++
+   it("resumes a held queue directly when no run needs continuing", async () => {
+     const { calls, base } = setup();
+     await resumeThread({ ...base, resumableRunId: null, queueHeld: true });
+ 
+diff --git a/packages/client-runtime/src/state/resumeThread.ts b/packages/client-runtime/src/state/resumeThread.ts
+index 3c907a9a7b6f6c1f6a770dbcf82d111b03330f46..64bbad229b0fa923d38bf24360880c2849d818c3 100644
+--- a/packages/client-runtime/src/state/resumeThread.ts
++++ b/packages/client-runtime/src/state/resumeThread.ts
+@@ -3,8 +3,9 @@ import type {
+   SetThreadInteractionModeInput,
+   SetThreadRuntimeModeInput,
+   StartThreadTurnInput,
+ } from "../operations/index.ts";
++import { changesRuntimeMode } from "./keptAccessMode.ts";
+ import type { AtomCommandResult } from "./runtime.ts";
+ import type { EnvironmentId, MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+ import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
+@@ -19,8 +20,9 @@ export async function resumeThread<E>(input: {
+   readonly thread: {
+     readonly environmentId: EnvironmentId;
+     readonly id: ThreadId;
+     readonly runtimeMode: RuntimeMode;
++    readonly nextRuntimeMode?: RuntimeMode | undefined;
+     readonly interactionMode: ProviderInteractionMode;
+   };
+   readonly resumableRunId: RunId | null;
+   readonly queueHeld: boolean;
+@@ -38,9 +40,9 @@ export async function resumeThread<E>(input: {
+   const environmentId = thread.environmentId;
+   // The server holds the queue behind a stopped or usage-limited run until that run is continued.
+   if (input.resumableRunId !== null) {
+     // A turn on an existing thread runs with the thread's saved modes, not the turn's.
+-    if (runtimeMode !== thread.runtimeMode) {
++    if (changesRuntimeMode(thread, runtimeMode)) {
+       const saved = await input.setRuntimeMode({
+         environmentId,
+         input: { threadId: thread.id, runtimeMode, createdAt },
+       });
+diff --git a/packages/client-runtime/src/state/threadWorkflows.ts b/packages/client-runtime/src/state/threadWorkflows.ts
+index 67bc56abef3d121f699eae485c0c79065f83b2cb..6bbeb6b756e99690496b5ee0534737ba70bd1959 100644
+--- a/packages/client-runtime/src/state/threadWorkflows.ts
++++ b/packages/client-runtime/src/state/threadWorkflows.ts
+@@ -189,8 +189,10 @@ export function threadCanSteer(
+ ): boolean {
+   const turns = projection && resolveThreadProviderSession(projection)?.capabilities.turns;
+   // A steer submitted before the session attaches can wait for its provider turn.
+   if (turns && !supportsSteering(turns)) return false;
++  // The server queues it: the turn does not have the stricter mode chosen for the next message.
++  if (projection?.thread.nextRuntimeMode !== undefined) return false;
+   const turnItems = projection?.turnItems;
+   if (
+     input.stopRequested ??
+     (turnItems !== undefined && runStopRequested({ turnItems }, input.activeRunId))
+@@ -252,9 +254,12 @@ export function deriveThreadQueueWorkflowState(
+ ): ThreadQueueWorkflowState {
+   const activeRun = resolveActiveThreadRun(projection);
+   const session = resolveThreadProviderSession(projection, activeRun);
+   const capabilities = session?.capabilities.turns;
+-  const canSteer = capabilities !== undefined && supportsSteering(capabilities);
++  const canSteer =
++    capabilities !== undefined &&
++    supportsSteering(capabilities) &&
++    projection.thread.nextRuntimeMode === undefined;
+   const activeMessage =
+     activeRun === null
+       ? undefined
+       : projection.messages.find((message) => message.id === activeRun.userMessageId);
+diff --git a/packages/client-runtime/src/state/threads.ts b/packages/client-runtime/src/state/threads.ts
+index 9291d211f0bfd733fa1ccabaa08bdc7d61c28798..021e3d2eae0fbebd27deb65727a58922473b33df 100644
+--- a/packages/client-runtime/src/state/threads.ts
++++ b/packages/client-runtime/src/state/threads.ts
+@@ -35,8 +35,9 @@ export { threadErrorText } from "./environmentThreads.ts";
+ export * as EnvironmentThreads from "./environmentThreads.ts";
+ export * as ThreadCommandQueue from "./threadCommandQueue.ts";
+ export * as ThreadShellUpdates from "./threadShellUpdates.ts";
+ export * from "./accessModePicks.ts";
++export * from "./keptAccessMode.ts";
+ export * from "./archivedThreads.ts";
+ export * from "./checkpointDiff.ts";
+ export * as BoundedThreadSnapshotLoader from "./boundedThreadSnapshotHttp.ts";
+ export * as ThreadHistoryController from "./threadHistoryController.ts";
+diff --git a/packages/contracts/src/orchestrationV2.ts b/packages/contracts/src/orchestrationV2.ts
+index 5eefc1b016fdb04a1c21030c35f5788c0128217a..36f1d3b2fd5325e21b243aaa0a23fb8ed4311d0e 100644
+--- a/packages/contracts/src/orchestrationV2.ts
++++ b/packages/contracts/src/orchestrationV2.ts
+@@ -627,8 +627,10 @@ export const OrchestrationV2AppThread = Schema.Struct({
+   title: TrimmedNonEmptyString,
+   providerInstanceId: ProviderInstanceId,
+   modelSelection: ModelSelection,
+   runtimeMode: RuntimeMode,
++  /** A stricter mode chosen while the session could not change its own; the next run starts in it. */
++  nextRuntimeMode: Schema.optional(RuntimeMode),
+   interactionMode: ProviderInteractionMode,
+   branch: Schema.NullOr(GitRefName),
+   worktreePath: Schema.NullOr(NonBlankString),
+   linkedPullRequest: Schema.optional(Schema.NullOr(ThreadLinkedPullRequest)),
+@@ -2863,8 +2865,9 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
+   title: Schema.String,
+   providerInstanceId: ProviderInstanceId,
+   modelSelection: ModelSelection,
+   runtimeMode: RuntimeMode,
++  nextRuntimeMode: OrchestrationV2AppThread.fields.nextRuntimeMode,
+   interactionMode: ProviderInteractionMode,
+   branch: Schema.NullOr(GitRefName),
+   worktreePath: Schema.NullOr(NonBlankString),
+   linkedPullRequest: Schema.optional(Schema.NullOr(ThreadLinkedPullRequest)),
+@@ -2975,8 +2978,9 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
+   title: Schema.optionalKey(OrchestrationV2ThreadShell.fields.title),
+   providerInstanceId: Schema.optionalKey(OrchestrationV2ThreadShell.fields.providerInstanceId),
+   modelSelection: Schema.optionalKey(OrchestrationV2ThreadShell.fields.modelSelection),
+   runtimeMode: Schema.optionalKey(OrchestrationV2ThreadShell.fields.runtimeMode),
++  nextRuntimeMode: OrchestrationV2ThreadShell.fields.nextRuntimeMode,
+   interactionMode: Schema.optionalKey(OrchestrationV2ThreadShell.fields.interactionMode),
+   branch: Schema.optionalKey(OrchestrationV2ThreadShell.fields.branch),
+   worktreePath: Schema.optionalKey(OrchestrationV2ThreadShell.fields.worktreePath),
+   linkedPullRequest: OrchestrationV2ThreadShell.fields.linkedPullRequest,
+diff --git a/packages/contracts/src/orchestrationV2ShellWire.ts b/packages/contracts/src/orchestrationV2ShellWire.ts
+index 9a17225238bda4dfaf4071e8da2d17755de43f6b..38effdc15e5815275372993f9387376216eacfe9 100644
+--- a/packages/contracts/src/orchestrationV2ShellWire.ts
++++ b/packages/contracts/src/orchestrationV2ShellWire.ts
+@@ -59,8 +59,9 @@ export const THREAD_SHELL_WIRE_POLICY = {
+   title: "keep",
+   providerInstanceId: "derived",
+   modelSelection: "keep",
+   runtimeMode: { default: "full-access" },
++  nextRuntimeMode: "keep",
+   interactionMode: { default: "default" },
+   branch: "null",
+   worktreePath: "null",
+   linkedPullRequest: "keep",
+diff --git a/packages/provider-core/src/server/subagentProjection.ts b/packages/provider-core/src/server/subagentProjection.ts
+index 120ee151749613e5c69075ae3e8aa72214a08c92..ce46d4d0eb2cda4e22d6b0dea45c6fbad08eb34b 100644
+--- a/packages/provider-core/src/server/subagentProjection.ts
++++ b/packages/provider-core/src/server/subagentProjection.ts
+@@ -61,15 +61,17 @@ export function makeSubagentChildThread(input: {
+   readonly createdBy: OrchestrationV2Actor;
+   readonly creationSource: OrchestrationV2CreationSource;
+ }): OrchestrationV2AppThread {
+   // The remote parent delegated the parent thread, and an agent launched it, not its subagents.
+-  // Nor does a subagent take part in its parent's move, or join its group.
++  // Nor does a subagent take part in its parent's move, or join its group. A mode kept for the
++  // parent's next message is the parent's alone: it can be wider than the subagent's.
+   const {
+     delegatedFrom: _delegatedFrom,
+     launchedFrom: _launchedFrom,
+     handoff: _handoff,
+     movedFrom: _movedFrom,
+     group: _group,
++    nextRuntimeMode: _nextRuntimeMode,
+     ...inherited
+   } = input.parentThread;
+   return {
+     ...inherited,

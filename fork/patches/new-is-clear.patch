@@ -1,0 +1,319 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 15:47:49 +0000
+Subject: [PATCH] web, mobile: "/new" and "/reset" start a fresh session as
+ "/clear" does, for Claude
+
+Intent: "/new" and "/reset" are Claude Code's own other names for "/clear". The app knew only "/clear" and sent the others on as a message: Claude forgot the conversation, and the thread showed no sign of it. In a Claude thread they now do what the app's "/clear" does, with the line that says a fresh session starts. With text behind one of the three, Claude also forgets, and takes the text as a name for the old conversation, so it was lost as a message: the text now stays in the message field, and the next Enter sends it into the fresh session. For every other provider only "/clear" alone is the command, as before; Codex takes "/new" as plain text and forgets nothing. Not covered: such a text sent by a schedule, the command line or another agent.
+
+Kind: temporary. Goes when upstream treats Claude's other names for "/clear" as "/clear".
+
+Check: apps/web/src/components/chat/newIsClear.browser.test.tsx, packages/shared/src/composerTrigger.test.ts, packages/client-runtime/src/state/composerDispatch.test.ts
+Fork-Patch: new-is-clear.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/mobile-nitro/src/features/thread/Composer.tsx b/apps/mobile-nitro/src/features/thread/Composer.tsx
+index 6352bc49c80d9c4e1203760be830ae2bc2cd0492..aa8a1fc4166e3e26c08398cf5293d70f54be2cd1 100644
+--- a/apps/mobile-nitro/src/features/thread/Composer.tsx
++++ b/apps/mobile-nitro/src/features/thread/Composer.tsx
+@@ -67,5 +67,5 @@ import {
+ import {
+   type ComposerTrigger,
+-  isClearComposerCommand,
++  clearComposerCommandRest,
+   isForkComposerCommand,
+   isTriggerAtPromptStart,
+@@ -1278,4 +1278,5 @@ export const Composer = memo(function Composer(props: {
+     fork: local.handlesFork,
+     freshSession: local.offersFreshSession && !redirectsApproval,
++    driver: local.provider?.driver,
+   });
+   const presentation = resolveComposerSendPresentation(
+@@ -1376,4 +1377,5 @@ export const Composer = memo(function Composer(props: {
+       }
+     }
++    const clearRest = clearComposerCommandRest(text, local.provider?.driver);
+     if (
+       threadCommand &&
+@@ -1381,8 +1383,9 @@ export const Composer = memo(function Composer(props: {
+       sending.length === 0 &&
+       records.length === 0 &&
+-      isClearComposerCommand(text)
++      clearRest !== null
+     ) {
+       setFreshSessionPending(composerKey, true);
+       clearDraft();
++      replaceDraft(clearRest);
+       return;
+     }
+diff --git a/apps/mobile/src/features/threads/ThreadComposer.tsx b/apps/mobile/src/features/threads/ThreadComposer.tsx
+index 215ff6ee588bbcb514641bee0e083a6be5dcb834..7af8e8f0ffab69c2a6896b2142b0cdea2c7a3279 100644
+--- a/apps/mobile/src/features/threads/ThreadComposer.tsx
++++ b/apps/mobile/src/features/threads/ThreadComposer.tsx
+@@ -433,4 +433,5 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
+     fork: handlesFork && draftContext === undefined,
+     freshSession: props.onFreshSession !== undefined && draftContext === undefined,
++    driver: selectedProviderStatus?.driver,
+   });
+   const sendPresentation = resolveComposerSendPresentation(
+diff --git a/apps/mobile/src/state/use-thread-composer-state.ts b/apps/mobile/src/state/use-thread-composer-state.ts
+index 6bd27d55a6fe53e3a1f8040eb98e3a7fe19fc884..fbfac0ef24bc0bcaf0de0de6c4fd7b851187f69f 100644
+--- a/apps/mobile/src/state/use-thread-composer-state.ts
++++ b/apps/mobile/src/state/use-thread-composer-state.ts
+@@ -114,5 +114,5 @@ import {
+   useComposerDraftSettings,
+ } from "./use-composer-drafts";
+-import { isClearComposerCommand, parseSideChatCommand } from "@t3tools/shared/composerTrigger";
++import { clearComposerCommandRest, parseSideChatCommand } from "@t3tools/shared/composerTrigger";
+ import { orchestrationV2WorktreePending } from "@t3tools/shared/orchestrationV2ThreadError";
+ import {
+@@ -856,4 +856,8 @@ export function useThreadComposerState(input: {
+       return null;
+     }
++    const provider = serverConfig?.providers.find(
++      (entry) => entry.instanceId === modelSelection.instanceId,
++    );
++    const clearRest = clearComposerCommandRest(text, provider?.driver);
+     // A redirect's text answers its approval, so /clear there is that text, not the command.
+     if (
+@@ -863,8 +867,9 @@ export function useThreadComposerState(input: {
+       attachments.length === 0 &&
+       draft.context === undefined &&
+-      isClearComposerCommand(text)
++      clearRest !== null
+     ) {
+       setFreshSessionPending(threadKey, true);
+       clearComposerDraftContent(threadKey);
++      setComposerDraftText(threadKey, clearRest);
+       return null;
+     }
+@@ -874,7 +879,4 @@ export function useThreadComposerState(input: {
+       return null;
+     }
+-    const provider = serverConfig?.providers.find(
+-      (entry) => entry.instanceId === modelSelection.instanceId,
+-    );
+     const feedbackCommand =
+       attachments.length === 0 && provider?.driver === "codex"
+diff --git a/apps/web/src/components/chat/ChatComposer.tsx b/apps/web/src/components/chat/ChatComposer.tsx
+index 4b82d445eae8c96babe9a62a004e643114cc499a..662a24d39971293376d85ac527cc44949e8caae3 100644
+--- a/apps/web/src/components/chat/ChatComposer.tsx
++++ b/apps/web/src/components/chat/ChatComposer.tsx
+@@ -3618,4 +3618,5 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+       !composerDraftHasNonPromptContent(composerDraft),
+     freshSession: props.onFreshSession !== undefined,
++    driver: selectedProvider,
+   });
+   // `/feedback` runs with a pending reply too, which then stays in the bar.
+diff --git a/apps/web/src/components/chat/newIsClear.browser.test.tsx b/apps/web/src/components/chat/newIsClear.browser.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..a93f7cf45147aaff4b93f10166058d06775908a3
+--- /dev/null
++++ b/apps/web/src/components/chat/newIsClear.browser.test.tsx
+@@ -0,0 +1,89 @@
++import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
++import type * as Context from "effect/Context";
++import { expect, it, vi } from "vite-plus/test";
++import { cdp, page, userEvent } from "vite-plus/test/browser";
++
++// Loads the lazy chat route before the test's own time starts.
++import "~/components/ChatView";
++import "~/index.css";
++import {
++  CLAUDE_PROVIDER,
++  CODEX_PROVIDER,
++  ENVIRONMENT_ID,
++  dispatchedCommands,
++  installFakeEnvironment,
++  threadWithHistory,
++  type FakeDriver,
++} from "../../../test/fakeEnvironment";
++import { openApp } from "../../../test/openApp";
++
++// The socket is the only fake layer, as in upstream's own tests of the whole app.
++// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- the fake environment is reached only so.
++vi.mock(
++  "../../../../../packages/client-runtime/src/connection/driver.ts",
++  async (importOriginal) => {
++    const [actual, { fakeDriver }, Layer] = await Promise.all([
++      importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
++      import("../../../test/fakeEnvironment"),
++      import("effect/Layer"),
++    ]);
++    return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
++  },
++);
++
++const CLAUDE = { instanceId: ProviderInstanceId.make("claudeAgent"), model: "claude-opus-4-6" };
++
++async function openWith(name: string, model?: typeof CLAUDE) {
++  await page.viewport(1400, 900);
++  const thread = threadWithHistory(name, 1, model);
++  const environment = installFakeEnvironment([thread], {
++    acceptCommands: true,
++    providers: [CODEX_PROVIDER, CLAUDE_PROVIDER],
++  });
++  const app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
++  await expect.element(page.getByText(`Answer 0 for ${name}.`)).toBeVisible();
++  return {
++    send: async (text: string) => {
++      await userEvent.click(page.getByTestId("composer-editor"));
++      await cdp().send("Input.insertText", { text });
++      await userEvent.keyboard("{Enter}");
++    },
++    [Symbol.asyncDispose]: async () => {
++      await app[Symbol.asyncDispose]();
++      environment[Symbol.dispose]();
++    },
++  };
++}
++const sent = () =>
++  dispatchedCommands().flatMap((command) =>
++    command.type === "message.dispatch"
++      ? [{ text: command.text, fresh: command.freshContext }]
++      : [],
++  );
++const announced = page.getByText("Your next message starts a fresh session");
++
++it.each(["/new", "/reset"])("%s starts a fresh session as /clear does", async (typed) => {
++  await using app = await openWith(`claude${typed.slice(1)}`, CLAUDE);
++  await app.send(typed);
++  await expect.element(announced).toBeVisible();
++  expect(sent()).toEqual([]);
++  await app.send("hello");
++  await vi.waitFor(() => expect(sent()).toEqual([{ text: "hello", fresh: true }]));
++});
++
++it("keeps the text behind /new for the fresh session, and sends it only then", async () => {
++  await using app = await openWith("claude-new-text", CLAUDE);
++  await app.send("/new fix the bug");
++  await expect.element(announced).toBeVisible();
++  const editor = page.getByTestId("composer-editor");
++  await expect.poll(() => editor.element().textContent).toBe("fix the bug");
++  expect(sent()).toEqual([]);
++  await userEvent.keyboard("{Enter}");
++  await vi.waitFor(() => expect(sent()).toEqual([{ text: "fix the bug", fresh: true }]));
++});
++
++it("still sends /new to a provider that takes it as text", async () => {
++  await using app = await openWith("codex-new");
++  await app.send("/new");
++  await vi.waitFor(() => expect(sent().map(({ text }) => text)).toEqual(["/new"]));
++});
+diff --git a/apps/web/src/components/chat/useComposerSend.ts b/apps/web/src/components/chat/useComposerSend.ts
+index c7567dbf1a2f7b308b0da06ec0384ba2a57239b0..96d1771fb7c9d53bace8190ff17462b39744297b 100644
+--- a/apps/web/src/components/chat/useComposerSend.ts
++++ b/apps/web/src/components/chat/useComposerSend.ts
+@@ -5,5 +5,5 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+ 
+ import {
+-  isClearComposerCommand,
++  clearComposerCommandRest,
+   isForkComposerCommand,
+   parseSideChatCommand,
+@@ -1054,8 +1054,13 @@ export function useComposerSend(input: ComposerSendInput) {
+       composerEnvironmentContexts.length === 0 &&
+       replyTo === null;
+-    if (freshSessionAvailable && composerHoldsOnlyText && isClearComposerCommand(trimmed)) {
++    const clearRest =
++      freshSessionAvailable && composerHoldsOnlyText
++        ? clearComposerCommandRest(trimmed, ctxSelectedProvider)
++        : null;
++    if (clearRest !== null) {
+       armFreshSession(routeThreadKey);
+       clearComposerDraftContent(composerDraftTarget);
+-      writeToEditor("");
++      setComposerDraftPrompt(composerDraftTarget, clearRest);
++      writeToEditor(clearRest);
+       return;
+     }
+diff --git a/packages/client-runtime/src/state/composerDispatch.test.ts b/packages/client-runtime/src/state/composerDispatch.test.ts
+index 959bcee9b71ae2eb5053fb7fddc07d977d7644df..f823074fa1115670f7b0bc02d3c11da13c3168a8 100644
+--- a/packages/client-runtime/src/state/composerDispatch.test.ts
++++ b/packages/client-runtime/src/state/composerDispatch.test.ts
+@@ -70,4 +70,6 @@ it("treats only the commands the composer runs itself as local", () => {
+     expect(composerRunsDraftLocally({ ...none, text })).toBe(false);
+   }
++  expect(composerRunsDraftLocally({ ...all, text: "/new", driver: "claudeAgent" })).toBe(true);
++  expect(composerRunsDraftLocally({ ...all, text: "/new", driver: "codex" })).toBe(false);
+   expect(composerRunsDraftLocally({ ...all, text: "fix the bug" })).toBe(false);
+   expect(composerRunsDraftLocally({ ...all, holdsOnlyText: false, text: "/clear" })).toBe(false);
+diff --git a/packages/client-runtime/src/state/composerDispatch.ts b/packages/client-runtime/src/state/composerDispatch.ts
+index 33fdeb705d9c29b8d7f3633236f1bf05367bb04c..ad8b245e0264ff215f6faf0516f483f9ad80e890 100644
+--- a/packages/client-runtime/src/state/composerDispatch.ts
++++ b/packages/client-runtime/src/state/composerDispatch.ts
+@@ -1,4 +1,4 @@
+ import {
+-  isClearComposerCommand,
++  clearComposerCommandRest,
+   isForkComposerCommand,
+   parseSideChatCommand,
+@@ -76,4 +76,6 @@ export function composerRunsDraftLocally(input: {
+   readonly codexFeedback: boolean;
+   readonly freshSession: boolean;
++  /** The selected provider's driver; Claude has more names for `/clear`. */
++  readonly driver?: string | null | undefined;
+   readonly fork: boolean;
+ }): boolean {
+@@ -85,5 +87,5 @@ export function composerRunsDraftLocally(input: {
+     (input.codexFeedback && parseCodexFeedbackCommand(commandText) !== null) ||
+     (input.fork && isForkComposerCommand(commandText)) ||
+-    (input.freshSession && isClearComposerCommand(commandText))
++    (input.freshSession && clearComposerCommandRest(commandText, input.driver) !== null)
+   );
+ }
+diff --git a/packages/shared/src/composerTrigger.test.ts b/packages/shared/src/composerTrigger.test.ts
+index 4b2f6c5d6033a1ea5df9a9027bae7e91ee79138b..15508a286a687d2aa89fd82affff8ac4d0d3cbf0 100644
+--- a/packages/shared/src/composerTrigger.test.ts
++++ b/packages/shared/src/composerTrigger.test.ts
+@@ -5,4 +5,5 @@ import { describe, expect, it } from "vite-plus/test";
+ 
+ import {
++  clearComposerCommandRest,
+   detectComposerTrigger,
+   parseSideChatCommand,
+@@ -319,2 +320,22 @@ describe("parseSideChatCommand", () => {
+   });
+ });
++
++describe("clearComposerCommandRest", () => {
++  it.each([
++    ["/clear", "codex", ""],
++    ["/clear", undefined, ""],
++    ["/clear", "claudeAgent", ""],
++    ["/new", "claudeAgent", ""],
++    [" /Reset ", "claudeAgent", ""],
++    ["/new fix the bug\nin two files", "claudeAgent", "fix the bug\nin two files"],
++    ["/clear old name", "claudeAgent", "old name"],
++    // Other providers get these as text, and forget nothing.
++    ["/new", "codex", null],
++    ["/clear old name", "codex", null],
++    ["/newer", "claudeAgent", null],
++    ["/new-thing", "claudeAgent", null],
++    ["use /new", "claudeAgent", null],
++  ])("%j to %s leaves %j", (text, driver, rest) => {
++    expect(clearComposerCommandRest(text, driver)).toBe(rest);
++  });
++});
+diff --git a/packages/shared/src/composerTrigger.ts b/packages/shared/src/composerTrigger.ts
+index b117d8fd0a15865739c7f4de8cc03deda8da46de..7024ccf1b61a603c229c39b1c7a348151972537a 100644
+--- a/packages/shared/src/composerTrigger.ts
++++ b/packages/shared/src/composerTrigger.ts
+@@ -251,7 +251,14 @@ export function isSlashCommand(message: {
+ }
+ 
+-/** `/clear` as the whole message arms a fresh session instead of sending. */
+-export function isClearComposerCommand(text: string): boolean {
+-  return /^\/clear\s*$/i.test(text.trim());
++/**
++ * What is left of a message that arms a fresh session instead of being sent, else null: `/clear`
++ * alone. Claude forgets the conversation for `/new` and `/reset` too, and with a text behind.
++ */
++export function clearComposerCommandRest(text: string, driver?: string | null): string | null {
++  const command = /^\/(clear|new|reset)(?:\s+([^]*))?$/i.exec(text.trim());
++  if (command === null) return null;
++  const rest = command[2] ?? "";
++  if (driver === "claudeAgent") return rest;
++  return command[1]?.toLowerCase() === "clear" && rest === "" ? "" : null;
+ }
+ 
