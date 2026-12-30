@@ -1,6 +1,11 @@
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { resolveChangeRequestLinkTarget } from "@t3tools/client-runtime/change-request-links";
-import { type AtomCommandResult, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import {
+  type AtomCommandResult,
+  isEnvironmentRpcUnavailable,
+  runAtomCommand,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import {
   changeRequestTerminologyFor,
   createVcsStatusRevalidationAtomFamily,
@@ -213,10 +218,12 @@ async function mutate<T>(
           execute,
         );
   if (AsyncResult.isFailure(result)) {
-    showFailure(
-      failureMessage(result, m(msg("Git action failed."))),
-      gitActionDoneTitle(result, m) ?? undefined,
-    );
+    const message = failureMessage(result, m(msg("Git action failed.")));
+    const error = squashAtomCommandFailure(result);
+    // Without an answer it may have worked, so nothing says that it failed.
+    if (isEnvironmentRpcUnavailable(error) && error.outcomeUnknown === true)
+      void showAlert(message, "");
+    else showFailure(message, gitActionDoneTitle(result, m) ?? undefined);
     return null;
   }
   return result.value;
