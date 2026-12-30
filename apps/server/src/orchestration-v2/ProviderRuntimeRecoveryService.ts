@@ -60,6 +60,7 @@ import {
   rosterTaskOfItem,
   withRosterTask,
 } from "./RestartBackgroundNote.ts";
+import { withRestartNotice } from "./restartNotice.ts";
 
 export class ProviderRuntimeRecoveryError extends Schema.TaggedError<ProviderRuntimeRecoveryError>()(
   "ProviderRuntimeRecoveryError",
@@ -1411,6 +1412,16 @@ export const make = Effect.gen(function* () {
             },
           ]
         : [];
+      const toldEvents = yield* withRestartNotice({
+        events,
+        effects,
+        projection,
+        outbox,
+        projections,
+        noticeId: (runId) => ids.derive.runSignalTurnItem({ runId, signal: "server-recovery" }),
+        allocateEventId,
+        now,
+      });
       const stoppedSessions = projection.providerSessions.filter(
         (candidate) => candidate.status !== "stopped" && candidate.status !== "error",
       ).length;
@@ -1442,7 +1453,7 @@ export const make = Effect.gen(function* () {
             threadId: projection.thread.id,
             commandType: "provider-runtime.reconcile",
             acceptedAt: now,
-            events: events.map((event, index) =>
+            events: toldEvents.map((event, index) =>
               index < cutRunEventCount ? event : { ...event, cleanup: true as const },
             ),
             effects,

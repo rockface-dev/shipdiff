@@ -20,6 +20,7 @@ import type {
 import * as ServerSettings from "../serverSettings.ts";
 import { originalTaskId } from "./captain.ts";
 import { isPromptCacheWarm } from "./IdleCompaction.ts";
+import { MAX_CONTINUATION_CHAIN } from "./restartLane.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import {
   type BackgroundWorkLossCause,
@@ -40,7 +41,6 @@ import {
 const CONTINUE_PROMPT =
   "Continue where you left off. Your last turn was cut short, so a command or other action it started may have finished or may still be running. Before you repeat one that changes state, confirm it did not take effect and is not still running; if you cannot tell, say so instead of repeating it.";
 
-const MAX_CONTINUATION_CHAIN = 3;
 const CONTINUATION_LOOP_WINDOW_MS = 5 * 60 * 1_000;
 
 export function restartContinuationBlocked(

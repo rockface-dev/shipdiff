@@ -13,6 +13,7 @@ import {
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { isRestartNotice } from "@t3tools/client-runtime/contract-labels";
 import { splitThreadNames } from "@t3tools/client-runtime/thread-origin";
 import { useSyncLayout } from "@legendapp/list/react";
 import { Link } from "@tanstack/react-router";
@@ -481,7 +482,10 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       ? splitThreadNames(previewText, relatedThreads)
       : { parts: [previewText], unnamed: relatedThreads };
   // Every name in the label is a link, so none may be cut off.
-  const wrapLabel = labelUncut || threadNames.parts.length > 1;
+  const wrapLabel =
+    labelUncut ||
+    threadNames.parts.length > 1 ||
+    (item?.type === "system_notice" && isRestartNotice(item.message));
   const selectableLabel = labelUncut || opensFileName;
   const commandNotice =
     !wrapLabel && item?.type === "notification" && item.summary === previewText

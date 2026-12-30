@@ -35,6 +35,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import type * as Statement from "effect/sql/Statement";
 
 import { forkParked } from "../serverActivation.ts";
+import { type RestartClaim, restartClaimable } from "./restartLane.ts";
 
 export const OrchestrationEffectRequestV2 = Schema.Union([
   Schema.Struct({
@@ -178,7 +179,7 @@ export const PROCESS_BOUND_EFFECT_TYPES = [
   "runtime-request.respond",
 ] as const satisfies ReadonlyArray<OrchestrationEffectRequestV2["type"]>;
 
-export const EFFECT_LANES = ["control", "turns", "titles", "housekeeping"] as const;
+export const EFFECT_LANES = ["control", "turns", "restarts", "titles", "housekeeping"] as const;
 export type EffectLane = (typeof EFFECT_LANES)[number];
 
 // Each lane has its own worker pool, so a wedged provider turn cannot starve a Stop or a cleanup.
@@ -193,7 +194,7 @@ const EFFECT_LANE_BY_TYPE: Record<OrchestrationEffectRequestV2["type"], EffectLa
   "provider-turn.start": "turns",
   "provider-turn.restart": "turns",
   "provider-turn.steer": "turns",
-  "provider-runtime.continue": "turns",
+  "provider-runtime.continue": "restarts",
   "thread-title.generate": "titles",
   "checkpoint.capture": "housekeeping",
   "scheduled-tasks.cleanup": "housekeeping",
@@ -210,6 +211,7 @@ const EFFECT_TYPES_BY_LANE: Record<
   const grouped: Record<EffectLane, Array<OrchestrationEffectRequestV2["type"]>> = {
     control: [],
     turns: [],
+    restarts: [],
     titles: [],
     housekeeping: [],
   };
@@ -287,6 +289,7 @@ const isEffectOutboxError = Schema.is(EffectOutboxError);
 export interface ClaimOptions {
   readonly lane?: EffectLane;
   readonly delegateFilter?: "foreground" | readonly [string, string | null][] | undefined;
+  readonly restartClaim?: RestartClaim | undefined;
 }
 
 export interface EffectOutboxV2Shape {
@@ -427,6 +430,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
     const available = {
       control: yield* Queue.dropping<void>(64),
       turns: yield* Queue.dropping<void>(64),
+      restarts: yield* Queue.dropping<void>(64),
       titles: yield* Queue.dropping<void>(64),
       housekeeping: yield* Queue.dropping<void>(64),
     } satisfies Record<EffectLane, Queue.Queue<void>>;
@@ -480,7 +484,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
     // Retry backoff must block later effects so turns cannot race a pending rollback.
     const claimableCandidatePredicate = (
       availableBefore?: string,
-      excludeRestartContinuations = false,
+      restartClaim?: RestartClaim,
       lane?: EffectLane,
       delegateFilter?: ClaimOptions["delegateFilter"],
     ) =>
@@ -491,6 +495,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             : sql`candidate.available_at <= ${availableBefore}`
         }
         AND candidate.status = 'pending'
+        AND ${restartClaimable(sql, restartClaim, availableBefore)}
         AND ${
           delegateFilter
             ? sql`NOT EXISTS (
@@ -544,11 +549,8 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               OR (
                 active.status = 'pending'
                 AND active.rowid < candidate.rowid
-                AND ${
-                  excludeRestartContinuations
-                    ? sql`active.effect_type != 'provider-runtime.continue'`
-                    : sql`1 = 1`
-                }
+                -- It ends by itself once the thread has a newer turn, so it holds nothing up.
+                AND active.effect_type != 'provider-runtime.continue'
               )
             )
             AND (
@@ -918,7 +920,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
       ),
       // The worker polls for the next effect even when there is no work to claim.
       claimNext: Effect.fnUntraced(
-        function* ({ workerId, lane, excludeRestartContinuations = false, delegateFilter }) {
+        function* ({ workerId, lane, excludeRestartContinuations = false, ...filter }) {
           const now = yield* DateTime.now;
           const nowIso = DateTime.formatIso(now);
           const nowMs = DateTime.toEpochMillis(now);
@@ -926,7 +928,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           lastClaimMs = nowMs;
           const eligible = sql`
             FROM orchestration_v2_effect_outbox AS candidate
-            WHERE ${claimableCandidatePredicate(nowIso, excludeRestartContinuations, lane, delegateFilter)}
+            WHERE ${claimableCandidatePredicate(nowIso, filter.restartClaim, lane, filter.delegateFilter)}
               AND ${excludeRestartContinuations ? sql`candidate.effect_type != 'provider-runtime.continue'` : sql`1 = 1`}
           `;
           const first = sql`ORDER BY candidate.available_at, candidate.created_at, candidate.effect_id LIMIT 1`;
@@ -982,7 +984,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           }>`
             SELECT candidate.available_at, candidate.updated_at
             FROM orchestration_v2_effect_outbox AS candidate
-            WHERE ${claimableCandidatePredicate(undefined, false, lane, delegateFilter)}
+            WHERE ${claimableCandidatePredicate(undefined, undefined, lane, delegateFilter)}
             ORDER BY candidate.available_at, candidate.created_at, candidate.effect_id
             LIMIT 1
           `.pipe(NodeSqliteClient.readOnly, Effect.withTracerEnabled(false));
