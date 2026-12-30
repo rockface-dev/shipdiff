@@ -7,6 +7,7 @@ import type { MessageResolver } from "../i18n/messages";
 import { changeRequestTermKind } from "./pullRequest/changeRequestTerm";
 import { useDiffTotalFormat } from "./chat/DiffStatLabel";
 import { ThreadDetailsControl } from "./chat/ThreadDetailsControl";
+import { draftNamesBranch } from "./chat/draftNamesBranch";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import {
   AuthOrchestrationOperateScope,
@@ -2359,7 +2360,7 @@ export default function ThreadGitActionsControl({
     });
   };
   const persistLiveThreadBranch = useEffectEvent((branch: string | null) => {
-    persistThreadBranchSync(branch);
+    if (!draftNamesBranch(activeDraftThread)) persistThreadBranchSync(branch);
   });
 
   const isSelectingWorktreeBase =
