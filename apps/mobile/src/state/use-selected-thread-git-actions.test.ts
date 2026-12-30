@@ -2,6 +2,7 @@ import {
   AuthOrchestrationOperateScope,
   AuthSourceControlWriteScope,
 } from "@t3tools/contracts/auth";
+import { EnvironmentRpcUnavailableError } from "@t3tools/client-runtime/rpc";
 import type { VcsListRefsResult } from "@t3tools/contracts/git";
 import { resolveAutoFeatureBranchName } from "@t3tools/shared/git";
 import * as Cause from "effect/Cause";
@@ -24,7 +25,8 @@ const state = vi.hoisted(() => ({
   actionCwds: [] as (string | null)[],
   repositoryActions: [] as { cwd: string }[],
   metadataRequests: [] as { environmentId: string; branch: string }[],
-  results: [] as { type: string; description?: string }[],
+  results: [] as { type: string; title?: string; description?: string }[],
+  lostReply: null as Error | null,
   afterGitAction: undefined as (() => void) | undefined,
   statusRefreshes: 0,
   readRefs: vi.fn(),
@@ -119,7 +121,10 @@ vi.mock("./vcs", () => ({
         worktree: { path: "/repo-worktree", refName: input.newRefName },
       });
     },
-    pull: async () => AsyncResult.success({ status: "pulled", refName: state.branch }),
+    pull: async () =>
+      state.lostReply
+        ? AsyncResult.failure(Cause.fail(state.lostReply))
+        : AsyncResult.success({ status: "pulled", refName: state.branch }),
   },
   vcsActionManager: {
     track: (_registry: unknown, _target: unknown, _operation: unknown, run: () => unknown) => run(),
@@ -127,6 +132,7 @@ vi.mock("./vcs", () => ({
       (target: { cwd: string | null }) =>
       async (input: { action: string; featureBranch?: boolean }) => {
         state.actionCwds.push(target.cwd);
+        if (state.lostReply) return AsyncResult.failure(Cause.fail(state.lostReply));
         if (input.featureBranch) state.branch = "feature";
         if (input.action === "commit") state.commits += 1;
         if (input.action === "push") state.pushes += 1;
@@ -157,8 +163,25 @@ describe("thread Git mutation permissions", () => {
     state.repositoryActions = [];
     state.metadataRequests = [];
     state.results = [];
+    state.lostReply = null;
     state.afterGitAction = undefined;
     state.statusRefreshes = 0;
+  });
+
+  it("does not call a commit or a pull failed that got no answer", async () => {
+    const message = "The connection dropped before the answer came. Check whether it was done.";
+    state.lostReply = new EnvironmentRpcUnavailableError({
+      environmentId: "environment",
+      message,
+      outcomeUnknown: true,
+    });
+    const actions = useSelectedThreadGitActions();
+    await actions.onRunSelectedThreadGitAction({ action: "commit" });
+    await actions.onPullSelectedThreadBranch();
+    expect(state.results.map(({ title, description }) => [title, description])).toEqual([
+      [message, undefined],
+      [message, undefined],
+    ]);
   });
 
   it.each([false, true])(

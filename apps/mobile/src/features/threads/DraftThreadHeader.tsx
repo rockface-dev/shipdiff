@@ -1,7 +1,12 @@
 import { uuidv4 } from "../../lib/uuid";
 import * as Dialog from "../../components/ui/Dialog";
 import { useNavigation } from "@react-navigation/native";
-import { atomCommandFailureMessage } from "@t3tools/client-runtime/state/runtime";
+import {
+  atomCommandFailureMessage,
+  type AtomCommandResult,
+  isEnvironmentRpcUnavailable,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import { gitActionDoneTitle, vcsActionLabelText } from "@t3tools/client-runtime/state/vcs";
 import { useGT, useMessages } from "gt-react-native";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -45,6 +50,16 @@ export function DraftThreadHeader(props: {
       projectName: props.project.title,
     });
   };
+  const alertFailure = (
+    title: string,
+    result: Extract<AtomCommandResult<unknown, unknown>, { readonly _tag: "Failure" }>,
+  ) => {
+    const error = squashAtomCommandFailure(result);
+    const sentence = atomCommandFailureMessage(result, messages);
+    // Without an answer it may have worked, so nothing says that it failed.
+    if (isEnvironmentRpcUnavailable(error) && error.outcomeUnknown === true) Dialog.alert(sentence);
+    else Dialog.alert(title, sentence);
+  };
   const requiresThread = () =>
     Dialog.alert(gt`Available after the first message`, gt`This action needs a saved thread.`);
   return (
@@ -79,8 +94,7 @@ export function DraftThreadHeader(props: {
         onPull: async () => {
           if (!canWriteGit || !props.cwd) return;
           const result = await pull({ environmentId, input: { cwd: props.cwd } });
-          if (AsyncResult.isFailure(result))
-            Dialog.alert(gt`Could not pull`, atomCommandFailureMessage(result, messages));
+          if (AsyncResult.isFailure(result)) alertFailure(gt`Could not pull`, result);
         },
         onRunAction: async (input) => {
           if (!canWriteGit || !props.cwd) return null;
@@ -90,10 +104,7 @@ export function DraftThreadHeader(props: {
             actionId: uuidv4(),
           });
           if (AsyncResult.isFailure(result)) {
-            Dialog.alert(
-              gitActionDoneTitle(result, messages) ?? gt`Git action failed`,
-              atomCommandFailureMessage(result, messages),
-            );
+            alertFailure(gitActionDoneTitle(result, messages) ?? gt`Git action failed`, result);
             return null;
           }
           return result.value;

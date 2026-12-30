@@ -3,7 +3,7 @@ import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import { msg } from "gt-i18n";
 
-import { translatableMessage } from "../errors/translatable.ts";
+import { type MarkedText, translatableMessage } from "../errors/translatable.ts";
 import { EnvironmentRpcUnavailableError, isLostTransportCause } from "../rpc/client.ts";
 import { type AtomCommand, isEnvironmentRpcUnavailable } from "./runtime.ts";
 
@@ -14,6 +14,7 @@ import { type AtomCommand, isEnvironmentRpcUnavailable } from "./runtime.ts";
  */
 export function toldWhenLost<W extends { readonly environmentId: EnvironmentId }, A, E>(
   command: AtomCommand<W, A, E>,
+  lost: MarkedText = [msg("The connection dropped before this finished.")],
 ): AtomCommand<W, A, E | EnvironmentRpcUnavailableError> {
   return {
     label: command.label,
@@ -26,7 +27,7 @@ export function toldWhenLost<W extends { readonly environmentId: EnvironmentId }
               new EnvironmentRpcUnavailableError({
                 environmentId,
                 outcomeUnknown: true,
-                ...translatableMessage(msg("The connection dropped before this finished.")),
+                ...translatableMessage(...lost),
               }),
             );
           }
