@@ -3446,10 +3446,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         options?.latestRunEnded === true && failedRun?.status === "failed"
           ? failedRun.id
           : options?.failedRunId;
-      const failureClass =
+      const failure =
         failedRun && failedRunId !== undefined && failedRun.id === failedRunId
-          ? latestRootProviderFailure(failedRun, projection.turnItems)?.class
+          ? latestRootProviderFailure(failedRun, projection.turnItems)
           : undefined;
+      const failureClass = failure?.class;
+      // A setup script can fail in a worktree that exists. Its message never ran, so the queue
+      // waits for Retry; Resume, "Send now" and a new message still send it.
+      const setupFailed = failure?.code === ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE;
       const worktreeMissing =
         endedRunId !== undefined &&
         failedRun?.id === endedRunId &&
@@ -3466,11 +3470,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         failureClass !== undefined &&
         failureClass !== "validation_error" &&
         failedRun?.providerInstanceId === queuedRun.providerInstanceId;
-      if (worktreeMissing || instanceDisabled || providerFailed) {
+      if (setupFailed || worktreeMissing || instanceDisabled || providerFailed) {
         // Holding the next fresh occurrence blocks every later tick of the same task.
         const failedTaskId =
           failedRun !== null &&
-          (failureClass === "provider_error" || failureClass === "transport_error")
+          (setupFailed || failureClass === "provider_error" || failureClass === "transport_error")
             ? scheduledRunTaskId(failedRun, projection.turnItems)
             : undefined;
         const unheld =
