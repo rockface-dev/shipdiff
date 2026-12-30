@@ -1,0 +1,216 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 04:26:23 -0600
+Subject: [PATCH] web: a sent message that waits for the line says so
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Intent: a message sent while the line was gone stood there as sent, with "Working for 4m 59s" and "Thinking" beside it, although the server had never seen it and no agent worked. While the page knows that the connection is gone and the server has not confirmed the message, that place now says "Waiting for connection…", without a clock. A message that the server did show keeps its clock, also while its run is still being prepared or started, because there an agent does work. In the first seconds of a line that hangs, the page does not know it yet and shows the clock as before.
+
+Kind: temporary. Goes when upstream marks a message that has not reached the server.
+
+Check: apps/web/src/components/chat/awaitingConnection.browser.test.tsx.
+Fork-Patch: waiting-message-says-so.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
+index 765c2226ebec14797485d2f1d2ad46bcd64e83e0..e68a83dd9db5e97a27b8a74a9c30dfd55904fbde 100644
+--- a/apps/web/src/components/ChatView.tsx
++++ b/apps/web/src/components/ChatView.tsx
+@@ -4403,2 +4403,8 @@ export default function ChatView(props: ChatViewProps) {
+                   isPreparingWorktree={isPreparingWorktree}
++                  isAwaitingConnection={
++                    isSendBusy &&
++                    phase !== "running" &&
++                    activeEnvironmentUnavailable &&
++                    optimisticUserMessages.length > 0
++                  }
+                   footer={timelineFooter}
+diff --git a/apps/web/src/components/chat/MessagesTimeline.tsx b/apps/web/src/components/chat/MessagesTimeline.tsx
+index 6cd9cf0daa71dfaa3689d6e8e8b0850c5d61d562..c7f527384fe556855614d8b0c4b585d830a8b0ab 100644
+--- a/apps/web/src/components/chat/MessagesTimeline.tsx
++++ b/apps/web/src/components/chat/MessagesTimeline.tsx
+@@ -306,2 +306,3 @@ interface MessagesTimelineProps {
+   isPreparingWorktree?: boolean;
++  isAwaitingConnection?: boolean;
+   isCompacting?: boolean;
+@@ -451,2 +452,3 @@ const ConversationTimeline = memo(function ConversationTimeline({
+   isPreparingWorktree = false,
++  isAwaitingConnection = false,
+   isCompacting = false,
+@@ -1600,2 +1602,3 @@ const ConversationTimeline = memo(function ConversationTimeline({
+     isPreparingWorktree,
++    isAwaitingConnection,
+     providerStartingLabel,
+diff --git a/apps/web/src/components/chat/TimelineWorkGroupRows.tsx b/apps/web/src/components/chat/TimelineWorkGroupRows.tsx
+index 4e6b27a18c207e2cc5c4f3f9b827a40824ab29db..9534feef32c5a40fa39ecd4e0c7057a7fd131b36 100644
+--- a/apps/web/src/components/chat/TimelineWorkGroupRows.tsx
++++ b/apps/web/src/components/chat/TimelineWorkGroupRows.tsx
+@@ -404,3 +404,3 @@ export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind:
+   const { onToggleWorkGroup } = use(TimelineRowCtx);
+-  const { isCompacting, isPreparingWorktree, backgroundWorktreeSetup } =
++  const { isCompacting, isPreparingWorktree, isAwaitingConnection, backgroundWorktreeSetup } =
+     use(TimelineRowActivityCtx);
+@@ -408,3 +408,5 @@ export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind:
+   const shimmer = isPreparingWorktree || compacting;
+-  const label = isPreparingWorktree ? (
++  const label = isAwaitingConnection ? (
++    <T>Waiting for connection…</T>
++  ) : isPreparingWorktree ? (
+     <T>Setting up worktree…</T>
+@@ -514,2 +516,3 @@ export function ThinkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind:
+     isPreparingWorktree,
++    isAwaitingConnection,
+     liveAnswerPreview,
+@@ -518,3 +521,3 @@ export function ThinkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind:
+   } = use(TimelineRowActivityCtx);
+-  if (isPreparingWorktree || isCompacting) return <WorkLogRow label="" />;
++  if (isAwaitingConnection || isPreparingWorktree || isCompacting) return <WorkLogRow label="" />;
+   // A failed group keeps this disclosure while an approval waits, but nothing is thinking then.
+diff --git a/apps/web/src/components/chat/awaitingConnection.browser.test.tsx b/apps/web/src/components/chat/awaitingConnection.browser.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..2e8b1279e6dcc235cd4dcc666719f11163d6fac6
+--- /dev/null
++++ b/apps/web/src/components/chat/awaitingConnection.browser.test.tsx
+@@ -0,0 +1,131 @@
++import type { ConnectionAttemptError } from "@t3tools/client-runtime/connection";
++import { ConnectionTransientError } from "@t3tools/client-runtime/connection";
++import { EventId } from "@t3tools/contracts/baseSchemas";
++import type * as Context from "effect/Context";
++import * as Deferred from "effect/Deferred";
++import * as Effect from "effect/Effect";
++import { expect, it, vi } from "vite-plus/test";
++import { cdp, page, userEvent } from "vite-plus/test/browser";
++
++// Loads the lazy chat route before the test's own time starts.
++import "~/components/ChatView";
++import {
++  ENVIRONMENT_ID,
++  dispatchedCommands,
++  fakeDriver,
++  installFakeEnvironment,
++  pushThreadEvent,
++  threadWithHistory,
++  type FakeDriver,
++} from "../../../test/fakeEnvironment";
++import { openApp } from "../../../test/openApp";
++
++// The socket is the only fake layer, as in upstream's own tests of the whole app.
++// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- the fake environment is reached only so.
++vi.mock(
++  "../../../../../packages/client-runtime/src/connection/driver.ts",
++  async (importOriginal) => {
++    const [actual, { fakeDriver }, Layer] = await Promise.all([
++      importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
++      import("../../../test/fakeEnvironment"),
++      import("effect/Layer"),
++    ]);
++    return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
++  },
++);
++
++/** The line to the fake environment. */
++const line = (() => {
++  const gone = new ConnectionTransientError({ reason: "transport", detail: "The line is gone." });
++  const connect = fakeDriver.connect;
++  let cut = Deferred.makeUnsafe<never, ConnectionAttemptError>();
++  let whole = true;
++  vi.spyOn(fakeDriver, "connect").mockImplementation((entry) =>
++    Effect.suspend(() => {
++      if (!whole) return Effect.fail(gone);
++      cut = Deferred.makeUnsafe();
++      const closed = Deferred.await(cut);
++      return connect(entry).pipe(
++        Effect.map((lease) => ({ ...lease, session: { ...lease.session, closed } })),
++      );
++    }),
++  );
++  return {
++    cut: () => {
++      whole = false;
++      Deferred.doneUnsafe(cut, Effect.fail(gone));
++    },
++    mend: () => {
++      whole = true;
++    },
++  };
++})();
++
++const editor = page.getByTestId("composer-editor");
++const sentMessages = () =>
++  dispatchedCommands().flatMap((command) => (command.type === "message.dispatch" ? [command] : []));
++async function type(text: string) {
++  await userEvent.click(editor);
++  await cdp().send("Input.insertText", { text });
++  await expect.element(editor).toHaveTextContent(text);
++}
++
++/** Opens an empty thread and sends a message that the server does not answer. */
++async function send(name: string) {
++  // Without an earlier run: the fake server's thread list lacks the times of one.
++  const thread = threadWithHistory(name, 0);
++  const stack = new AsyncDisposableStack();
++  stack.use(
++    installFakeEnvironment([thread], {
++      acceptCommands: true,
++      holdCommand: ({ type }) => type === "message.dispatch",
++    }),
++  );
++  stack.defer(line.mend);
++  stack.use(await openApp(`/${ENVIRONMENT_ID}/${thread.id}`));
++  await expect.element(page.getByText(thread.title, { exact: true }).first()).toBeVisible();
++  await type("are you there");
++  await userEvent.keyboard("{Enter}");
++  await vi.waitFor(() => expect(sentMessages()).toHaveLength(1));
++  await expect.element(page.getByText(/Working for/)).toBeVisible();
++  return stack;
++}
++
++it("says that a sent message waits for the line, in place of a running clock", async () => {
++  await using _app = await send("line-waits");
++  line.cut();
++  await expect.element(page.getByText("Waiting for connection…")).toBeVisible();
++  await expect.element(page.getByText(/Working for/)).not.toBeInTheDocument();
++  await expect.element(page.getByText("Thinking")).not.toBeInTheDocument();
++
++  line.mend();
++  await expect.element(page.getByText(/Working for/), { timeout: 10_000 }).toBeVisible();
++  await expect.element(page.getByText("Waiting for connection…")).not.toBeInTheDocument();
++});
++
++it("keeps the clock for a message that the server has, while its run starts", async () => {
++  await using _app = await send("line-had-it");
++  const { messageId } = sentMessages()[0]!;
++  const { id, runs, items } = threadWithHistory("line-had-it", 1);
++  const at = { threadId: id, occurredAt: runs[0]!.requestedAt };
++  pushThreadEvent({
++    ...at,
++    id: EventId.make("event-run"),
++    type: "run.created",
++    payload: { ...runs[0]!, userMessageId: messageId, status: "starting", completedAt: null },
++  } as never);
++  pushThreadEvent({
++    ...at,
++    id: EventId.make("event-message"),
++    type: "turn-item.updated",
++    payload: { ...items[0]!, messageId, text: "are you there" },
++  } as never);
++  await expect.element(page.getByRole("button", { name: /^Stop/ }).first()).toBeVisible();
++
++  line.cut();
++  await expect
++    .element(page.getByText("Render scenarios is reconnecting"), { timeout: 8_000 })
++    .toBeVisible();
++  await expect.element(page.getByText(/Working for/)).toBeVisible();
++  await expect.element(page.getByText("Waiting for connection…")).not.toBeInTheDocument();
++});
+diff --git a/apps/web/src/components/chat/timelineRowContext.ts b/apps/web/src/components/chat/timelineRowContext.ts
+index 37de2bc02b8f95ac67861c22dbf631eaec4afa74..149e52086ed646aba25ca0dd9f2a23eb0c13ea84 100644
+--- a/apps/web/src/components/chat/timelineRowContext.ts
++++ b/apps/web/src/components/chat/timelineRowContext.ts
+@@ -127,2 +127,4 @@ export interface TimelineRowActivityState {
+   isPreparingWorktree: boolean;
++  /** A sent message the server has not confirmed, while the connection to it is gone. */
++  isAwaitingConnection: boolean;
+   providerStartingLabel: string | null;

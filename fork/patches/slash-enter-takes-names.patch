@@ -1,0 +1,198 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 11:31:16 +0000
+Subject: [PATCH] web: Enter in the "/" menu does not take a command found only
+ by its description
+
+Intent: The "/" menu also searches the descriptions and marked its first row whatever found it, so "/plan" and Enter became "/batch" ("Research and plan a large-scale change ..."), "/cost" became "/usage" and "/help" "/team-onboarding". A row that holds the typed text only in its description is still shown, but not marked: Enter does what it does without the menu, and the arrow keys, Tab and the mouse still choose the row. A match in the name is marked as before, also inside it ("/review" for "/code-review").
+
+Kind: temporary. Goes when upstream no longer marks a row that only its description matches.
+
+Check: apps/web/src/components/chat/slashDescriptionHit.browser.test.tsx
+Fork-Patch: slash-enter-takes-names.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/components/chat/ChatComposer.tsx b/apps/web/src/components/chat/ChatComposer.tsx
+index 5c3e5fcf8c5b87fd12552c14d5b5526feadbe34c..9cf504916a62ec152c5739c94311b90eb0cc1968 100644
+--- a/apps/web/src/components/chat/ChatComposer.tsx
++++ b/apps/web/src/components/chat/ChatComposer.tsx
+@@ -308,2 +308,3 @@ import { ComposerPendingUserInputPanel } from "./ComposerPendingUserInputPanel";
+ import { resolveComposerMenuActiveItemId } from "./composerMenuHighlight";
++import { isSlashDescriptionHit } from "./slashDescriptionHit";
+ import { buildPullRequestReferenceContext } from "../pullRequest/pullRequestDetail.logic";
+@@ -1650,2 +1651,3 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+     highlightedSearchKey: composerHighlightedSearchKey,
++    marksFirst: !isSlashDescriptionHit(composerTrigger, composerMenuItems[0]),
+   });
+diff --git a/apps/web/src/components/chat/composerCommandKey.ts b/apps/web/src/components/chat/composerCommandKey.ts
+index fb77443b6b944d9556fae419be7370ed726bed5e..e3ebfb164c59d6fe4fe67f93d85e4d2b9ecd3d69 100644
+--- a/apps/web/src/components/chat/composerCommandKey.ts
++++ b/apps/web/src/components/chat/composerCommandKey.ts
+@@ -21,2 +21,3 @@ import {
+ import { promptSuggestionToAccept } from "./usePromptSuggestion";
++import { isSlashDescriptionHit } from "./slashDescriptionHit";
+ import type {
+@@ -290,3 +291,7 @@ export function composerCommandKeyHandler(input: {
+       const currentItems = composerMenuItemsRef.current;
+-      const selectedItem = activeComposerMenuItemRef.current ?? currentItems[0];
++      const selectedItem =
++        activeComposerMenuItemRef.current ??
++        (key === "Tab" || !isSlashDescriptionHit(trigger, currentItems[0])
++          ? currentItems[0]
++          : undefined);
+       if (
+diff --git a/apps/web/src/components/chat/composerMenuHighlight.ts b/apps/web/src/components/chat/composerMenuHighlight.ts
+index 3cc3d4324fc9885d0a1c72be88d36beb44e59ce6..577d3538e4f6079a34e21dc93b9eab84ae5061be 100644
+--- a/apps/web/src/components/chat/composerMenuHighlight.ts
++++ b/apps/web/src/components/chat/composerMenuHighlight.ts
+@@ -5,2 +5,3 @@ export function resolveComposerMenuActiveItemId(input: {
+   highlightedSearchKey: string | null;
++  marksFirst: boolean;
+ }): string | null {
+@@ -18,3 +19,3 @@ export function resolveComposerMenuActiveItemId(input: {
+ 
+-  return input.items[0]?.id ?? null;
++  return input.marksFirst ? (input.items[0]?.id ?? null) : null;
+ }
+diff --git a/apps/web/src/components/chat/slashDescriptionHit.browser.test.tsx b/apps/web/src/components/chat/slashDescriptionHit.browser.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..cfda29b44d0cd1904c68048ca1f9c87e3b12f9bb
+--- /dev/null
++++ b/apps/web/src/components/chat/slashDescriptionHit.browser.test.tsx
+@@ -0,0 +1,106 @@
++import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
++import type * as Context from "effect/Context";
++import { expect, it, vi } from "vite-plus/test";
++import { cdp, page, userEvent } from "vite-plus/test/browser";
++
++// Loads the lazy chat route before the test's own time starts.
++import "~/components/ChatView";
++import "~/index.css";
++import {
++  CLAUDE_PROVIDER,
++  ENVIRONMENT_ID,
++  dispatchedCommands,
++  installFakeEnvironment,
++  threadWithHistory,
++  type FakeDriver,
++} from "../../../test/fakeEnvironment";
++import { openApp } from "../../../test/openApp";
++import type { ComposerCommandItem } from "./ComposerCommandMenu";
++import { isSlashDescriptionHit } from "./slashDescriptionHit";
++
++// The socket is the only fake layer, as in upstream's own tests of the whole app.
++// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- the fake environment is reached only so.
++vi.mock(
++  "../../../../../packages/client-runtime/src/connection/driver.ts",
++  async (importOriginal) => {
++    const [actual, { fakeDriver }, Layer] = await Promise.all([
++      importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
++      import("../../../test/fakeEnvironment"),
++      import("effect/Layer"),
++    ]);
++    return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
++  },
++);
++
++const CLAUDE = {
++  ...CLAUDE_PROVIDER,
++  slashCommands: [
++    { name: "batch", description: "Research and plan a large-scale change" },
++    { name: "code-review", description: "Look for bugs in the current diff" },
++    // "cost" is scattered in the name and whole in the description.
++    { name: "cloud-storage", description: "Pick a cost-effective bucket" },
++  ],
++};
++const MODEL = { instanceId: ProviderInstanceId.make("claudeAgent"), model: "claude-opus-4-6" };
++
++it.each([
++  // Found by the description alone: Enter sends what was typed, unless the row is chosen.
++  { typed: "/plan", keys: "{Enter}", row: "/batch", marked: false, sent: "/plan" },
++  { typed: "/cost", keys: "{Enter}", row: "/cloud-storage", marked: false, sent: "/cost" },
++  { typed: "/plan", keys: "{ArrowDown}{Enter}", row: "/batch", marked: false, taken: "/batch" },
++  { typed: "/plan", keys: "{Tab}", row: "/batch", marked: false, taken: "/batch" },
++  // Found in the name: marked at once, and Enter takes it.
++  { typed: "/code", keys: "{Enter}", row: "/code-review", marked: true, taken: "/code-review" },
++  { typed: "/review", keys: "{Enter}", row: "/code-review", marked: true, taken: "/code-review" },
++])(
++  "$typed and $keys: $row is marked $marked",
++  async ({ typed, keys, row, marked, sent, taken }) => {
++    const thread = threadWithHistory(`slash-${typed.slice(1)}-${keys.length}`, 1, MODEL);
++    using _environment = installFakeEnvironment([thread], {
++      acceptCommands: true,
++      providers: [CLAUDE],
++    });
++    const viewport = { width: window.innerWidth, height: window.innerHeight };
++    await using _viewport = {
++      [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
++    };
++    await page.viewport(1400, 900);
++    await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
++    await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
++    const editor = page.getByTestId("composer-editor");
++    await userEvent.click(editor);
++    await cdp().send("Input.insertText", { text: typed });
++
++    const id = `provider-slash-command:claudeAgent:${row.slice(1)}`;
++    const isMarked = () =>
++      document.querySelector(`[data-composer-item-id="${id}"]`)?.getAttribute("aria-selected");
++    await vi.waitFor(() => expect(isMarked()).toBe(String(marked)));
++    await userEvent.keyboard(keys);
++
++    const messages = () =>
++      dispatchedCommands().flatMap((command) =>
++        command.type === "message.dispatch" ? [command.text] : [],
++      );
++    if (sent !== undefined) {
++      await vi.waitFor(() => expect(messages()).toEqual([sent]));
++      return;
++    }
++    await expect.element(editor).toHaveTextContent(taken);
++    expect(messages()).toEqual([]);
++  },
++);
++
++it.each([
++  { query: "kill", hit: true },
++  { query: "ski", hit: false },
++  { query: "note", hit: false },
++  { query: "skill:use", hit: true },
++])("a skill found by $query is found by its description alone: $hit", ({ query, hit }) => {
++  const item = {
++    type: "skill",
++    label: "/skill:notes",
++    description: "Use this skill to write notes",
++    skill: { name: "notes", description: "Use this skill to write notes" },
++  } as unknown as ComposerCommandItem;
++  expect(isSlashDescriptionHit({ kind: "slash-command", query }, item)).toBe(hit);
++});
+diff --git a/apps/web/src/components/chat/slashDescriptionHit.ts b/apps/web/src/components/chat/slashDescriptionHit.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..7f830d42888ea159d4bc594d36623135cb7e9f92
+--- /dev/null
++++ b/apps/web/src/components/chat/slashDescriptionHit.ts
+@@ -0,0 +1,24 @@
++import { foldSearchText } from "@t3tools/shared/path";
++
++import type { ComposerTrigger } from "../../composer-logic";
++import type { ComposerCommandItem } from "./ComposerCommandMenu";
++
++/** Whether "/" found this item only by its description, so Enter must not take it for what was typed. */
++export function isSlashDescriptionHit(
++  trigger: Pick<ComposerTrigger, "kind" | "query"> | null,
++  item: ComposerCommandItem | undefined,
++): boolean {
++  if (trigger?.kind !== "slash-command" || item === undefined) return false;
++  const typed = foldSearchText(trigger.query.trim())
++    .replace(/^\/+/, "")
++    .replace(/^skill:/, "");
++  const holdsTyped = (text: string | undefined) =>
++    text !== undefined && foldSearchText(text).includes(typed);
++  const skill = item.type === "skill" ? item.skill : undefined;
++  // The label is "/" and the name; of a skill "/skill:" and the name, a start that may be typed too.
++  const name = skill && !"skill:".startsWith(typed) ? skill.name : item.label;
++  if (holdsTyped(name) || holdsTyped(skill?.displayName)) return false;
++  return [item.description, skill?.shortDescription, skill?.description, skill?.scope].some(
++    holdsTyped,
++  );
++}

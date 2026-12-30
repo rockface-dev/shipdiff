@@ -1,0 +1,413 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 14:04:04 +0000
+Subject: [PATCH] server, web, mobile: a Git action that failed half way says
+ what was done
+
+Intent: "Commit & push" on a remote that had moved on said "Action failed" although the commit was made, and "Push & create PR" with a remote on no known host said the same although the push had happened. The server now sends with the failure which steps took effect ("done"); a commit or push that was skipped is not among them, which the phases alone could not tell. Web, desktop and both phone apps then title the message "Committed, but the push failed" or "Pushed, but the last step failed"; the reason below it stays. An older server sends no steps and an older app ignores them: both look as before.
+
+Kind: temporary. Goes when upstream's message says which steps of a failed Git action were done.
+
+Check: apps/server/src/git/gitActionDone.test.ts, packages/client-runtime/src/state/gitActionDone.test.ts
+Fork-Patch: git-action-says-done.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/mobile-nitro/src/features/newChat/useDraftGitMenu.ts b/apps/mobile-nitro/src/features/newChat/useDraftGitMenu.ts
+index 05da4072d0809cdc9812c42482ec73365c9fd3e3..6a1297233b83eddbca9e3d1dc86c586d3c34a574 100644
+--- a/apps/mobile-nitro/src/features/newChat/useDraftGitMenu.ts
++++ b/apps/mobile-nitro/src/features/newChat/useDraftGitMenu.ts
+@@ -4,4 +4,5 @@ import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+ import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+ import {
++  gitActionDoneTitle,
+   requiresDefaultBranchConfirmation,
+   resolveQuickAction,
+@@ -83,6 +84,9 @@ export function useDraftGitMenu(
+       : resolved;
+ 
+-  const fail = (result: Parameters<typeof commandError>[0]) =>
+-    alert(mNow(msg("Git action failed")), commandError(result) ?? mNow(msg("An error occurred.")));
++  const fail = (result: AsyncResult.Failure<unknown, unknown>) =>
++    alert(
++      gitActionDoneTitle(result, mNow) ?? mNow(msg("Git action failed")),
++      commandError(result) ?? mNow(msg("An error occurred.")),
++    );
+   const runQuickAction = async () => {
+     if (quickAction.disabled) return;
+diff --git a/apps/mobile-nitro/src/features/thread/git/threadGit.ts b/apps/mobile-nitro/src/features/thread/git/threadGit.ts
+index c39946553b9f3ad481a764fb621c32ca04c2913e..5a1f38a0bbbe8c3077a6e7a4b57b94327cfc4da8 100644
+--- a/apps/mobile-nitro/src/features/thread/git/threadGit.ts
++++ b/apps/mobile-nitro/src/features/thread/git/threadGit.ts
+@@ -6,4 +6,5 @@ import {
+   createVcsStatusRevalidationAtomFamily,
+   type DefaultBranchConfirmableAction,
++  gitActionDoneTitle,
+   type GitActionRequestInput,
+   requiresDefaultBranchConfirmation,
+@@ -145,6 +146,6 @@ function showResult(title: string, description?: string, prUrl?: string, onOpen?
+ }
+ 
+-function showFailure(message: string) {
+-  void showAlert(m(msg("Git action failed")), message);
++function showFailure(message: string, title = m(msg("Git action failed"))) {
++  void showAlert(title, message);
+ }
+ 
+@@ -212,5 +213,8 @@ async function mutate<T>(
+         );
+   if (AsyncResult.isFailure(result)) {
+-    showFailure(failureMessage(result, m(msg("Git action failed."))));
++    showFailure(
++      failureMessage(result, m(msg("Git action failed."))),
++      gitActionDoneTitle(result, m) ?? undefined,
++    );
+     return null;
+   }
+diff --git a/apps/mobile/src/features/threads/DraftThreadHeader.tsx b/apps/mobile/src/features/threads/DraftThreadHeader.tsx
+index f6e385c3df9aee1833f02a5d19bf860f876d052f..f7b97730720503d89d4a819910e7be21e18cad24 100644
+--- a/apps/mobile/src/features/threads/DraftThreadHeader.tsx
++++ b/apps/mobile/src/features/threads/DraftThreadHeader.tsx
+@@ -3,5 +3,5 @@ import * as Dialog from "../../components/ui/Dialog";
+ import { useNavigation } from "@react-navigation/native";
+ import { atomCommandFailureMessage } from "@t3tools/client-runtime/state/runtime";
+-import { vcsActionLabelText } from "@t3tools/client-runtime/state/vcs";
++import { gitActionDoneTitle, vcsActionLabelText } from "@t3tools/client-runtime/state/vcs";
+ import { useGT, useMessages } from "gt-react-native";
+ import * as AsyncResult from "effect/reactivity/AsyncResult";
+@@ -91,5 +91,8 @@ export function DraftThreadHeader(props: {
+           });
+           if (AsyncResult.isFailure(result)) {
+-            Dialog.alert(gt`Git action failed`, atomCommandFailureMessage(result, messages));
++            Dialog.alert(
++              gitActionDoneTitle(result, messages) ?? gt`Git action failed`,
++              atomCommandFailureMessage(result, messages),
++            );
+             return null;
+           }
+diff --git a/apps/mobile/src/state/use-selected-thread-git-actions.ts b/apps/mobile/src/state/use-selected-thread-git-actions.ts
+index 35735f11c47a92071b8006a29ffc3433d8d32201..cd25abc551ccd46f9de9f32a1b7e72b54f2559fa 100644
+--- a/apps/mobile/src/state/use-selected-thread-git-actions.ts
++++ b/apps/mobile/src/state/use-selected-thread-git-actions.ts
+@@ -6,4 +6,5 @@ import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
+ import {
+   createVcsStatusRevalidationAtomFamily,
++  gitActionDoneTitle,
+   type GitActionRequestInput,
+   type RunVcsStackedActionInput,
+@@ -242,5 +243,5 @@ export function useSelectedThreadGitActions(repository?: GitRepositoryTarget) {
+       reportGitActionResult({
+         type: "error",
+-        title: m(msg("Git action failed")),
++        title: gitActionDoneTitle(result, m) ?? m(msg("Git action failed")),
+         description: message,
+       });
+diff --git a/apps/server/src/git/GitManager.ts b/apps/server/src/git/GitManager.ts
+index e8368de011e034dc57aee72a821ee76594ef8e67..caa3b967b49261f9b7c6d947d56ef79ddd5ca79e 100644
+--- a/apps/server/src/git/GitManager.ts
++++ b/apps/server/src/git/GitManager.ts
+@@ -5063,4 +5063,5 @@ export const make = Effect.gen(function* () {
+       const currentPhase = yield* Ref.make<Option.Option<GitActionProgressPhase>>(Option.none());
+       const createdBranch = yield* Ref.make<string | undefined>(undefined);
++      const done: GitActionProgressPhase[] = [];
+       const wantsPr = input.action === "create_pr" || input.action === "commit_push_pr";
+       // A feature branch moves the checkout on purpose; otherwise later steps keep the same branch.
+@@ -5230,4 +5231,5 @@ export const make = Effect.gen(function* () {
+         } = yield* options?.withLocalChanges ? options.withLocalChanges(prepare()) : prepare();
+         const { indexSyncFailed, ...commit } = { indexSyncFailed: false, ...commitStep };
++        if (commit.status === "created") done.push("commit");
+ 
+         const push = wantsPush
+@@ -5250,4 +5252,5 @@ export const make = Effect.gen(function* () {
+               )
+           : { status: "skipped_not_requested" as const };
++        if (push.status === "pushed") done.push("push");
+ 
+         const pr = wantsPr
+@@ -5312,4 +5315,5 @@ export const make = Effect.gen(function* () {
+               kind: "action_failed",
+               phase: Option.getOrNull(phase),
++              ...(done.length > 0 ? { done } : {}),
+               message: error.message,
+               ...(branch !== undefined ? { createdBranch: branch } : {}),
+diff --git a/apps/server/src/git/gitActionDone.test.ts b/apps/server/src/git/gitActionDone.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..d228008527f336df00f40793426a05215d5544e7
+--- /dev/null
++++ b/apps/server/src/git/gitActionDone.test.ts
+@@ -0,0 +1,131 @@
++import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
++import * as NodeServices from "@effect/platform-node/NodeServices";
++import type { GitActionProgressEvent, GitStackedAction } from "@t3tools/contracts/git";
++import {
++  decodeJsonReply,
++  fromRunner,
++} from "@t3tools/provider-core/server/textGenerationOperations";
++import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
++import { assert, it } from "@effect/vitest";
++import * as Effect from "effect/Effect";
++import * as FileSystem from "effect/FileSystem";
++import * as Layer from "effect/Layer";
++import * as Path from "effect/Path";
++
++import { pullRequestServiceTestLayer } from "../../testkit/PullRequestFixtures.ts";
++import * as ServerConfig from "../config.ts";
++import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
++import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
++import * as SqlitePersistence from "../persistence/Sqlite.ts";
++import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
++import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
++import * as ServerSettings from "../serverSettings.ts";
++import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
++import * as TextGeneration from "../textGeneration/TextGeneration.ts";
++import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
++import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
++import * as VcsProcess from "../vcs/VcsProcess.ts";
++import * as GitManager from "./GitManager.ts";
++
++const layerTest = GitManager.layer.pipe(
++  Layer.provide(
++    Layer.mergeAll(
++      // No forge is known, as for a Git server of one's own.
++      Layer.effect(
++        SourceControlProviderRegistry.SourceControlProviderRegistry,
++        SourceControlProviderRegistry.makeWithProviders([]),
++      ).pipe(Layer.provide(VcsDriverRegistry.layer), Layer.provide(TestSourceControlHost.layer())),
++      Layer.succeed(
++        TextGeneration.TextGeneration,
++        fromRunner("test", (request) =>
++          decodeJsonReply(request, "test", '{"title":"Title","body":"Body"}'),
++        ),
++      ),
++      Layer.succeed(ProjectSetupScriptRunner.ProjectSetupScriptRunner, {
++        runForThread: () => Effect.succeed({ status: "no-script" as const }),
++      }),
++      ProviderRegistry.layerEmpty,
++      pullRequestServiceTestLayer(),
++      Layer.merge(ProjectionStore.layer, ProjectStore.layer).pipe(
++        Layer.provide(SqlitePersistence.layerMemory),
++      ),
++    ),
++  ),
++  Layer.provideMerge(GitVcsDriver.layer),
++  Layer.provideMerge(VcsProcess.layer),
++  Layer.provideMerge(ServerSettings.layerTest()),
++  Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "git-action-done-" })),
++  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
++);
++
++/** A feature branch pushed to a bare remote, with one change that is not committed. */
++const pushedBranch = Effect.gen(function* () {
++  const fs = yield* FileSystem.FileSystem;
++  const path = yield* Path.Path;
++  const driver = yield* GitVcsDriver.GitVcsDriver;
++  const manager = yield* GitManager.GitManager;
++  const root = yield* fs.makeTempDirectoryScoped({ prefix: "git-action-done-" });
++  const [cwd, remote] = [path.join(root, "repo"), path.join(root, "remote.git")];
++  const git = (folder: string, ...args: ReadonlyArray<string>) =>
++    driver
++      .execute({ operation: "git-action-done-test", cwd: folder, args })
++      .pipe(Effect.map(({ stdout }) => stdout.trim()));
++  yield* git(root, "init", "--bare", "--initial-branch=main", remote);
++  yield* git(root, "init", "--initial-branch=main", cwd);
++  yield* git(cwd, "config", "user.email", "test@example.test");
++  yield* git(cwd, "config", "user.name", "Test");
++  yield* git(cwd, "commit", "--allow-empty", "-m", "initial");
++  yield* git(cwd, "remote", "add", "origin", remote);
++  yield* git(cwd, "push", "-u", "origin", "main");
++  yield* git(cwd, "switch", "-c", "feature");
++  yield* git(cwd, "commit", "--allow-empty", "-m", "first");
++  yield* git(cwd, "push", "-u", "origin", "feature");
++  yield* fs.writeFileString(path.join(cwd, "work.txt"), "work\n");
++  const fail = (action: GitStackedAction) =>
++    Effect.gen(function* () {
++      const events: GitActionProgressEvent[] = [];
++      yield* manager
++        .runStackedAction(
++          { actionId: "action", cwd, action, commitMessage: "Work" },
++          {
++            actionId: "action",
++            progressReporter: { publish: (event) => Effect.sync(() => void events.push(event)) },
++          },
++        )
++        .pipe(Effect.flip);
++      const last = events.at(-1);
++      return last?.kind === "action_failed" ? { phase: last.phase, done: last.done } : null;
++    });
++  const onRemote = git(cwd, "ls-remote", "origin", "refs/heads/feature").pipe(
++    Effect.map((line) => line.split("\t")[0]),
++  );
++  return { cwd, git, fail, onRemote };
++});
++
++it.effect("a push refused by a remote that moved on tells that the commit was made", () =>
++  Effect.gen(function* () {
++    const { cwd, git, fail, onRemote } = yield* pushedBranch;
++    const mine = yield* git(cwd, "rev-parse", "HEAD");
++    const theirs = yield* git(cwd, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "theirs");
++    yield* git(cwd, "push", "origin", `${theirs}:refs/heads/feature`);
++    // As if someone else had pushed: this repository has not heard of it.
++    yield* git(cwd, "update-ref", "refs/remotes/origin/feature", mine);
++
++    assert.deepEqual(yield* fail("commit_push"), { phase: "push", done: ["commit"] });
++    assert.equal(yield* git(cwd, "log", "-1", "--format=%s"), "Work");
++    assert.equal(yield* onRemote, theirs);
++
++    // Pressed again there is nothing left to commit, so no step took effect.
++    assert.deepEqual(yield* fail("commit_push"), { phase: "push", done: undefined });
++  }).pipe(Effect.scoped, Effect.provide(layerTest)),
++);
++
++it.effect("a pull request that no known host can take tells that the push happened", () =>
++  Effect.gen(function* () {
++    const { cwd, git, fail, onRemote } = yield* pushedBranch;
++
++    assert.deepEqual(yield* fail("commit_push_pr"), { phase: "pr", done: ["commit", "push"] });
++    const head = yield* git(cwd, "rev-parse", "HEAD");
++    assert.equal(yield* onRemote, head);
++  }).pipe(Effect.scoped, Effect.provide(layerTest)),
++);
+diff --git a/apps/web/src/components/GitActionsControl.tsx b/apps/web/src/components/GitActionsControl.tsx
+index a0c6a6d8f7a5e0b9273a473a0be4b0906feb6acf..3618b7957f06e6e97a8e2c95390694f277621818 100644
+--- a/apps/web/src/components/GitActionsControl.tsx
++++ b/apps/web/src/components/GitActionsControl.tsx
+@@ -1,4 +1,5 @@
+ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+ import { sourceControlInstallHintText } from "@t3tools/client-runtime/contract-labels";
++import { gitActionDoneTitle } from "@t3tools/client-runtime/state/vcs";
+ import { mSource, msg, T, useGT, useMessages, Var, select } from "gt-react";
+ import type { MessageResolver } from "../i18n/messages";
+@@ -1367,5 +1368,5 @@ function CheckoutGitActionsControl({
+         stackedThreadToast({
+           type: "error",
+-          title: gt`Action failed`,
++          title: gitActionDoneTitle(result, messages) ?? gt`Action failed`,
+           description: toBranchActionErrorMessage(error, messages),
+           timeout: errorToastTiming.timeout,
+diff --git a/packages/client-runtime/src/state/gitActionDone.test.ts b/packages/client-runtime/src/state/gitActionDone.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..fa0376d9cff06ba3d8b8196d69523236508e1732
+--- /dev/null
++++ b/packages/client-runtime/src/state/gitActionDone.test.ts
+@@ -0,0 +1,53 @@
++import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
++import { type GitActionProgressEvent, GitCommandError } from "@t3tools/contracts/git";
++import { expect, it } from "@effect/vitest";
++import * as Cause from "effect/Cause";
++import * as Effect from "effect/Effect";
++import * as Stream from "effect/Stream";
++import { mSource } from "gt-i18n";
++
++import { gitActionDoneTitle } from "./gitActionDone.ts";
++import { consumeVcsActionProgress, createVcsActionTransportId } from "./vcsAction.ts";
++
++const target = { environmentId: EnvironmentId.make("environment-1"), cwd: "/repo" };
++const transportActionId = createVcsActionTransportId(target, "action");
++
++type Failed = Extract<GitActionProgressEvent, { kind: "action_failed" }>;
++
++it.effect.each<[Pick<Failed, "phase" | "done">, string | null]>([
++  [{ phase: "push", done: ["commit"] }, "Committed, but the push failed"],
++  [{ phase: "pr", done: ["commit", "push"] }, "Pushed, but the last step failed"],
++  [{ phase: "pr", done: ["push"] }, "Pushed, but the last step failed"],
++  // An older server does not say what was done.
++  [{ phase: "push" }, null],
++])("titles a failed action by what it had done: %j", ([failed, title]) =>
++  Effect.gen(function* () {
++    const refusal = new GitCommandError({
++      operation: "push",
++      command: "git",
++      cwd: target.cwd,
++      detail: "The remote has commits this branch doesn't have.",
++    });
++    const event: GitActionProgressEvent = {
++      actionId: transportActionId,
++      cwd: target.cwd,
++      action: "commit_push_pr",
++      kind: "action_failed",
++      message: refusal.message,
++      ...failed,
++    };
++    // As the server sends it: the event, then the error itself.
++    const error = yield* consumeVcsActionProgress(
++      Stream.concat(Stream.succeed(event), Stream.fail(refusal)),
++      {
++        target,
++        transportActionId,
++        actionId: "action",
++        action: "commit_push_pr",
++        onProgress: () => Effect.void,
++      },
++    ).pipe(Effect.flip);
++    expect(error).toBe(refusal);
++    expect(gitActionDoneTitle({ cause: Cause.fail(error) }, mSource)).toBe(title);
++  }),
++);
+diff --git a/packages/client-runtime/src/state/gitActionDone.ts b/packages/client-runtime/src/state/gitActionDone.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..5fe629fba8c7bb5f9bc8bf5b2dd858e34cf6bd09
+--- /dev/null
++++ b/packages/client-runtime/src/state/gitActionDone.ts
+@@ -0,0 +1,26 @@
++import type { GitActionProgressEvent } from "@t3tools/contracts/git";
++import { type M, msg } from "gt-i18n";
++import * as Cause from "effect/Cause";
++
++// Beside the error, which reaches the clients as the server made it.
++const lastDone = new WeakMap<object, "commit" | "push">();
++
++/** Notes what a Git action had done before it failed with `error`. */
++export function noteDoneSteps(error: unknown, event: GitActionProgressEvent | null): void {
++  if (typeof error !== "object" || error === null || event?.kind !== "action_failed") return;
++  const last = event.done?.at(-1);
++  if (event.phase === "push" && last === "commit") lastDone.set(error, last);
++  if (event.phase === "pr" && last === "push") lastDone.set(error, last);
++}
++
++/** The title for a failed Git action that had done a part of its work, else null. */
++export function gitActionDoneTitle(
++  result: { readonly cause: Cause.Cause<unknown> },
++  resolve: M,
++): string | null {
++  const error = Cause.squash(result.cause);
++  const last = typeof error === "object" && error !== null ? lastDone.get(error) : undefined;
++  if (last === "commit") return resolve(msg("Committed, but the push failed"));
++  if (last === "push") return resolve(msg("Pushed, but the last step failed"));
++  return null;
++}
+diff --git a/packages/client-runtime/src/state/vcs.ts b/packages/client-runtime/src/state/vcs.ts
+index 3b423d30470ac0e6b80e8d139162619ac4ca1623..e22afd0fd102f3cad1e47ab2faa04bdd088ad064 100644
+--- a/packages/client-runtime/src/state/vcs.ts
++++ b/packages/client-runtime/src/state/vcs.ts
+@@ -507,4 +507,5 @@ export function createVcsEnvironmentAtoms<R, E>(
+ 
+ export * from "./gitActions.ts";
++export { gitActionDoneTitle } from "./gitActionDone.ts";
+ export * from "./vcsAction.ts";
+ export * from "./vcsRef.ts";
+diff --git a/packages/client-runtime/src/state/vcsAction.ts b/packages/client-runtime/src/state/vcsAction.ts
+index 32f8b0785800a56b313fac5099390eb7447374f2..342252ae70fbe54fe73386ab5dab651f5cca65e8 100644
+--- a/packages/client-runtime/src/state/vcsAction.ts
++++ b/packages/client-runtime/src/state/vcsAction.ts
+@@ -35,4 +35,5 @@ import {
+ } from "./runtime.ts";
+ import { createCommandPermissions } from "./commandPermissions.ts";
++import { noteDoneSteps } from "./gitActionDone.ts";
+ import { vcsCommandScheduler } from "./vcsCommandScheduler.ts";
+ import { invalidateCachedVcsRefs } from "./vcsRefInvalidation.ts";
+@@ -378,4 +379,5 @@ export function consumeVcsActionProgress<E, R>(
+         );
+       }),
++      Effect.tapError((error) => Effect.sync(() => noteDoneSteps(error, terminalEvent))),
+     );
+   });
+diff --git a/packages/contracts/src/git.ts b/packages/contracts/src/git.ts
+index 0c0953605b4d6af1e0f0e80df296e6345484b33d..d286b39c4a62e4faafbcbec6a72f56ee54972041 100644
+--- a/packages/contracts/src/git.ts
++++ b/packages/contracts/src/git.ts
+@@ -545,4 +545,6 @@ const GitActionFailedEvent = Schema.Struct({
+   kind: Schema.Literal("action_failed"),
+   phase: Schema.NullOr(GitActionProgressPhase),
++  /** The commit and push that took effect before it, not one that was skipped. */
++  done: Schema.optional(Schema.Array(GitActionProgressPhase)),
+   message: TrimmedNonEmptyStringSchema,
+   createdBranch: Schema.optional(GitRefName),

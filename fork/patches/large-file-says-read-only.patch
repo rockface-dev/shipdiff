@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 13:41:13 -0600
+Subject: [PATCH] web: a file over 1 MB says that it is read-only
+
+Intent: A text file over 1 MB is shown whole and looks like the editor, but it swallowed every key without a word. The limit is on purpose. One line above the source of such a file now says that it is read-only. A rendered Markdown page and a table do not look like the editor and stay as they are.
+
+Kind: temporary. Goes when upstream says it itself, or edits such files.
+
+Check: 'says that the source of a file over 1 MB is read-only, and nothing for a smaller one' in FilePreviewPanel.browser.test.tsx (apps/web/src/components/files)
+
+Fork-Patch: large-file-says-read-only.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/components/files/FilePreviewPanel.browser.test.tsx b/apps/web/src/components/files/FilePreviewPanel.browser.test.tsx
+index 3d5042cba62fdf0f5b187d7a28ed4e3d2874c09d..6fdbe0c34df1c42d6f1b19ff0d94ccc502ce2dc5 100644
+--- a/apps/web/src/components/files/FilePreviewPanel.browser.test.tsx
++++ b/apps/web/src/components/files/FilePreviewPanel.browser.test.tsx
+@@ -7,3 +7,3 @@ import { createPortal } from "react-dom";
+ import { describe, expect, it, vi } from "vite-plus/test";
+-import { cdp, userEvent } from "vite-plus/test/browser";
++import { cdp, page, userEvent } from "vite-plus/test/browser";
+ import { act, fakeTimers, render } from "../../../test/render";
+@@ -900,2 +900,11 @@ describe("rendered Markdown task saves", () => {
+ 
++  it("says that the source of a file over 1 MB is read-only, and nothing for a smaller one", async () => {
++    using _settings = setup();
++    const notice = page.getByText("Files over 1 MB are read-only here.");
++    await using screen = await render(markdownPreview(true, "line\n", "big.txt"));
++    await expect.element(notice).toBeVisible();
++    await screen.rerender(markdownPreview(false, "line\n", "small.txt"));
++    await expect.element(notice).not.toBeInTheDocument();
++  });
++
+   it("still toggles and saves tasks from a complete read", async () => {
+diff --git a/apps/web/src/components/files/FilePreviewPanel.tsx b/apps/web/src/components/files/FilePreviewPanel.tsx
+index c7914c81fa3a9a8d346aed801fdf23e2b0e29bbd..1e316a60f4e846e3e64a4fe78c6957ce7f9ff906 100644
+--- a/apps/web/src/components/files/FilePreviewPanel.tsx
++++ b/apps/web/src/components/files/FilePreviewPanel.tsx
+@@ -2324,2 +2324,7 @@ function FilePreviewPanelContent({
+       ) : null}
++      {showsLargeText && !renderMarkdown && !renderTable ? (
++        <div role="status" className="shrink-0 border-b px-3 py-1.5 text-2xs text-muted-foreground">
++          <T>Files over 1 MB are read-only here.</T>
++        </div>
++      ) : null}
+       <div

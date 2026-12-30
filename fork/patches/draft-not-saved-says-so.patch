@@ -1,0 +1,218 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 21:54:37 +0000
+Subject: [PATCH] mobile: a draft that could not be saved says so
+
+Intent: When the phone cannot save the text of a message, because its storage is full or its file of drafts cannot be read, the text is in memory only and gone when the system ends the app, and both phone apps said nothing. The first save that fails now shows the sentence that a pull request review shows for the same fault, once, not at every key; it comes again only after a save has worked. A message that waits to be sent already said so, and is unchanged.
+
+Kind: temporary. Goes when upstream says that a draft could not be saved.
+
+Check: say-draft-save.test.ts (apps/mobile) and sayDraftSave.test.ts (apps/mobile-nitro), which type into the real drafts over a full disk.
+Fork-Patch: draft-not-saved-says-so.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/mobile-nitro/src/state/composerDrafts.ts b/apps/mobile-nitro/src/state/composerDrafts.ts
+index 89e6bd3f8b144591296be61c0dcd0b301af5bfc8..428a8185ca4f5a397ae69c4d99a72fb2e3da5bdf 100644
+--- a/apps/mobile-nitro/src/state/composerDrafts.ts
++++ b/apps/mobile-nitro/src/state/composerDrafts.ts
+@@ -37,2 +37,3 @@ import {
+ import { appAtomRegistry } from "./registry.ts";
++import { sayDraftSave } from "./sayDraftSave.ts";
+ import { clearWhenEnvironmentRemoved } from "../connection/environmentOwnedData.ts";
+@@ -251,3 +252,6 @@ function save() {
+     // A failed write leaves the draft in memory; the next edit writes again.
+-    .catch(() => undefined);
++    .then(
++      () => void sayDraftSave(true),
++      () => void sayDraftSave(false),
++    );
+ }
+diff --git a/apps/mobile-nitro/src/state/sayDraftSave.test.ts b/apps/mobile-nitro/src/state/sayDraftSave.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..9e9d8e83a01e6ab6a0cd806e681030b7aaf8fec9
+--- /dev/null
++++ b/apps/mobile-nitro/src/state/sayDraftSave.test.ts
+@@ -0,0 +1,52 @@
++// oxlint-disable t3code/no-mock-soup-in-tests -- the native window and the phone's files exist only in the app.
++import { expect, it, vi } from "vite-plus/test";
++
++const phone = vi.hoisted(() => ({ full: true, saved: "", alert: vi.fn() }));
++
++vi.mock("../ui/uikit.ts", () => ({ alert: phone.alert }));
++vi.mock("../connection/environmentOwnedData.ts", () => ({ clearWhenEnvironmentRemoved: () => {} }));
++vi.mock("../platform/native.ts", () => ({
++  t3Platform: () => ({
++    readDocumentFile: async () => undefined,
++    writeDocumentFile: async (_name: string, contents: string) => {
++      if (phone.full) throw new Error("No space left on device");
++      phone.saved = contents;
++    },
++  }),
++}));
++vi.mock("./attachmentCache.ts", async () => ({
++  discardAttachmentFiles: () => {},
++  keepAttachmentFiles: async () => {},
++  SavedDraftAttachment: (await import("effect/Schema")).Struct({}),
++}));
++vi.mock("./registry.ts", async () => ({
++  appAtomRegistry: (await import("effect/reactivity")).AtomRegistry.make(),
++}));
++
++import { flushComposerDrafts, setComposerDraftText } from "./composerDrafts.ts";
++
++async function type(text: string) {
++  setComposerDraftText("environment:thread", text);
++  await flushComposerDrafts();
++  await vi.dynamicImportSettled();
++}
++
++it("says once that a draft is not saved, and again only after a save has worked", async () => {
++  await type("The storage");
++  await vi.waitFor(() => expect(phone.alert).toHaveBeenCalledOnce());
++  expect(phone.alert).toHaveBeenCalledWith(
++    "Drafts are kept in this session, but could not be saved on this device.",
++    "",
++  );
++  await type("The storage is full");
++  expect(phone.alert).toHaveBeenCalledOnce();
++
++  phone.full = false;
++  await type("There is room");
++  expect(phone.saved).toContain("There is room");
++  expect(phone.alert).toHaveBeenCalledOnce();
++
++  phone.full = true;
++  await type("Full again");
++  await vi.waitFor(() => expect(phone.alert).toHaveBeenCalledTimes(2));
++});
+diff --git a/apps/mobile-nitro/src/state/sayDraftSave.ts b/apps/mobile-nitro/src/state/sayDraftSave.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..6c479b35bc2d832d3686f9109412917eb66a3e39
+--- /dev/null
++++ b/apps/mobile-nitro/src/state/sayDraftSave.ts
+@@ -0,0 +1,15 @@
++import { msg } from "gt-i18n";
++
++import { m } from "../i18n/messages.ts";
++
++let said = false;
++
++/** A draft that could not be saved is lost with the app. Says so once, until a save works again. */
++export async function sayDraftSave(saved: boolean): Promise<void> {
++  const silent = saved || said;
++  said = !saved;
++  if (silent) return;
++  // Loaded only here: the window needs the app, and the drafts are read without it.
++  const { alert } = await import("../ui/uikit.ts");
++  alert(m(msg("Drafts are kept in this session, but could not be saved on this device.")), "");
++}
+diff --git a/apps/mobile/src/state/say-draft-save.test.ts b/apps/mobile/src/state/say-draft-save.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..39ef33986e6fb41dd32e2b678d32769a5c24e0fd
+--- /dev/null
++++ b/apps/mobile/src/state/say-draft-save.test.ts
+@@ -0,0 +1,62 @@
++// oxlint-disable t3code/no-mock-soup-in-tests -- the native window and the phone's files exist only in the app.
++import { expect, it, vi } from "vite-plus/test";
++
++const phone = vi.hoisted(() => ({ full: true, saved: "", alert: vi.fn() }));
++
++vi.mock("../components/ui/Dialog", () => ({ alert: phone.alert }));
++vi.mock("expo-file-system", () => ({
++  Directory: class {
++    create() {}
++  },
++  File: class {
++    exists = false;
++    create() {}
++    moveSync() {}
++    write(contents: string) {
++      if (phone.full) throw new Error("No space left on device");
++      phone.saved = contents;
++    }
++  },
++  Paths: { document: {} },
++}));
++vi.mock("./assets", () => ({ assetEnvironment: {} }));
++vi.mock("./attachments", () => ({ attachmentEnvironment: {} }));
++vi.mock("./session", () => ({ environmentSession: {} }));
++
++import { flushComposerDrafts, setComposerDraftText } from "./use-composer-drafts";
++
++async function type(text: string) {
++  setComposerDraftText("environment:thread", text);
++  // Longer than the pause that a save waits for.
++  await vi.advanceTimersByTimeAsync(5_000);
++  await vi.dynamicImportSettled();
++}
++
++it("says once that a draft is not saved, and again only after a save has worked", async () => {
++  vi.useFakeTimers();
++  vi.spyOn(console, "warn").mockImplementation(() => {});
++  await type("The storage");
++  await vi.waitFor(() => expect(phone.alert).toHaveBeenCalledOnce());
++  expect(phone.alert).toHaveBeenCalledWith(
++    "Drafts are kept in this session, but could not be saved on this device.",
++  );
++  await type("The storage is full");
++  expect(phone.alert).toHaveBeenCalledOnce();
++
++  phone.full = false;
++  await type("There is room");
++  await vi.waitFor(() => expect(phone.saved).toContain("There is room"));
++  expect(phone.alert).toHaveBeenCalledOnce();
++
++  phone.full = true;
++  await type("Full again");
++  await vi.waitFor(() => expect(phone.alert).toHaveBeenCalledTimes(2));
++
++  phone.full = false;
++  await type("Room again");
++  // A file taken out of the draft saves at once, in place of the save that waits.
++  phone.full = true;
++  setComposerDraftText("environment:thread", "Full at once");
++  await expect(flushComposerDrafts()).rejects.toThrow();
++  await vi.waitFor(() => expect(phone.alert).toHaveBeenCalledTimes(3));
++});
+diff --git a/apps/mobile/src/state/say-draft-save.ts b/apps/mobile/src/state/say-draft-save.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..dd15c59bc43155e50dd7484b03a51e6b6038818b
+--- /dev/null
++++ b/apps/mobile/src/state/say-draft-save.ts
+@@ -0,0 +1,15 @@
++import { getMessages, msg } from "gt-react-native";
++
++let said = false;
++
++/** A draft that could not be saved is lost with the app. Says so once, until a save works again. */
++export async function sayDraftSave(saved: boolean): Promise<void> {
++  const silent = saved || said;
++  said = !saved;
++  if (silent) return;
++  const m = await getMessages();
++  // Loaded only here: the window needs the app, and the drafts are read without it.
++  (await import("../components/ui/Dialog")).alert(
++    m(msg("Drafts are kept in this session, but could not be saved on this device.")),
++  );
++}
+diff --git a/apps/mobile/src/state/use-composer-drafts.ts b/apps/mobile/src/state/use-composer-drafts.ts
+index da5bf2525a812b882656d6d1d50baf022a3a58a6..9ca700dfd6d7775bb2d9c7a9ddb553de3a408166 100644
+--- a/apps/mobile/src/state/use-composer-drafts.ts
++++ b/apps/mobile/src/state/use-composer-drafts.ts
+@@ -100,2 +100,3 @@ import {
+ } from "./new-task-draft-key";
++import { sayDraftSave } from "./say-draft-save";
+ import {
+@@ -1075,2 +1076,3 @@ async function writePersistedComposerState(
+     await writeFileAtomically(file, encoded);
++    void sayDraftSave(true);
+   } catch (cause) {
+@@ -1107,2 +1109,4 @@ export async function flushComposerDrafts(): Promise<void> {
+         persistRetryNeeded = true;
++        // This write took the place of the delayed one, and not every caller reports it.
++        void sayDraftSave(false);
+         throw error;
+@@ -1342,2 +1346,3 @@ export function schedulePersistComposerState(): void {
+         console.warn("[composer-drafts] failed to persist drafts", error);
++        void sayDraftSave(false);
+       }

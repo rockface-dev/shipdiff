@@ -1,0 +1,414 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 16:06:01 +0000
+Subject: [PATCH] server: "Revert files too" is refused when a deleted thread
+ worked in the folder
+
+Intent: two threads can work in one worktree, and "Revert files too" in one of them is refused while the other exists, because it would undo the other's work. Once that other thread was deleted, the same revert went through and removed its finished files without a word, though deleting a thread leaves its worktree and files in place. A deleted thread now counts too when its agent still worked after the checkpoint the revert goes back to. One that had stopped before has its files in the checkpoint, so it does not count, and no folder is blocked for good. The time comes from the provider turns, since a deletion purges runs and tool calls. A deleted side chat does not count, nor do the subagents deleted with it, because the refusal tells people to delete side chats; a deleted subagent of the reverted thread itself does not count either. Known gap: a Claude background subagent has no turn of its own, so what it wrote after its deleted parent's last turn, and after the checkpoint, is not seen; nothing kept after a deletion reliably says when it last worked. The refusal now says that the other thread may be a deleted one. Rewinding without restoring files works as before.
+
+Kind: temporary. Goes when upstream's restore check counts deleted threads itself.
+
+Check: apps/server/src/orchestration-v2/deletedThreadWork.test.ts, on a real repository.
+Fork-Patch: deleted-thread-protects.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/orchestration-v2/CheckpointRestoreSafety.ts b/apps/server/src/orchestration-v2/CheckpointRestoreSafety.ts
+index 939dfc6fe868758d427bf90022c818e56af214bd..d08a455be4fb762dc4d93efaea6c7b712d27ad41 100644
+--- a/apps/server/src/orchestration-v2/CheckpointRestoreSafety.ts
++++ b/apps/server/src/orchestration-v2/CheckpointRestoreSafety.ts
+@@ -9,2 +9,3 @@ import {
+ import type { TaskFolder } from "@t3tools/contracts/workspaceFolders";
++import type * as DateTime from "effect/DateTime";
+ import * as Effect from "effect/Effect";
+@@ -21,3 +22,3 @@ const STOPPED_SUBAGENT_STATUSES = new Set(["completed", "interrupted", "cancelle
+ export const SHARED_WORKSPACE_RESTORE_MESSAGE =
+-  "File restore requires an isolated worktree. This workspace may contain changes from another thread or a side chat. Rewind the conversation without restoring files instead, or delete side chats you no longer need.";
++  "File restore requires an isolated worktree. This workspace may contain changes from another thread, even a deleted one, or a side chat. Rewind the conversation without restoring files instead, or delete side chats you no longer need.";
+ 
+@@ -35,2 +36,4 @@ export const isCheckpointRestoreIsolated = Effect.fn("orchestrationV2.isCheckpoi
+       readonly path: Path.Path;
++      /** When the checkpoint was captured. Without it, every deleted thread that worked counts. */
++      readonly restoredTo?: DateTime.Utc;
+     },
+@@ -84,2 +87,3 @@ export const isCheckpointRestoreIsolated = Effect.fn("orchestrationV2.isCheckpoi
+           worktreePath,
++          dependencies.restoredTo,
+         );
+diff --git a/apps/server/src/orchestration-v2/CheckpointRollbackService.ts b/apps/server/src/orchestration-v2/CheckpointRollbackService.ts
+index a300ddeefe859db2c75b7a38653f1cc3faeb09cc..dbe157205eed10669dfe6c925de9c5c78e89febe 100644
+--- a/apps/server/src/orchestration-v2/CheckpointRollbackService.ts
++++ b/apps/server/src/orchestration-v2/CheckpointRollbackService.ts
+@@ -311,2 +311,3 @@ export const layer: Layer.Layer<
+         path,
++        restoredTo: checkpoint.capturedAt,
+       });
+diff --git a/apps/server/src/orchestration-v2/Orchestrator.ts b/apps/server/src/orchestration-v2/Orchestrator.ts
+index 2585cdbd9bee31f015b34083b91dadcca8a829c4..45e05b508b703a1530b422f34f238d829b990ef6 100644
+--- a/apps/server/src/orchestration-v2/Orchestrator.ts
++++ b/apps/server/src/orchestration-v2/Orchestrator.ts
+@@ -18386,2 +18386,3 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+             projections: projectionStore,
++            restoredTo: targetCheckpoint.capturedAt,
+           },
+diff --git a/apps/server/src/orchestration-v2/ProjectionStore.ts b/apps/server/src/orchestration-v2/ProjectionStore.ts
+index 46b945b76b484b0b6a0df25138e9ccaf90d9e31a..8123d90904a240d7cee88230145647e0f6b4a72b 100644
+--- a/apps/server/src/orchestration-v2/ProjectionStore.ts
++++ b/apps/server/src/orchestration-v2/ProjectionStore.ts
+@@ -136,2 +136,3 @@ import { threadHtmlRenderAttachmentIds } from "../attachmentStore.ts";
+ import { DELEGATED_TASK_MESSAGE_CONDITION } from "./delegatedTaskMessage.ts";
++import { deletedThreadsAtWorkSince } from "./deletedThreadWork.ts";
+ import {
+@@ -1332,2 +1333,4 @@ export interface ProjectionStoreV2Shape {
+     worktreePath: string,
++    /** Deleted threads that worked after this time are listed too. */
++    restoredTo?: DateTime.Utc,
+   ) => Effect.Effect<
+@@ -15462,3 +15465,3 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
+     const getRestoreIsolationThreads = Effect.fn("ProjectionStore.getRestoreIsolationThreads")(
+-      function* (threadId: ThreadId, worktreePath: string) {
++      function* (threadId: ThreadId, worktreePath: string, restoredTo?: DateTime.Utc) {
+         const { rows, peerRows } = yield* sql.withTransaction(
+@@ -15475,2 +15478,3 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
+               WHERE t.deleted_at IS NULL
++                OR t.thread_id IN (${deletedThreadsAtWorkSince(sql, threadId, restoredTo)})
+               ORDER BY t.archived_at IS NOT NULL, t.updated_at ASC, t.thread_id ASC
+diff --git a/apps/server/src/orchestration-v2/deletedThreadWork.test.ts b/apps/server/src/orchestration-v2/deletedThreadWork.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..198c6c94035900c8bb31b7b53a1f3c880e4e4a38
+--- /dev/null
++++ b/apps/server/src/orchestration-v2/deletedThreadWork.test.ts
+@@ -0,0 +1,275 @@
++import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
++import * as NodeServices from "@effect/platform-node/NodeServices";
++import { assert, it } from "@effect/vitest";
++import {
++  CheckpointScopeId,
++  CommandId,
++  EventId,
++  NodeId,
++  ProviderSessionId,
++  ProviderThreadId,
++  ProviderTurnId,
++  RunId,
++  ThreadId,
++} from "@t3tools/contracts/baseSchemas";
++import type { OrchestrationV2AppThreadLineage } from "@t3tools/contracts/orchestrationV2";
++import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
++import * as DateTime from "effect/DateTime";
++import * as Effect from "effect/Effect";
++import * as FileSystem from "effect/FileSystem";
++import * as Layer from "effect/Layer";
++import * as SqlClient from "effect/sql/SqlClient";
++
++import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
++import * as SqlitePersistence from "../persistence/Sqlite.ts";
++import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
++import * as VcsProcess from "../vcs/VcsProcess.ts";
++import {
++  checkpointCapturedEvent,
++  checkpointScopeCreatedEvent,
++  makeCheckpoint,
++  makeCheckpointScope,
++  makeRollbackAdapter,
++  workspaceFoldersTestLayer,
++} from "../../testkit/CheckpointFixtures.ts";
++import {
++  makeProviderThread,
++  makeRun,
++  makeThread,
++  providerThreadUpdatedEvent,
++  runEvent,
++  TEST_PROVIDER_DRIVER as driver,
++  TEST_PROVIDER_INSTANCE_ID as instanceId,
++  threadCreatedEvent,
++} from "../../testkit/PersistenceFixtures.ts";
++import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
++import { SHARED_WORKSPACE_RESTORE_MESSAGE } from "./CheckpointRestoreSafety.ts";
++import * as CheckpointService from "./CheckpointService.ts";
++import * as EffectWorker from "./EffectWorker.ts";
++import * as EventSink from "./EventSink.ts";
++import * as Orchestrator from "./Orchestrator.ts";
++import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
++
++const layerDatabase = SqlitePersistence.layerMemory;
++const layerVcsProcess = VcsProcess.layer.pipe(Layer.provide(NodeServices.layer));
++const layerTest = Layer.mergeAll(
++  NodeServices.layer,
++  NodeCrypto.layer,
++  layerDatabase,
++  layerVcsProcess,
++  ProviderReplayHarness.layerWithRegistry(
++    { name: "deleted-thread-work" },
++    ProviderAdapterRegistry.layerFromAdapters([makeRollbackAdapter({ instanceId, driver })]),
++    {
++      databaseLayer: layerDatabase,
++      runEffectWorker: false,
++      settings: { providerInstances: { [instanceId]: { driver, enabled: true } } },
++    },
++  ).pipe(Layer.provide(Layer.merge(NodeCrypto.layer, NodeServices.layer))),
++  Layer.fresh(CheckpointService.layer).pipe(
++    Layer.provide(
++      Layer.mergeAll(
++        IdAllocator.layer,
++        workspaceFoldersTestLayer(),
++        CheckpointStore.layer.pipe(
++          Layer.provide(VcsDriverRegistry.layer.pipe(Layer.provide(layerVcsProcess))),
++        ),
++      ),
++    ),
++    Layer.provide(Layer.merge(NodeCrypto.layer, NodeServices.layer)),
++  ),
++);
++
++const threadId = ThreadId.make("thread:reverted");
++const otherId = ThreadId.make("thread:deleted");
++const subagentId = ThreadId.make("thread:deleted:subagent");
++const childOf = (
++  lineage: Pick<OrchestrationV2AppThreadLineage, "relationshipToParent" | "sideChat">,
++): OrchestrationV2AppThreadLineage => ({
++  parentThreadId: threadId,
++  rootThreadId: threadId,
++  ...lineage,
++});
++
++// The checkpoint is ten minutes old, and the other agent stopped this many minutes ago.
++it.live.each([
++  { name: "worked after the checkpoint", stopped: 5, refused: true },
++  { name: "stopped before the checkpoint", stopped: 15, refused: false },
++  {
++    name: "was a fork that worked after it",
++    stopped: 5,
++    refused: true,
++    lineage: childOf({ relationshipToParent: "fork" }),
++  },
++  {
++    name: "was a side chat",
++    stopped: 5,
++    refused: false,
++    lineage: childOf({ relationshipToParent: "fork", sideChat: true }),
++  },
++  {
++    name: "was a side chat whose subagent worked after it",
++    stopped: 5,
++    refused: false,
++    lineage: childOf({ relationshipToParent: "fork", sideChat: true }),
++    workedAsSubagent: true,
++  },
++  {
++    name: "had a subagent that worked after it",
++    stopped: 5,
++    refused: true,
++    workedAsSubagent: true,
++  },
++  {
++    name: "was the reverted thread's own subagent",
++    stopped: 5,
++    refused: false,
++    lineage: childOf({ relationshipToParent: "subagent" }),
++  },
++])("file restore where a deleted thread $name, refused: $refused", (testCase) =>
++  Effect.gen(function* () {
++    const fs = yield* FileSystem.FileSystem;
++    const vcs = yield* VcsProcess.VcsProcess;
++    const sql = yield* SqlClient.SqlClient;
++    const orchestrator = yield* Orchestrator.OrchestratorV2;
++    const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
++    const checkpoints = yield* CheckpointService.CheckpointServiceV2;
++    const now = yield* DateTime.now;
++    const capturedAt = DateTime.subtract(now, { minutes: 10 });
++    const stoppedAt = DateTime.subtract(now, { minutes: testCase.stopped });
++
++    const cwd = yield* fs.realPath(
++      yield* fs.makeTempDirectoryScoped({ prefix: "t3-deleted-thread-work-" }),
++    );
++    const git = (...args: ReadonlyArray<string>) =>
++      vcs.run({ operation: "deletedThreadWork.test.git", command: "git", cwd, args });
++    const write = (name: string) => fs.writeFileString(`${cwd}/${name}`, `${name}\n`);
++    yield* write("README.md");
++    yield* git("init", "-b", "main");
++    yield* git("config", "user.email", "deleted-thread@test.local");
++    yield* git("config", "user.name", "Deleted Thread");
++    yield* git("add", ".");
++    yield* git("commit", "-m", "initial commit");
++
++    const providerThreadId = ProviderThreadId.make("provider-thread:reverted");
++    const scope = makeCheckpointScope(threadId, CheckpointScopeId.make("scope"), capturedAt, {
++      providerThreadId,
++      cwd,
++    });
++    // The other agent's file is in the checkpoint only when it had stopped by then.
++    if (testCase.stopped > 10) yield* write("other.txt");
++    yield* checkpoints.captureBaseline({ scope, ordinalWithinScope: 0 });
++    yield* write("other.txt");
++    yield* write("mine.txt");
++    const checkpoint = makeCheckpoint(threadId, scope.id, 0, capturedAt, {
++      ref: yield* CheckpointService.checkpointRefForScopeOrdinal({
++        scopeId: scope.id,
++        ordinalWithinScope: 0,
++      }),
++    });
++    const workerId = testCase.workedAsSubagent ? subagentId : otherId;
++    const otherProviderThreadId = ProviderThreadId.make("provider-thread:deleted");
++    yield* (yield* EventSink.EventSinkV2).write({
++      events: [
++        threadCreatedEvent(
++          "reverted",
++          makeThread(threadId, capturedAt, {
++            worktreePath: cwd,
++            activeProviderThreadId: providerThreadId,
++          }),
++        ),
++        providerThreadUpdatedEvent(
++          "reverted:provider-thread",
++          makeProviderThread(threadId, providerThreadId, capturedAt, {
++            providerSessionId: ProviderSessionId.make("session:reverted"),
++            nativeThreadRef: { driver, nativeId: "native:reverted", strength: "strong" },
++          }),
++        ),
++        checkpointScopeCreatedEvent("reverted:scope", scope),
++        checkpointCapturedEvent("reverted:checkpoint", checkpoint),
++        runEvent(
++          "reverted:run",
++          "run.created",
++          makeRun(threadId, RunId.make("run:reverted"), capturedAt, { providerThreadId }),
++        ),
++        threadCreatedEvent(
++          "deleted",
++          makeThread(otherId, capturedAt, {
++            worktreePath: cwd,
++            ...(testCase.lineage === undefined ? {} : { lineage: testCase.lineage }),
++          }),
++        ),
++        ...(testCase.workedAsSubagent
++          ? [
++              threadCreatedEvent(
++                "deleted:subagent",
++                makeThread(subagentId, capturedAt, {
++                  worktreePath: cwd,
++                  lineage: {
++                    parentThreadId: otherId,
++                    relationshipToParent: "subagent",
++                    rootThreadId: testCase.lineage?.rootThreadId ?? otherId,
++                  },
++                }),
++              ),
++            ]
++          : []),
++        runEvent(
++          "deleted:run",
++          "run.created",
++          makeRun(workerId, RunId.make("run:deleted"), stoppedAt),
++        ),
++        {
++          id: EventId.make("deleted:turn"),
++          type: "provider-turn.updated",
++          threadId: workerId,
++          driver,
++          providerInstanceId: instanceId,
++          occurredAt: stoppedAt,
++          payload: {
++            id: ProviderTurnId.make("turn:deleted"),
++            providerThreadId: otherProviderThreadId,
++            nodeId: NodeId.make("node:deleted"),
++            runAttemptId: null,
++            nativeTurnRef: null,
++            ordinal: 1,
++            status: "completed",
++            startedAt: stoppedAt,
++            completedAt: stoppedAt,
++          },
++        },
++      ],
++    });
++
++    yield* orchestrator.dispatch({
++      type: "thread.delete",
++      commandId: CommandId.make("delete"),
++      threadId: otherId,
++    });
++    yield* worker.drain();
++    // The real deletion takes a subagent along and leaves no run to ask.
++    const runs = yield* sql`
++      SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id = ${workerId}
++    `;
++    assert.lengthOf(runs, 0);
++
++    const rollback = orchestrator.dispatch({
++      type: "checkpoint.rollback",
++      commandId: CommandId.make("rollback"),
++      threadId,
++      checkpointId: checkpoint.id,
++      scopeId: scope.id,
++    });
++    if (testCase.refused) {
++      const error = yield* Effect.flip(rollback);
++      assert.equal(String(error.cause), SHARED_WORKSPACE_RESTORE_MESSAGE);
++    } else {
++      yield* rollback;
++    }
++    yield* worker.drain();
++    const { thread } = yield* orchestrator.getThreadProjection(threadId);
++    assert.isNull(thread.rollbackFailure ?? null);
++    assert.equal(yield* fs.exists(`${cwd}/mine.txt`), testCase.refused);
++    assert.equal(yield* fs.exists(`${cwd}/other.txt`), testCase.refused || testCase.stopped > 10);
++  }).pipe(Effect.scoped, Effect.provide(Layer.fresh(layerTest))),
++);
+diff --git a/apps/server/src/orchestration-v2/deletedThreadWork.ts b/apps/server/src/orchestration-v2/deletedThreadWork.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..9a3d61caec158f89adf21fde30c81a9d8eb7e5dd
+--- /dev/null
++++ b/apps/server/src/orchestration-v2/deletedThreadWork.ts
+@@ -0,0 +1,53 @@
++import type { ThreadId } from "@t3tools/contracts/baseSchemas";
++import * as DateTime from "effect/DateTime";
++import type * as SqlClient from "effect/sql/SqlClient";
++
++/**
++ * Deleted threads whose agent still worked after `since`: a restore to that time would undo work
++ * nobody can see any more. Provider turns say so, because a deletion purges runs and tool calls.
++ * Without `since`, every deleted thread that ever worked counts.
++ */
++export const deletedThreadsAtWorkSince = (
++  sql: SqlClient.SqlClient,
++  restoredThreadId: ThreadId,
++  since: DateTime.Utc | undefined,
++) => {
++  // Both sides come from DateTime.formatIso, so the strings order like the times.
++  const time = since === undefined ? "" : DateTime.formatIso(since);
++  const threadLineage = (field: string) =>
++    sql`CASE WHEN json_valid(thread.payload_json)
++      THEN json_extract(thread.payload_json, ${`$.lineage.${field}`}) END`;
++  // Walks up from the few threads that worked: looking for subagents from the top reads every thread.
++  // CROSS JOIN keeps that order. The restored thread's own subagents did that thread's work, and a
++  // refused restore tells people to delete side chats, which takes a side chat's subagents along.
++  return sql`
++    WITH RECURSIVE worked(thread_id) AS MATERIALIZED (
++      SELECT other.thread_id
++      FROM orchestration_v2_projection_threads AS other
++      WHERE other.deleted_at > ${time}
++        AND json_valid(other.payload_json)
++        AND EXISTS (
++          SELECT 1 FROM orchestration_v2_projection_provider_turns AS turn
++          WHERE turn.thread_id = other.thread_id
++            AND COALESCE(turn.completed_at, other.deleted_at) > ${time}
++        )
++    ),
++    ancestry(worked_id, thread_id) AS (
++      SELECT thread_id, thread_id FROM worked
++      UNION
++      SELECT ancestry.worked_id, ${threadLineage("parentThreadId")}
++      FROM ancestry
++      CROSS JOIN orchestration_v2_projection_threads AS thread
++        ON thread.thread_id = ancestry.thread_id
++      WHERE ${threadLineage("relationshipToParent")} = 'subagent'
++    )
++    SELECT thread_id FROM worked
++    EXCEPT
++    SELECT ancestry.worked_id
++    FROM ancestry
++    CROSS JOIN orchestration_v2_projection_threads AS thread
++      ON thread.thread_id = ancestry.thread_id
++    WHERE thread.thread_id = ${restoredThreadId}
++      OR (thread.deleted_at IS NOT NULL AND ${threadLineage("sideChat")} = 1)
++  `;
++};
