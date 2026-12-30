@@ -1012,7 +1012,9 @@ function AdaptiveWorkspaceLayoutContent(
       content={workspaceInspector?.content}
     />
   );
-  if (nativeWorkspace) {
+  // An iPhone learns whether it folds a moment after a screen shows, which turns the native
+  // workspace on. Another tree there would rebuild the navigator and take down an open sheet.
+  if (nativeWorkspace || (Platform.OS === "ios" && !Platform.isPad)) {
     return (
       <HomeListOptionsProvider
         projectGroupingMode={projectGroupingMode}
