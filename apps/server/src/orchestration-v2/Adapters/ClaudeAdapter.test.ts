@@ -5691,6 +5691,98 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  describe("Full access whose bypass check failed once, during background work", () => {
+    const setup = Effect.fnUntraced(function* (recovered: Record<string, unknown> = {}) {
+      let checks = 0;
+      const h = yield* makeClaudeHarness({
+        resolveSettings: async () => {
+          checks += 1;
+          if (checks === 1) throw new Error("Cannot resolve managed settings");
+          return {
+            effective: recovered,
+            provenance: {},
+            sources: [{ source: "project", settings: recovered }],
+          };
+        },
+      });
+      const opus: ModelSelection = {
+        instanceId: ClaudeAdapter.CLAUDE_DEFAULT_INSTANCE_ID,
+        model: "claude-opus-5-5",
+      };
+      yield* h.startTurn("Request 1", { modelSelection: opus });
+      const lowered = h.claude.latestOptions();
+      assert.equal(lowered?.permissionMode, "auto");
+      yield* h.claude.emitAndWait(wakeTaskStarted);
+      yield* h.finishTurn();
+      assert.isTrue(yield* h.hasPendingBackgroundWork);
+      return { h, opus, lowered };
+    });
+    const assertRefused = (error: { readonly cause?: unknown }) =>
+      assert.instanceOf(error.cause, ClaudeAdapter.ClaudeBackgroundWorkBlocksQueryReplacementError);
+
+    it.effect("takes messages and a model change, and gets Full access after the work", () =>
+      Effect.gen(function* () {
+        const { h, opus, lowered } = yield* setup();
+        yield* h.startTurn("Request 2", { modelSelection: opus });
+        yield* h.finishTurn();
+        yield* h.startTurn("Request 3", {
+          modelSelection: { ...opus, model: "claude-sonnet-4-6" },
+        });
+        yield* h.finishTurn();
+        assert.strictEqual(h.claude.latestOptions(), lowered);
+        assert.lengthOf(h.claude.offers(), 3);
+        assert.deepInclude(h.claude.selectionWrites(), { model: "claude-sonnet-4-6" });
+
+        for (const frame of [wakeNotification, wakeTurnInit, wakeAssistant, wakeResult]) {
+          yield* h.claude.emitAndWait(frame);
+        }
+        yield* h.awaitContinuation(1);
+        yield* h.startWakeTurn();
+        yield* h.awaitTerminal(4);
+        yield* h.startTurn("Request 4");
+        assert.equal(h.claude.latestOptions()?.permissionMode, "bypassPermissions");
+      }).pipe(Effect.provide(layerAdapterTest)),
+    );
+
+    it.effect("still refuses Supervised, which the running process is too wide for", () =>
+      Effect.gen(function* () {
+        const { h, opus, lowered } = yield* setup();
+        assertRefused(
+          yield* h
+            .startTurn("Request 2", {
+              modelSelection: opus,
+              runtimePolicy: { runtimeMode: "approval-required" },
+            })
+            .pipe(Effect.flip),
+        );
+        assert.strictEqual(h.claude.latestOptions(), lowered);
+        assert.lengthOf(h.claude.offers(), 1);
+      }).pipe(Effect.provide(layerAdapterTest)),
+    );
+
+    it.effect("still refuses when the check now says that bypass and Auto are forbidden", () =>
+      Effect.gen(function* () {
+        const { h, opus } = yield* setup({
+          permissions: { disableBypassPermissionsMode: "disable" },
+          disableAutoMode: "disable",
+        });
+        assertRefused(yield* h.startTurn("Request 2", { modelSelection: opus }).pipe(Effect.flip));
+        assert.lengthOf(h.claude.offers(), 1);
+      }).pipe(Effect.provide(layerAdapterTest)),
+    );
+
+    it.effect("still refuses Full access for a process that was started in Auto", () =>
+      Effect.gen(function* () {
+        const h = yield* makeClaudeHarness();
+        yield* h.startTurn("Request 1", { runtimePolicy: { runtimeMode: "auto" } });
+        yield* h.claude.emitAndWait(wakeTaskStarted);
+        yield* h.finishTurn();
+        assertRefused(yield* h.startTurn("Request 2").pipe(Effect.flip));
+        assert.lengthOf(h.claude.offers(), 1);
+      }).pipe(Effect.provide(layerAdapterTest)),
+    );
+  });
+
   describe("reverting a refused message during background work", () => {
     const reply = "00000000-0000-4000-8000-00000000a001";
     const transcriptLine = (type: "user" | "assistant", uuid: string, text: string) =>
