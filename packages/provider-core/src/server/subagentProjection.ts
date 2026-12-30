@@ -442,6 +442,7 @@ export function subagentHoldsCompletion(
  */
 export function delegatedTaskProgress(
   projection: {
+    readonly thread: Pick<OrchestrationV2ThreadProjection["thread"], "archivedAt">;
     readonly runs: OrchestrationV2ThreadProjection["runs"];
     readonly messages: ReadonlyArray<
       Pick<OrchestrationV2ConversationMessage, "runId" | "notification" | "createdBy">
@@ -468,7 +469,8 @@ export function delegatedTaskProgress(
   );
   const held = (run: OrchestrationV2Run) => run.status === "queued" && run.queueHeld === true;
   const active = workRuns.some((run) => !terminal(run.status) && !held(run));
-  // Held wakes wait on nobody, but a held message the user wrote is the child's next work.
+  // Held wakes wait on nobody, but a held message the user wrote is the child's next work. An
+  // archived child keeps that message without anybody at it, so its task ends with what it has.
   const userRunIds = new Set(
     projection.messages.flatMap((message) =>
       message.createdBy === "user" && message.notification === undefined && message.runId !== null
@@ -476,7 +478,9 @@ export function delegatedTaskProgress(
         : [],
     ),
   );
-  const awaitsUserRun = workRuns.some((run) => held(run) && userRunIds.has(run.id));
+  const awaitsUserRun =
+    projection.thread.archivedAt === null &&
+    workRuns.some((run) => held(run) && userRunIds.has(run.id));
   const children =
     projection.subagents.some(subagentHoldsCompletion) ||
     projection.providerThreads.some((thread) =>

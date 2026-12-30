@@ -851,7 +851,7 @@ function delegatedTaskRun(
 function delegatedTaskWork(
   child: Pick<
     OrchestrationV2ThreadProjection,
-    "runs" | "messages" | "contextTransfers" | "subagents" | "providerThreads"
+    "thread" | "runs" | "messages" | "contextTransfers" | "subagents" | "providerThreads"
   >,
   task: OrchestrationV2Subagent,
 ) {

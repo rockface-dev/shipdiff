@@ -4417,6 +4417,9 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       yield* orchestrator.dispatch(prepare);
       yield* orchestrator.dispatch({
         ...prepare,
+        // Archive keeps a user's queued message, and cancels an agent's.
+        createdBy: "agent",
+        creationSource: "mcp",
         commandId: CommandId.make("archive-queued-message"),
         messageId: MessageId.make("archive-queued-message"),
         dispatchMode: { type: "queue_after_active" },
