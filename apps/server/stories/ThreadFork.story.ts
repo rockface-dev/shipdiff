@@ -195,7 +195,7 @@ describe("Spec: Thread Fork, Side Chats & Merge Back", () => {
         Story.turnStarts(side, /long side run/),
         Story.when(Thread.queue(side, "queued side follow-up")),
 
-        // Archiving parent interrupts, cancels queued work, detaches sessions, and archives its active side chat.
+        // Archiving parent interrupts, holds the user's queue, detaches sessions, and archives its active side chat.
         Story.when(Thread.archive(parent)),
         Story.call(Provider.interruptTurn, { threadId: side, requestRuntimeRestart: true }),
         Story.succeed(Provider.interruptTurn),
@@ -207,7 +207,8 @@ describe("Spec: Thread Fork, Side Chats & Merge Back", () => {
         Story.projection(side, (p) => {
           assert.isNotNull(p.thread.archivedAt);
           assert.equal(p.runs[0]?.status, "interrupted");
-          assert.equal(p.runs[1]?.status, "cancelled");
+          assert.equal(p.runs[1]?.status, "queued");
+          assert.isTrue(p.runs[1]?.queueHeld);
           assert.isEmpty(p.providerSessions);
         }),
 

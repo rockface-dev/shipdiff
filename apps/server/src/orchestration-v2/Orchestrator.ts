@@ -308,6 +308,7 @@ import * as ProviderContinuationRequests from "@t3tools/provider-core/server/Pro
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import { makeInterruptResultTurnItem } from "./runInterruptResult.ts";
+import { heldByArchive } from "./archivedQueue.ts";
 import { BackgroundCompactions } from "./BackgroundCompactionService.ts";
 import { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
 import { ProviderSwitchServiceV2 } from "./ProviderSwitchService.ts";
@@ -1006,9 +1007,13 @@ export const UNFINISHED_WORK_RECORD_FILTER = {
   runtimeRequestStatuses: ["pending"],
 } as const satisfies ProjectionRecordFilter;
 
-/** Unfinished runs (including queued) or open requests block moving a thread to another project. */
+/**
+ * Unfinished runs (including queued) or open requests block moving a thread to another project.
+ * What an archived thread holds works on nothing.
+ */
 export function threadHasUnfinishedWork(records: {
-  readonly runs: ReadonlyArray<{ readonly status: string }>;
+  readonly thread: Pick<OrchestrationV2AppThread, "archivedAt">;
+  readonly runs: ReadonlyArray<Pick<OrchestrationV2Run, "status" | "queueHeld">>;
   readonly runtimeRequests: ReadonlyArray<{ readonly status: string }>;
 }): boolean {
   return (
@@ -1018,7 +1023,8 @@ export function threadHasUnfinishedWork(records: {
         run.status !== "failed" &&
         run.status !== "cancelled" &&
         run.status !== "interrupted" &&
-        run.status !== "rolled_back",
+        run.status !== "rolled_back" &&
+        !(records.thread.archivedAt !== null && run.status === "queued" && run.queueHeld === true),
     ) || records.runtimeRequests.some((request) => request.status === "pending")
   );
 }
@@ -4691,6 +4697,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // bookkeeping update to an older run, overtaken by a failure or Stop, does not.
     if (latestExecutedRun(projection.runs)?.id !== completed.id || projection.turnItems.length > 0)
       return;
+    // Archiving holds what waits until a person takes the thread back out and resumes it.
+    if (projection.thread.archivedAt !== null) return;
     const { messages } = projection;
     const unattended = new Set(
       messages
@@ -8108,9 +8116,59 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           });
         }
       }
+      const heldRuns = heldByArchive(
+        archive.runs,
+        yield* projectionStore
+          .getMessagesById(
+            command.threadId,
+            archive.runs.flatMap((run) => (run.status === "queued" ? [run.userMessageId] : [])),
+          )
+          .pipe(mapDispatchError(command)),
+      );
+      for (const run of archive.runs) {
+        const held = heldRuns.get(run.id);
+        if (held === undefined) continue;
+        // Written for one that is held already too: a parent hears only of a run update that its
+        // child, now archived, awaits nobody.
+        yield* emitEvent({
+          type: "run.updated",
+          threadId: command.threadId,
+          runId: run.id,
+          providerInstanceId: run.providerInstanceId,
+          occurredAt: now,
+          payload: held,
+        });
+      }
+      // A rewind that fails lets go of what it held, unless the run behind it carries Stop's mark.
+      if (
+        heldRuns.size > 0 &&
+        (yield* pendingRollback(thread).pipe(mapDispatchError(command))) !== undefined
+      ) {
+        const { runs } = yield* loadProjectionForCommand(command, ["runs"], {
+          runStatuses: [],
+          includeLatestExecutedRun: true,
+        });
+        const run = latestExecutedRun(runs);
+        if (run !== null) {
+          yield* markStoppedRun({
+            command: {
+              type: "run.interrupt",
+              commandId: command.commandId,
+              threadId: command.threadId,
+              runId: run.id,
+              reason: "Thread archived.",
+            },
+            events,
+            thread,
+            run,
+            now,
+          });
+        }
+      }
       const runsToCancel = archive.runs.filter(
         (run) =>
-          run.status === "queued" || (run.status === "preparing" && !interruptedRuns.has(run.id)),
+          (run.status === "queued" && !heldRuns.has(run.id)) ||
+          (run.status === "preparing" && !interruptedRuns.has(run.id)),
       );
       const cancelledRuns = new Map<RunId, OrchestrationV2Run>();
       for (const run of runsToCancel) {
@@ -8244,7 +8302,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           events,
           projection: {
             runs: runs.map(
-              (run) => cancelledRuns.get(run.id) ?? interruptedRuns.get(run.id) ?? run,
+              (run) =>
+                cancelledRuns.get(run.id) ??
+                interruptedRuns.get(run.id) ??
+                heldRuns.get(run.id) ??
+                run,
             ),
             subagents: archive.subagents.map((task) => interruptedTasks.get(task.id) ?? task),
           },

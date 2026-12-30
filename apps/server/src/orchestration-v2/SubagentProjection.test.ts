@@ -227,6 +227,17 @@ it("waits for nested work and retains the report across monitor acknowledgements
   });
   assert.equal(held.state, "result_available");
   assert.equal(held.resultRun?.id, cancelled.id);
+  // A person's held message is the child's next work, until the child is archived.
+  const asked = {
+    ...projection,
+    runs: [cancelled, { ...pending, queueHeld: true }],
+    messages: [{ runId: pending.id, createdBy: "user" as const }],
+  };
+  assert.equal(delegatedTaskProgress(asked).state, "working");
+  assert.equal(
+    delegatedTaskProgress({ ...asked, thread: { archivedAt: childCreatedAt } }).state,
+    "result_available",
+  );
   const report = { ...pending, status: "completed" as const, startedAt: parentCreatedAt };
   const monitor = { ...report, id: RunId.make("monitor"), ordinal: 3 };
   const artifacts = makeSubagentConversationArtifacts({
