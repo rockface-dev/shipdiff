@@ -21,6 +21,7 @@ import { releaseDraftAttachments } from "../../lib/attachmentUploadQueue";
 import type { buildMessageContext } from "../../lib/composerContextRecords";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { threadEnvironment } from "../../state/threads";
+import { keepFanoutUntilAnswered } from "../../state/waitingMessages";
 import { draftSendGroup } from "../../lib/draftThreadGroup";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
@@ -126,6 +127,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
     let releasedComposer = false;
     let canRestoreDraft = () => false;
     let startedCount = 0;
+    const kept = keepFanoutUntilAnswered(composerDraftTarget, targets);
     // Anything thrown here (an attachment the server can no longer take)
     // fails every selection; the draft restore below still runs.
     const sendResult = await settlePromise(async () => {
@@ -140,7 +142,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
         boundAttachmentIds(attachments, attachmentsSnapshot),
       );
       const title = deriveComposerSendTitle(sendSnapshot, m);
-      clearComposerDraftContent(composerDraftTarget);
+      clearComposerDraftContent(composerDraftTarget, { keepSavedUntil: kept.sent });
       if (currentRouteThreadKeyRef.current === routeThreadKey) {
         promptRef.current = "";
         composerRef.current?.resetCursorState();
@@ -176,12 +178,15 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
             model: target.selection.model,
             uncertainSubmissions: uncertainSubmissionsRef.current,
             start: (targetThreadId) => {
+              const messageId = newMessageId();
+              const threadRef = scopeThreadRef(environmentId, targetThreadId);
+              kept.starting(target, { messageId, threadRef });
               return startThreadTurn({
                 environmentId,
                 input: {
                   threadId: targetThreadId,
                   message: {
-                    messageId: newMessageId(),
+                    messageId,
                     role: "user",
                     attachments,
                     ...withMessageContext({
@@ -224,6 +229,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
                 params: buildThreadRouteParams(scopeThreadRef(environmentId, threadId)),
               }),
           });
+          kept.done(target);
           if (started) startedCount += 1;
           else failedSelections.push(target.selection);
         }),
@@ -274,12 +280,15 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
         }
       }
     };
+    const restoresHere = canRestoreDraft() && composerRef.current !== null;
+    // Where only the notice has the text, it stays written down until that is closed.
+    if (failedSelections.length === 0 || restoresHere || !clearedDraft) kept.answered();
     if (failedSelections.length > 0) {
-      if (canRestoreDraft() && composerRef.current) {
+      if (restoresHere) {
         restoreFailedDraft();
       } else if (clearedDraft) {
-        const recoveryToastId = toastManager.add(
-          stackedThreadToast({
+        const recoveryToastId = toastManager.add({
+          ...stackedThreadToast({
             type: "error",
             title: m(msg("A background prompt could not be sent")),
             description: m(
@@ -314,7 +323,8 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
               },
             },
           }),
-        );
+          onClose: kept.answered,
+        });
       }
     }
     if (!releasedComposer) {
