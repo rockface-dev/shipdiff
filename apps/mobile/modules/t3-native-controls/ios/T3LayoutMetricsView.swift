@@ -22,7 +22,9 @@ final class T3LayoutMetricsView: ExpoView {
       addInteraction(UIHingeInteraction { [weak self] _, update in
         guard let self, self.window != nil else { return }
         // Capability survives temporary detachment and does not follow the hinge angle.
-        let hasHinge = self.hasHinge == true || update.hinge != nil
+        // An iPhone that does not fold is handed a hinge too, one of unknown status.
+        let folds = update.hinge.map { $0.status != .unknown } ?? false
+        let hasHinge = self.hasHinge == true || folds
         guard self.hasHinge != hasHinge else { return }
         self.hasHinge = hasHinge
         self.publishMetrics()
