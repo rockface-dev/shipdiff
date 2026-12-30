@@ -1,0 +1,255 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 14:26:19 +0000
+Subject: [PATCH] web: the question before a thread is deleted names its
+ scheduled task
+
+Intent: Deleting a thread also deletes the scheduled tasks bound to it, and the question spoke of the conversation history only. Every question before threads are deleted (one thread, several, a side chat, an archived thread, a whole project) now names the task, or says how many when there are several. Tasks of side chats and subagents count, which go with their parent. The page had the task list only while a thread's side panel was open, so it now keeps the list of every connected computer; no question waits for it, and one asked before the list has arrived is upstream's. A thread without a task gets upstream's question unchanged.
+
+Kind: temporary. Goes when upstream's question says it.
+
+Check: "the scheduled tasks a deleted thread takes along" in apps/web/src/hooks/useThreadActions.permissions.test.ts; the first of its two tests fails with upstream's question.
+Fork-Patch: delete-names-scheduled-task.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/components/Sidebar.tsx b/apps/web/src/components/Sidebar.tsx
+index 39cb56307d221ed5c97db549f49186b4845cffa3..89861b6b95d6da24dfe336221839eadbc3b4c29c 100644
+--- a/apps/web/src/components/Sidebar.tsx
++++ b/apps/web/src/components/Sidebar.tsx
+@@ -178,2 +178,3 @@ import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "../state/older
+ import { useThreadSearch } from "../state/queries";
++import { deletedTaskLines } from "../state/deletedTasks";
+ import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
+@@ -3331,2 +3332,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+               gt`This permanently clears conversation history for these threads.`,
++              ...deletedTaskLines(
++                threadKeys.flatMap((key) => parseScopedThreadKey(key) ?? []),
++                messages,
++              ),
+             ].join("\n"),
+@@ -3685,2 +3690,3 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                     gt`This permanently clears conversation history for this thread.`,
++                    ...deletedTaskLines([threadRef], messages),
+                   ].join("\n"),
+diff --git a/apps/web/src/components/chat/SideThreadPane.tsx b/apps/web/src/components/chat/SideThreadPane.tsx
+index 451d94a068cb6b36616123d646620b2283a267ab..5141be915c9b8c84fab5ffee4f7483835bd07930 100644
+--- a/apps/web/src/components/chat/SideThreadPane.tsx
++++ b/apps/web/src/components/chat/SideThreadPane.tsx
+@@ -41,2 +41,3 @@ import { providersIgnoringCheckedAtAtom } from "../../state/server";
+ import { orchestrationEnvironment } from "../../state/orchestration";
++import { deletedTaskLines } from "../../state/deletedTasks";
+ import { useEnvironmentScope } from "../../state/session";
+@@ -249,2 +250,3 @@ export default function SideThreadPane(props: {
+             gt`This permanently clears its conversation history.`,
++            ...deletedTaskLines([threadRef], m),
+           ].join("\n"),
+diff --git a/apps/web/src/hooks/useRemoveProjectMembers.ts b/apps/web/src/hooks/useRemoveProjectMembers.ts
+index 113fc1ae8d71d09a8107e4418b24fe72b3253c3e..1a8c15a43206141a89afe6abab7e28c00ab8d7ce 100644
+--- a/apps/web/src/hooks/useRemoveProjectMembers.ts
++++ b/apps/web/src/hooks/useRemoveProjectMembers.ts
+@@ -14,2 +14,3 @@ import { readUnloadedThreadCount } from "../state/olderSettledShelf";
+ import { projectEnvironment } from "../state/projects";
++import { deletedProjectTaskLines } from "../state/deletedTasks";
+ import { environmentShell } from "../state/shell";
+@@ -62,3 +63,6 @@ export function useRemoveProjectMembers() {
+     const confirmed = await settlePromise(() =>
+-      api.dialogs.confirm(confirmationMessage, { variant: "destructive" }),
++      api.dialogs.confirm(
++        [confirmationMessage, ...deletedProjectTaskLines(members, resolveMessage)].join("\n"),
++        { variant: "destructive" },
++      ),
+     );
+diff --git a/apps/web/src/hooks/useThreadActionMenu.test.ts b/apps/web/src/hooks/useThreadActionMenu.test.ts
+index a689cac80c21b6df4027dda6dba16e6f5c5ed099..0e7a650b28ac23b0789b3aa439d8c9a6c0d5e0d3 100644
+--- a/apps/web/src/hooks/useThreadActionMenu.test.ts
++++ b/apps/web/src/hooks/useThreadActionMenu.test.ts
+@@ -86,2 +86,3 @@ vi.mock("../state/threadHandoff", () => ({
+ vi.mock("../state/environments", () => ({ usePrimaryEnvironmentId: () => "primary" }));
++vi.mock("../state/deletedTasks", () => ({ deletedTaskLines: () => [] }));
+ vi.mock("../state/threads", () => ({ threadEnvironment: { updateMetadata: "metadata" } }));
+diff --git a/apps/web/src/hooks/useThreadActionMenu.ts b/apps/web/src/hooks/useThreadActionMenu.ts
+index 0a7411e01e1fd016bf9b839154dc7421fcee581c..b9f05b8bd5cdb7d0c00f4cd3e520d70fa7034302 100644
+--- a/apps/web/src/hooks/useThreadActionMenu.ts
++++ b/apps/web/src/hooks/useThreadActionMenu.ts
+@@ -53,2 +53,3 @@ import {
+ import { usePrimaryEnvironmentId } from "../state/environments";
++import { deletedTaskLines } from "../state/deletedTasks";
+ import { readLocalApi } from "../localApi";
+@@ -434,2 +435,3 @@ export function useThreadActionMenu(input: {
+                   m(msg("This permanently clears conversation history for this thread.")),
++                  ...deletedTaskLines([threadRef], m),
+                 ].join("\n"),
+diff --git a/apps/web/src/hooks/useThreadActions.permissions.test.ts b/apps/web/src/hooks/useThreadActions.permissions.test.ts
+index ab451519f9809a8d9b754c494eac7f959471ee26..e057612a210d1e2bc84cb4417ea54087d5355446 100644
+--- a/apps/web/src/hooks/useThreadActions.permissions.test.ts
++++ b/apps/web/src/hooks/useThreadActions.permissions.test.ts
+@@ -24,2 +24,3 @@ const state = vi.hoisted(() => ({
+   familyLookupFails: false,
++  scheduledTasks: [] as { title: string; threadId: string | null }[],
+   scopes: new Map<string, Set<string>>(),
+@@ -155,2 +156,9 @@ vi.mock("../state/server", async (importOriginal) => {
+     ...actual,
++    serverEnvironment: {
++      ...actual.serverEnvironment,
++      scheduledTasksLive: ({ environmentId }: { environmentId: string }) =>
++        Atom.make(
++          AsyncResult.success({ tasks: environmentId === "secondary" ? state.scheduledTasks : [] }),
++        ),
++    },
+     environmentServerConfigsAtom: Atom.make(new Map([["secondary", state.serverConfig]])),
+@@ -361,2 +369,3 @@ beforeEach(() => {
+   state.familyThreads = [];
++  state.scheduledTasks = [];
+   state.worktreeThreadIds = [];
+@@ -434,2 +443,38 @@ describe("thread action permissions", () => {
+ 
++  describe("the scheduled tasks a deleted thread takes along", () => {
++    const question = [
++      'Delete thread "Thread"?',
++      "This permanently clears conversation history for this thread.",
++    ];
++    const other = { title: "Other", threadId: "other" };
++    const bound = { title: "Morning\ncheck", threadId: "thread" };
++    const ask = async (...tasks: typeof state.scheduledTasks) => {
++      state.scopes.get(secondary)!.add(AuthOrchestrationOperateScope);
++      state.confirm.mockResolvedValue(false);
++      state.scheduledTasks = tasks;
++      await useThreadActions().confirmAndDeleteThread(target);
++      return state.confirm.mock.lastCall?.[0].split("\n");
++    };
++
++    it("are named, or counted with those of its side chats", async () => {
++      expect(await ask(other, bound)).toEqual([
++        ...question,
++        "Scheduled task that will be deleted: Morning check",
++      ]);
++      state.threads.push({
++        ...state.threads[0]!,
++        id: ThreadId.make("side-chat"),
++        lineage: { ...state.threads[0]!.lineage, parentThreadId: target.threadId, sideChat: true },
++      });
++      expect(await ask(other, bound, { title: "Aside", threadId: "side-chat" })).toEqual([
++        ...question,
++        "Scheduled tasks that will be deleted: 2",
++      ]);
++    });
++
++    it("leave the question as it was when there are none", async () => {
++      expect(await ask(other, { title: "New thread each run", threadId: null })).toEqual(question);
++    });
++  });
++
+   it("deletes an archived thread only with its own environment's grant", async () => {
+diff --git a/apps/web/src/hooks/useThreadActions.ts b/apps/web/src/hooks/useThreadActions.ts
+index a266ce37fcfcac43eb3d8e6e4cdc3c20778ccf40..49d56bccbab611dcebe15d15e53fda449522bedc 100644
+--- a/apps/web/src/hooks/useThreadActions.ts
++++ b/apps/web/src/hooks/useThreadActions.ts
+@@ -80,2 +80,3 @@ import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orc
+ import { useAtomQueryRunner } from "../state/use-atom-query-runner";
++import { deletedTaskLines } from "../state/deletedTasks";
+ 
+@@ -1290,2 +1291,3 @@ export function useThreadActions() {
+             m(msg("This permanently clears conversation history for this thread.")),
++            ...deletedTaskLines([target], m),
+           ].join("\n"),
+diff --git a/apps/web/src/routes/__root.tsx b/apps/web/src/routes/__root.tsx
+index f2caa88f241c471aa5f0af398e3214b30033ab0b..3c8f62da742f8368ac3e9d7b764df35b4387e52b 100644
+--- a/apps/web/src/routes/__root.tsx
++++ b/apps/web/src/routes/__root.tsx
+@@ -70,2 +70,3 @@ import { primaryServerConfigAtom, primaryServerWelcomeAtom } from "../state/serv
+ import { readProject } from "../state/entities";
++import { ScheduledTaskListKeeper } from "../state/deletedTasks";
+ 
+@@ -225,2 +226,3 @@ function RootRouteBranch() {
+       <ConnectDeviceApprovalCoordinator />
++      <ScheduledTaskListKeeper />
+       {isElectron ? <DesktopHostRequestNotice /> : null}
+diff --git a/apps/web/src/state/deletedTasks.ts b/apps/web/src/state/deletedTasks.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..fd5c604d521d152fec6433b9a02eccb1d0b85004
+--- /dev/null
++++ b/apps/web/src/state/deletedTasks.ts
+@@ -0,0 +1,83 @@
++import { useAtomMount } from "@effect/atom-react";
++import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
++import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
++import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
++import * as AsyncResult from "effect/reactivity/AsyncResult";
++import * as Atom from "effect/reactivity/Atom";
++import { type M, msg } from "gt-react";
++
++import { appAtomRegistry } from "../rpc/atomRegistry";
++import { readThreadShells } from "./entities";
++import { environmentSummaries } from "./presentation";
++import { serverEnvironment } from "./server";
++
++const tasksAtom = (environmentId: EnvironmentId) =>
++  serverEnvironment.scheduledTasksLive({ environmentId, input: {} });
++
++const keptTasksAtom = Atom.make((get) => {
++  for (const environmentId of get(environmentSummaries.connectedEnvironmentIdsAtom)) {
++    get(tasksAtom(environmentId));
++  }
++}).pipe(Atom.withLabel("web-kept-scheduled-tasks"));
++
++/** Keeps every connected computer's task list, so that no question has to wait for one. */
++export function ScheduledTaskListKeeper() {
++  useAtomMount(keptTasksAtom);
++  return null;
++}
++
++function taskLines(
++  environmentIds: ReadonlyArray<EnvironmentId>,
++  isDeleted: (environmentId: EnvironmentId, task: ScheduledTask) => boolean,
++  m: M,
++): string[] {
++  const tasks = [...new Set(environmentIds)].flatMap((environmentId) => {
++    const list = AsyncResult.getOrElse(appAtomRegistry.get(tasksAtom(environmentId)), () => null);
++    return (list?.tasks ?? []).filter((task) => isDeleted(environmentId, task));
++  });
++  if (tasks.length === 0) return [];
++  // A line break in a title would read as a line of the question.
++  return tasks.length === 1
++    ? [`${m(msg("Scheduled task that will be deleted:"))} ${tasks[0]!.title.replace(/\s+/g, " ")}`]
++    : [`${m(msg("Scheduled tasks that will be deleted:"))} ${tasks.length}`];
++}
++
++/** The scheduled tasks the server deletes with these threads, as a line for the question. */
++export function deletedTaskLines(threads: ReadonlyArray<ScopedThreadRef>, m: M): string[] {
++  // Side chats and subagents are deleted with their parent.
++  const nested = readThreadShells().filter(
++    ({ lineage }) => lineage.sideChat === true || lineage.relationshipToParent === "subagent",
++  );
++  const deleted = new Set(threads.map(scopedThreadKey));
++  // A Set also visits what is added while it is walked, so nested ones of nested ones count too.
++  for (const key of deleted) {
++    for (const { environmentId, id, lineage } of nested) {
++      if (lineage.parentThreadId === null) continue;
++      if (scopedThreadKey(scopeThreadRef(environmentId, lineage.parentThreadId)) !== key) continue;
++      deleted.add(scopedThreadKey(scopeThreadRef(environmentId, id)));
++    }
++  }
++  return taskLines(
++    threads.map((thread) => thread.environmentId),
++    (environmentId, { threadId }) =>
++      threadId !== null && deleted.has(scopedThreadKey(scopeThreadRef(environmentId, threadId))),
++    m,
++  );
++}
++
++/** The same for removed projects, whose threads are deleted, also those this page never loaded. */
++export function deletedProjectTaskLines(
++  projects: ReadonlyArray<{ readonly environmentId: EnvironmentId; readonly id: ProjectId }>,
++  m: M,
++): string[] {
++  return taskLines(
++    projects.map((project) => project.environmentId),
++    (environmentId, task) =>
++      task.threadId !== null &&
++      projects.some(
++        (project) => project.environmentId === environmentId && project.id === task.projectId,
++      ),
++    m,
++  );
++}

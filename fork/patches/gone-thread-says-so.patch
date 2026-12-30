@@ -1,0 +1,401 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 08:57:20 +0000
+Subject: [PATCH] web: a thread that another device removes while it is open
+ says so
+
+Intent: when another device deleted or archived the open thread, or deleted its project, the window went to the start page without a word, and the typed text was nowhere to be seen. A short notice now names the thread and what became of it. The text typed in a deleted thread stands in the field of a new thread in the same project; when that project is gone too, in the project the start page would choose. An archived thread keeps its text, which is there again once the thread is restored. Nothing is said when this window itself archived or deleted the thread, its project or the thread it is a side chat of: it remembers which, until the page closes.
+
+Kind: temporary. Goes when upstream says why an open thread closed and keeps its text.
+
+Check: apps/web/src/components/leaveGoneThread.browser.test.tsx.
+Fork-Patch: gone-thread-says-so.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/components/ThreadRouteView.tsx b/apps/web/src/components/ThreadRouteView.tsx
+index 8538812c4268a170ee248277f751ae9d36d599e0..49909adf992625060182964a32d3261085986c79 100644
+--- a/apps/web/src/components/ThreadRouteView.tsx
++++ b/apps/web/src/components/ThreadRouteView.tsx
+@@ -22,2 +22,3 @@ import {
+ } from "./chat/backgroundThread";
++import { useLeaveGoneThread } from "./leaveGoneThread";
+ import { Button } from "./ui/button";
+@@ -109,2 +110,3 @@ export function ThreadRouteView({
+   const serverThreadShell = useQuietThreadShell(serverThreadRef);
++  const leaveGoneThread = useLeaveGoneThread(serverThreadShell);
+   // One view per thread: its own window has the chat, so this one offers the way back.
+@@ -197,6 +199,6 @@ export function ThreadRouteView({
+       if (!background && !navigating) {
+-        void navigate({ to: "/", replace: true });
++        void leaveGoneThread(target.threadRef, () => navigate({ to: "/", replace: true }));
+       }
+     }
+-  }, [background, bootstrapComplete, navigate, navigating, renderState, target]);
++  }, [background, bootstrapComplete, leaveGoneThread, navigate, navigating, renderState, target]);
+ 
+diff --git a/apps/web/src/components/leaveGoneThread.browser.test.tsx b/apps/web/src/components/leaveGoneThread.browser.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..e42c0ff055fa1e05727379a5eef2b4193f198732
+--- /dev/null
++++ b/apps/web/src/components/leaveGoneThread.browser.test.tsx
+@@ -0,0 +1,189 @@
++import { scopeThreadRef } from "@t3tools/client-runtime/environment";
++import { EventId } from "@t3tools/contracts/baseSchemas";
++import { WS_METHODS } from "@t3tools/contracts/rpc";
++import type * as Context from "effect/Context";
++import * as Effect from "effect/Effect";
++import * as Option from "effect/Option";
++import { expect, it, vi } from "vite-plus/test";
++import { cdp, page, userEvent } from "vite-plus/test/browser";
++
++// Loads the lazy chat route before the test's own time starts.
++import "~/components/ChatView";
++import { useComposerDraftStore } from "~/composerDraftStore";
++import { AppAtomRegistryProvider, appAtomRegistry } from "~/rpc/atomRegistry";
++import { projectEnvironment } from "~/state/projects";
++import { environmentThreadDetails, threadEnvironment } from "~/state/threads";
++import { useAtomCommand } from "~/state/use-atom-command";
++import {
++  ENVIRONMENT_ID,
++  PROJECT_ID,
++  answerRpc,
++  dispatchedCommands,
++  installFakeEnvironment,
++  pushThreadEvent,
++  threadWithHistory,
++  type FakeDriver,
++  type FakeThread,
++} from "../../test/fakeEnvironment";
++import { openApp } from "../../test/openApp";
++import { render } from "../../test/render";
++import { toastManager } from "./ui/toast";
++
++// The socket is the only fake layer, as in upstream's own tests of the whole app.
++// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- the fake environment is reached only so.
++vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (importOriginal) => {
++  const [actual, { fakeDriver }, Layer] = await Promise.all([
++    importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
++    import("../../test/fakeEnvironment"),
++    import("effect/Layer"),
++  ]);
++  return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
++});
++
++const editor = page.getByTestId("composer-editor");
++const accepting = { acceptCommands: true };
++
++async function openAndType(thread: FakeThread, text: string) {
++  const app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
++  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
++  await userEvent.click(editor);
++  await cdp().send("Input.insertText", { text });
++  await expect.element(editor).toHaveTextContent(text);
++  return app;
++}
++
++/** Another device did it: the list drops the thread, and its open subscription says why. */
++function removeOnServer(thread: FakeThread, type: "thread.archived" | "thread.deleted") {
++  const shown = appAtomRegistry.get(
++    environmentThreadDetails.stateAtom(scopeThreadRef(ENVIRONMENT_ID, thread.id)),
++  );
++  const at = thread.items[0]!.updatedAt;
++  const environment = installFakeEnvironment([{ ...thread, deleted: true }], accepting);
++  pushThreadEvent({
++    id: EventId.make(`event-${thread.id}`),
++    type,
++    threadId: thread.id,
++    occurredAt: at,
++    payload: {
++      ...Option.getOrThrow(shown.data).thread,
++      [type === "thread.archived" ? "archivedAt" : "deletedAt"]: at,
++    },
++  } as never);
++  return environment;
++}
++
++function ArchiveHere({ thread }: { readonly thread: FakeThread }) {
++  const archive = useAtomCommand(threadEnvironment.archive);
++  return (
++    <button
++      type="button"
++      onClick={() =>
++        void archive({ environmentId: ENVIRONMENT_ID, input: { threadId: thread.id } })
++      }
++    >
++      Archive here
++    </button>
++  );
++}
++
++function RemoveProjectHere({ onDone }: { readonly onDone: (result: string) => void }) {
++  const remove = useAtomCommand(projectEnvironment.delete);
++  return (
++    <button
++      type="button"
++      onClick={() =>
++        void remove({
++          environmentId: ENVIRONMENT_ID,
++          input: { projectId: PROJECT_ID, force: true },
++        }).then(({ _tag }) => onDone(_tag))
++      }
++    >
++      Remove project here
++    </button>
++  );
++}
++
++// First, so the tests after it show that another device's removal is not taken for its own.
++it("says nothing when this window itself archived the thread", async () => {
++  const thread = threadWithHistory("gone-own", 1);
++  using _environment = installFakeEnvironment([thread], accepting);
++  await using app = await openAndType(thread, "mine");
++  await using own = await render(
++    <AppAtomRegistryProvider>
++      <ArchiveHere thread={thread} />
++    </AppAtomRegistryProvider>,
++  );
++  using notice = vi.spyOn(toastManager, "add");
++  await own.getByRole("button", { name: "Archive here" }).click();
++  await vi.waitFor(() =>
++    expect(dispatchedCommands().map(({ type }) => type)).toContain("thread.archive"),
++  );
++
++  using _after = removeOnServer(thread, "thread.archived");
++
++  await vi.waitFor(() => expect(app.router.history.location.pathname).not.toContain(thread.id));
++  await expect.element(editor).toBeVisible();
++  expect(notice).not.toHaveBeenCalled();
++});
++
++it("says that another device deleted the open thread and carries its text to a new one", async () => {
++  const thread = threadWithHistory("gone-deleted", 1);
++  using _environment = installFakeEnvironment([thread], accepting);
++  await using app = await openAndType(thread, "half a thought");
++
++  using _after = removeOnServer(thread, "thread.deleted");
++
++  await expect.element(page.getByText("This thread is no longer available")).toBeVisible();
++  await expect
++    .element(page.getByText("Your unsaved edit in “Thread gone-deleted” was kept in the composer."))
++    .toBeVisible();
++  expect(app.router.history.location.pathname).toMatch(/^\/draft\//);
++  await expect.element(editor).toHaveTextContent("half a thought");
++  expect(dispatchedCommands()).toEqual([]);
++});
++
++it("says that another device archived the open thread, which keeps its text", async () => {
++  const thread = threadWithHistory("gone-archived", 1);
++  using _environment = installFakeEnvironment([thread], accepting);
++  await using app = await openAndType(thread, "for later");
++
++  using _after = removeOnServer(thread, "thread.archived");
++
++  await expect.element(page.getByText("Archived thread")).toBeVisible();
++  expect(app.router.history.location.pathname).not.toContain(thread.id);
++  expect(
++    useComposerDraftStore.getState().getComposerDraft(scopeThreadRef(ENVIRONMENT_ID, thread.id))
++      ?.prompt,
++  ).toBe("for later");
++});
++
++it("says nothing when the thread went with the project this window removed long before", async () => {
++  const thread = threadWithHistory("gone-with-project", 1);
++  using _environment = installFakeEnvironment([thread], accepting);
++  using _remove = answerRpc(WS_METHODS.projectsMutate, () => Effect.succeed({}));
++  const onDone = vi.fn();
++  await using app = await openAndType(thread, "stays there");
++  await app.router.navigate({ to: "/settings/about" });
++  await using own = await render(
++    <AppAtomRegistryProvider>
++      <RemoveProjectHere onDone={onDone} />
++    </AppAtomRegistryProvider>,
++  );
++  using notice = vi.spyOn(toastManager, "add");
++  // Settings keep the mouse from everything else. Not by a locator: it goes by the container's place
++  // in the page, which shifts when the app adds or removes an element before it.
++  own.container.querySelector("button")!.click();
++  await vi.waitFor(() => expect(onDone).toHaveBeenCalledWith("Success"));
++  using _after = removeOnServer(thread, "thread.deleted");
++
++  using _clock = { [Symbol.dispose]: () => void vi.useRealTimers() };
++  vi.setSystemTime(new Date("2098-01-01T00:00:00.000Z"));
++  app.router.history.back();
++  await vi.waitFor(() => expect(app.router.history.location.pathname).toMatch(/^\/draft\//));
++  await expect.element(editor).toBeVisible();
++  expect(notice).not.toHaveBeenCalled();
++  expect(
++    useComposerDraftStore.getState().getComposerDraft(scopeThreadRef(ENVIRONMENT_ID, thread.id))
++      ?.prompt,
++  ).toBe("stays there");
++});
+diff --git a/apps/web/src/components/leaveGoneThread.ts b/apps/web/src/components/leaveGoneThread.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..6bbc6f5c39b73c11655bddcd773c662b10f74942
+--- /dev/null
++++ b/apps/web/src/components/leaveGoneThread.ts
+@@ -0,0 +1,113 @@
++import { scopedThreadKey, scopeProjectRef } from "@t3tools/client-runtime/environment";
++import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
++import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import { type AnyRouter, useRouter } from "@tanstack/react-router";
++import * as Option from "effect/Option";
++import { getMessages, msg } from "gt-react";
++import { useState } from "react";
++
++import {
++  composerDraftHasUserContent,
++  type ComposerThreadTarget,
++  useComposerDraftStore,
++} from "../composerDraftStore";
++import { pickHomeProject } from "../homeDraft";
++import { createNewThreadHandler } from "../hooks/useHandleNewThread";
++import { useStableCallback } from "../hooks/useStableCallback";
++import { readNewThreadProjectRef } from "../lib/newThreadProject";
++import { appAtomRegistry } from "../rpc/atomRegistry";
++import { readProject, readProjects, readVisibleThreadShells } from "../state/entities";
++import { readEnvironment, readPrimaryEnvironmentId } from "../state/environments";
++import { removedByThisWindow } from "../state/ownRemovals";
++import { environmentSummaries } from "../state/presentation";
++import { environmentThreadDetails } from "../state/threads";
++import { stackedThreadToast, toastManager } from "./ui/toast";
++
++type OpenThread = Pick<
++  EnvironmentThreadShell,
++  "environmentId" | "id" | "projectId" | "title" | "lineage"
++>;
++
++const leaving = new Set<string>();
++const store = () => useComposerDraftStore.getState();
++const hasContent = (target: ComposerThreadTarget) =>
++  composerDraftHasUserContent(store().getComposerDraft(target));
++
++function readTargetProject(thread: OpenThread | null) {
++  const own = thread && readProject(scopeProjectRef(thread.environmentId, thread.projectId));
++  if (own) return own;
++  const primaryId = readPrimaryEnvironmentId();
++  return pickHomeProject({
++    projects: readProjects(),
++    threads: readVisibleThreadShells(),
++    connectedEnvironmentIds: appAtomRegistry.get(environmentSummaries.connectedEnvironmentIdsAtom),
++    primary: primaryId === null ? null : readEnvironment(primaryId),
++  });
++}
++
++/** Opens a new thread with what was typed in a deleted one. False when there is nothing to carry. */
++async function carryDraft(from: ScopedThreadRef, thread: OpenThread | null, router: AnyRouter) {
++  const project = hasContent(from) ? readTargetProject(thread) : null;
++  if (project === null) return false;
++  // The draft it opens never has a text of its own.
++  const opened = await createNewThreadHandler(router)(
++    readNewThreadProjectRef(scopeProjectRef(project.environmentId, project.id)),
++    { replace: true },
++  );
++  if (opened === null) return false;
++  store().moveComposerContent(from, opened.draftId);
++  return hasContent(opened.draftId);
++}
++
++async function leaveGoneThread(
++  threadRef: ScopedThreadRef,
++  thread: OpenThread | null,
++  goHome: () => Promise<void>,
++  router: AnyRouter,
++): Promise<void> {
++  const key = scopedThreadKey(threadRef);
++  if (leaving.has(key)) return;
++  leaving.add(key);
++  try {
++    // A thread also goes with its project, and a side chat with its parent.
++    const gone = [threadRef.threadId, thread?.projectId, thread?.lineage.parentThreadId];
++    if (removedByThisWindow(threadRef.environmentId, gone)) return await goHome();
++    // An archived thread keeps its text, which is there again once it is restored.
++    const archived = Option.exists(
++      appAtomRegistry.get(environmentThreadDetails.stateAtom(threadRef)).data,
++      (detail) => detail.thread.archivedAt !== null && detail.thread.deletedAt === null,
++    );
++    const carried = !archived && (await carryDraft(threadRef, thread, router));
++    if (!carried) await goHome();
++    const m = await getMessages();
++    const title = thread?.title;
++    toastManager.add(
++      stackedThreadToast({
++        type: "info",
++        title: archived ? m(msg("Archived thread")) : m(msg("This thread is no longer available")),
++        description: !carried
++          ? title
++          : title === undefined
++            ? m(msg("Your unsaved edit was kept in the composer."))
++            : m(msg`Your unsaved edit in “${{ title }}” was kept in the composer.`),
++      }),
++    );
++  } finally {
++    leaving.delete(key);
++  }
++}
++
++/**
++ * Leaves a thread that was deleted or archived elsewhere, says so, and keeps the typed text.
++ * `shown` is the open thread's row, whose name is needed when the list has dropped it.
++ */
++export function useLeaveGoneThread(shown: EnvironmentThreadShell | null) {
++  const router = useRouter();
++  const [lastShown, setLastShown] = useState(shown);
++  if (shown !== null && shown !== lastShown) setLastShown(shown);
++  return useStableCallback((threadRef: ScopedThreadRef, goHome: () => Promise<void>) => {
++    const wasShown =
++      lastShown?.id === threadRef.threadId && lastShown.environmentId === threadRef.environmentId;
++    return leaveGoneThread(threadRef, wasShown ? lastShown : null, goHome, router);
++  });
++}
+diff --git a/apps/web/src/state/ownRemovals.ts b/apps/web/src/state/ownRemovals.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..e9d458992c3f6b1318bf97d797e4eddc6c9f81b1
+--- /dev/null
++++ b/apps/web/src/state/ownRemovals.ts
+@@ -0,0 +1,34 @@
++import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
++import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
++
++const COMMAND =
++  /^environment-data:commands:(?:thread:(?:archive|unarchive|delete)|project:delete)$/;
++
++const removed = new Set<string>();
++const keyOf = (environmentId: EnvironmentId, id: string) => `${environmentId}:${id}`;
++
++/** Remembers which threads and projects this window itself archived or deleted. */
++export function noteOwnRemoval(
++  label: string,
++  target: unknown,
++  run: Promise<AtomCommandResult<unknown, unknown>>,
++): void {
++  if (!COMMAND.test(label)) return;
++  const { environmentId, input } = target as {
++    readonly environmentId: EnvironmentId;
++    readonly input: { readonly threadId: ThreadId } | { readonly projectId: ProjectId };
++  };
++  const key = keyOf(environmentId, "threadId" in input ? input.threadId : input.projectId);
++  const forget = () => void removed.delete(key);
++  if (label.endsWith(":unarchive")) return forget();
++  removed.add(key);
++  void run.then((result) => (result._tag === "Failure" ? forget() : undefined), forget);
++}
++
++/** Whether this window removed one of `ids`: a thread, or what it went away with. */
++export function removedByThisWindow(
++  environmentId: EnvironmentId,
++  ids: ReadonlyArray<string | null | undefined>,
++): boolean {
++  return ids.some((id) => id != null && removed.has(keyOf(environmentId, id)));
++}
+diff --git a/apps/web/src/state/use-atom-command.ts b/apps/web/src/state/use-atom-command.ts
+index 9b464b1b7d0ccc8be3cdf655eb4a99acb9d66230..0a94564922e8415032eac85c6faaa663b46a2c2b 100644
+--- a/apps/web/src/state/use-atom-command.ts
++++ b/apps/web/src/state/use-atom-command.ts
+@@ -9,2 +9,3 @@ import { useContext } from "react";
+ 
++import { noteOwnRemoval } from "./ownRemovals";
+ import { sayWhenSilent } from "./sayWhenSilent";
+@@ -27,2 +28,3 @@ export function useAtomCommand<A, E, W>(
+     });
++    noteOwnRemoval(command.label, value, run);
+     if (reportFailure) void run.then((result) => sayWhenSilent(label, result, call?.signal));

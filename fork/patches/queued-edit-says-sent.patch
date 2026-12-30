@@ -1,0 +1,421 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 11:54:16 +0000
+Subject: [PATCH] web: the notice says that a queued message went out without
+ the edit
+
+Intent: a queued message is not held back while it is edited. When the running turn ended, or somebody pressed 'Send now' on another device, the old words went to the agent, and the notice only said that the message was no longer queued and that the edit was kept or discarded; it went away by itself. The notice now says 'Message sent without your edit' and stays until it is closed, because the agent is at work on the old words. A message that was removed on another device keeps the notice it had. 'Send now' cancels the queued run just as a removal does and moves the message only afterwards, in an update that may come separately, so the two are told apart by what the first update says of the run: its place in the queue, or that it no longer waits for a turn to start. The queue itself is not held: a page that is closed or loses its line in the middle of an edit must never leave a message unsent. The phone needs nothing, it already says that the message started.
+
+Kind: temporary. Goes when upstream holds a queued message while it is edited, or says that the old words were sent.
+
+Check: apps/web/src/components/chat/watchQueuedRun.test.ts; apps/web/src/components/chat/useQueuedRunEdit.browser.test.tsx, 'says what became of the edited message'; apps/server/stories/QueuedEditSaysSent.story.ts for what the server writes.
+Fork-Patch: queued-edit-says-sent.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/stories/QueuedEditSaysSent.story.ts b/apps/server/stories/QueuedEditSaysSent.story.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..f93ac800ddaddfd0c03d0be2c796e64bbab80a47
+--- /dev/null
++++ b/apps/server/stories/QueuedEditSaysSent.story.ts
+@@ -0,0 +1,92 @@
++import type {
++  OrchestrationV2DomainEvent,
++  OrchestrationV2Run,
++} from "@t3tools/contracts/orchestrationV2";
++import { assert, describe, it } from "@effect/vitest";
++import { Provider, Story, Thread } from "../testkit/story/Story.ts";
++
++/** How the queued run `text` looked before and after it left the queue, and the events since. */
++function leftQueue(events: ReadonlyArray<OrchestrationV2DomainEvent>, text: string) {
++  const messageId = events.flatMap((event) =>
++    event.type === "message.updated" && event.payload.text === text ? [event.payload.id] : [],
++  )[0];
++  let before: OrchestrationV2Run | undefined;
++  for (const [index, event] of events.entries()) {
++    if (event.type !== "run.created" && event.type !== "run.updated") continue;
++    if (event.payload.userMessageId !== messageId) continue;
++    if (event.payload.status !== "queued") {
++      const moved = events
++        .slice(index)
++        .some(
++          (later) =>
++            later.type === "message.updated" &&
++            later.payload.id === messageId &&
++            later.payload.runId !== event.payload.id,
++        );
++      return { before, after: event.payload, moved };
++    }
++    before = event.payload;
++  }
++  return assert.fail(`"${text}" never left the queue`);
++}
++
++/** The web app tells these three apart by the first event alone (`watchQueuedRun.ts`). */
++describe("Spec: what the first event of a queued message says when it leaves the queue", () => {
++  const story = Story.make({ name: "queued-edit-says-sent" });
++
++  it.effect("sent into a running turn, it keeps its place; removed, it does not", () => {
++    const t1 = Thread.ref("queued-edit-running");
++    return story(
++      Story.runningTurn(t1, "first"),
++      Story.when(Thread.queue(t1, "sent now")),
++      Story.when(Thread.queue(t1, "removed")),
++      Story.when(Thread.promoteQueued(t1, 0)),
++      Story.call(Provider.steerTurn, { threadId: t1, text: "sent now" }),
++      Story.when(Thread.cancelQueued(t1, 0)),
++      Story.events(t1, (events) => {
++        const sent = leftQueue(events, "sent now");
++        assert.equal(sent.after.status, "cancelled");
++        assert.isNumber(sent.after.queuePosition);
++        assert.isTrue(sent.moved);
++        const removed = leftQueue(events, "removed");
++        assert.equal(removed.after.status, "cancelled");
++        assert.isNull(removed.after.queuePosition);
++        assert.isFalse(removed.moved);
++      }),
++      Story.succeed(Provider.steerTurn),
++    );
++  });
++
++  it.effect("sent with the start of a turn, it stops waiting for it; removed, it does not", () => {
++    const parent = Thread.ref("queued-edit-parent");
++    const t1 = Thread.ref("queued-edit-starting");
++    return story(
++      Story.runningTurn(parent, "seed"),
++      Story.emit(Provider.turnCompleted(parent)),
++      Story.when(Thread.fork(parent, t1)),
++      Story.when(Thread.send(t1, "first")),
++      Story.call(Provider.forkThread, { threadId: t1 }),
++      // The turn is still starting, so both wait for it.
++      Story.when(Thread.queue(t1, "sent now")),
++      Story.when(Thread.queue(t1, "removed")),
++      Story.when(Thread.promoteQueued(t1, 0)),
++      Story.when(Thread.promoteQueued(t1, 1)),
++      Story.when(Thread.cancelQueued(t1, 1)),
++      Story.succeed(Provider.forkThread),
++      Story.turnStarts(t1, /first[^]*sent now/),
++      Story.events(t1, (events) => {
++        const sent = leftQueue(events, "sent now");
++        assert.equal(sent.after.status, "cancelled");
++        assert.isNull(sent.after.queuePosition);
++        assert.isDefined(sent.before?.steerWhenReadyRunId);
++        assert.isUndefined(sent.after.steerWhenReadyRunId);
++        assert.isTrue(sent.moved);
++        const removed = leftQueue(events, "removed");
++        assert.equal(removed.after.status, "cancelled");
++        assert.isNull(removed.after.queuePosition);
++        assert.isDefined(removed.after.steerWhenReadyRunId);
++        assert.isFalse(removed.moved);
++      }),
++    );
++  });
++});
+diff --git a/apps/web/src/components/chat/useQueuedRunEdit.browser.test.tsx b/apps/web/src/components/chat/useQueuedRunEdit.browser.test.tsx
+index 7fa884b8c261115cad016536711089d7841d5127..e4c0d7c5614aa288d9375aaeba5dbe20c696177f 100644
+--- a/apps/web/src/components/chat/useQueuedRunEdit.browser.test.tsx
++++ b/apps/web/src/components/chat/useQueuedRunEdit.browser.test.tsx
+@@ -744,4 +744,23 @@ describe("useQueuedRunEdit", () => {
+   });
+ 
++  it.each([
++    { left: "running", title: "Message sent without your edit", timeout: 0 },
++    { left: "cancelled", title: "Queued message is no longer queued", timeout: undefined },
++  ])("says what became of the edited message when its run is $left", async (expected) => {
++    const { hook } = setup();
++    await using _screen = await render(view(THREAD_A, "queued", hook));
++    await beginChangedEdit(hook);
++    using toast = vi.spyOn(toastManager, "add");
++
++    await act(() => setRuns(THREAD_A, expected.left));
++
++    expect(toast).toHaveBeenCalledTimes(1);
++    const shown = toast.mock.calls[0]![0];
++    expect(shown.title).toBe(expected.title);
++    expect(shown.timeout).toBe(expected.timeout);
++    expect(shown.description).toBe("Your unsaved edit was kept in the composer.");
++    expect(promptOf(THREAD_A)).toBe("changed");
++  });
++
+   it.each([
+     {
+diff --git a/apps/web/src/components/chat/useQueuedRunEdit.ts b/apps/web/src/components/chat/useQueuedRunEdit.ts
+index e3d723ed03f9ca51a75e7a140728831e2f716c70..36c5acef4691c1ee6b463ad4d1fae0725c595fef 100644
+--- a/apps/web/src/components/chat/useQueuedRunEdit.ts
++++ b/apps/web/src/components/chat/useQueuedRunEdit.ts
+@@ -33,5 +33,4 @@ import {
+   stripAttachmentOnlyBootstrapPrompt,
+ } from "@t3tools/shared/composerContextReferences";
+-import * as Atom from "effect/reactivity/Atom";
+ import { useEffect, type RefObject } from "react";
+ import { useAssetUrls } from "../../assets/assetUrls";
+@@ -90,4 +89,5 @@ import {
+ import type { EditQueuedRunRequest } from "./QueuedRunsControl";
+ import type { QueuedMessageStashMove } from "./useComposerStash";
++import { watchQueuedRun } from "./watchQueuedRun";
+ 
+ interface EditingQueuedRun {
+@@ -421,4 +421,8 @@ export function useQueuedRunEdit(input: {
+           });
+     const threadRef = { environmentId, threadId: activeThreadId };
++    const queuedRun = watchQueuedRun(
++      environmentThreadDetails.quietThreadAtom(threadRef),
++      request.runId,
++    );
+     queuedRunEdits.begin(
+       editKey,
+@@ -443,8 +447,5 @@ export function useQueuedRunEdit(input: {
+           snapshot: threadEnvironment.snapshotAtom(environmentId),
+           detailStatus: environmentThreadDetails.statusAtom(threadRef),
+-          runs: Atom.make(
+-            (get) =>
+-              get(environmentThreadDetails.quietThreadAtom(threadRef))?.projection.runs ?? null,
+-          ),
++          runs: queuedRun.runs,
+         }),
+         // The run started or was cancelled from another client. A changed
+@@ -471,4 +472,5 @@ export function useQueuedRunEdit(input: {
+           });
+           if (recovery === "clean") return;
++          const sent = queuedRun.wasSent();
+           const title = appAtomRegistry.get(
+             environmentThreadShells.threadShellAtom(threadRef),
+@@ -477,5 +479,9 @@ export function useQueuedRunEdit(input: {
+             stackedThreadToast({
+               type: recovery === "kept" ? "info" : "warning",
+-              title: m(msg("Queued message is no longer queued")),
++              title: sent
++                ? m(msg("Message sent without your edit"))
++                : m(msg("Queued message is no longer queued")),
++              // The agent works on the old words by now, so this stays until it is read.
++              ...(sent ? { timeout: 0 } : {}),
+               description:
+                 title === undefined
+diff --git a/apps/web/src/components/chat/watchQueuedRun.test.ts b/apps/web/src/components/chat/watchQueuedRun.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..ee8d69033b40628b169da9ea53bb5b3bdfacfe4f
+--- /dev/null
++++ b/apps/web/src/components/chat/watchQueuedRun.test.ts
+@@ -0,0 +1,69 @@
++import { makeQueuedRunEditStore } from "@t3tools/client-runtime/queued-run-edit";
++import { applyOrchestrationV2ProjectionEvent } from "@t3tools/client-runtime/state/orchestration-v2-projection";
++import { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import type {
++  OrchestrationV2DomainEvent,
++  OrchestrationV2ThreadProjection,
++} from "@t3tools/contracts/orchestrationV2";
++import * as Atom from "effect/reactivity/Atom";
++import { expect, it } from "vite-plus/test";
++import { appAtomRegistry } from "../../rpc/atomRegistry";
++import { watchQueuedRun } from "./watchQueuedRun";
++
++const threadId = ThreadId.make("thread");
++const runId = RunId.make("queued");
++const waiting = { id: runId, status: "queued", queuePosition: 2000, userMessageId: "message" };
++const event = (type: OrchestrationV2DomainEvent["type"], payload: unknown) =>
++  ({ type, threadId, occurredAt: null, payload }) as unknown as OrchestrationV2DomainEvent;
++const parked = event("run.updated", { ...waiting, steerWhenReadyRunId: "turn" });
++/** What the server writes when a queued run is cancelled, in its order: the run is told first. */
++const cancelled = (run: object, messageRunId: string = runId) => [
++  event("run.updated", { ...waiting, ...run, status: "cancelled" }),
++  event("run-attempt.updated", { id: "attempt", runId, status: "cancelled" }),
++  event("node.updated", { id: "node", runId, status: "cancelled" }),
++  ...(messageRunId === runId
++    ? []
++    : [event("message.updated", { id: "message", runId: messageRunId, role: "user" })]),
++];
++const joined = cancelled({ queuePosition: null }, "turn");
++
++it.each([
++  { what: "sent into a running turn", updates: cancelled({}, "turn"), sent: true },
++  { what: "sent with the start of a turn", updates: [parked, ...joined], sent: true },
++  { what: "sent while the page was away", updates: [joined], sent: true },
++  { what: "removed", updates: cancelled({ queuePosition: null }), sent: false },
++  {
++    what: "removed while it waited for a turn to start",
++    updates: [parked, ...cancelled({ queuePosition: null, steerWhenReadyRunId: "turn" })],
++    sent: false,
++  },
++])("knows at the first update that a message was $what", ({ updates, sent }) => {
++  let projection = {
++    thread: { id: threadId },
++    runs: [waiting],
++    messages: [{ id: "message", runId, role: "user" }],
++    attempts: [],
++    nodes: [],
++    turnItems: [],
++    visibleTurnItems: [],
++  } as unknown as OrchestrationV2ThreadProjection;
++  const thread = Atom.make({ projection }).pipe(Atom.keepAlive);
++  const store = makeQueuedRunEditStore({ registry: appAtomRegistry, label: "test" });
++  const queuedRun = watchQueuedRun(thread, runId);
++  const answers: Array<boolean> = [];
++  store.begin(
++    "thread",
++    { runId },
++    { runs: queuedRun.runs, onRunLeftQueue: () => answers.push(queuedRun.wasSent()) },
++  );
++
++  // A page may take each event of a command as an update of its own.
++  for (const update of updates) {
++    for (const one of [update].flat()) {
++      projection = applyOrchestrationV2ProjectionEvent(projection, one)!;
++    }
++    appAtomRegistry.set(thread, { projection });
++    const left = projection.runs[0]?.status !== "queued";
++    expect(answers).toEqual(left ? [sent] : []);
++  }
++});
+diff --git a/apps/web/src/components/chat/watchQueuedRun.ts b/apps/web/src/components/chat/watchQueuedRun.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..30f953fa1df1adabf0758983d65dd8a2e27365dc
+--- /dev/null
++++ b/apps/web/src/components/chat/watchQueuedRun.ts
+@@ -0,0 +1,38 @@
++import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
++import type { RunId } from "@t3tools/contracts/baseSchemas";
++import * as Atom from "effect/reactivity/Atom";
++import { appAtomRegistry } from "../../rpc/atomRegistry";
++
++const NEVER_SENT = new Set<string | undefined>([undefined, "queued", "rolled_back"]);
++
++type QueueOfThread = { readonly projection: Pick<ThreadStructure, "runs" | "messages"> };
++
++/** The thread's runs, and whether `runId` went to the agent when it left the queue. */
++export function watchQueuedRun(thread: Atom.Atom<QueueOfThread | null>, runId: RunId) {
++  let waitedForTurn = false;
++  return {
++    runs: Atom.make((get) => {
++      const runs = get(thread)?.projection.runs ?? null;
++      const run = runs?.find((candidate) => candidate.id === runId);
++      if (run?.status === "queued") waitedForTurn = run.steerWhenReadyRunId !== undefined;
++      return runs;
++    }),
++    wasSent: (): boolean => {
++      const projection = appAtomRegistry.get(thread)?.projection;
++      const run = projection?.runs.find((candidate) => candidate.id === runId);
++      if (run?.status !== "cancelled") return !NEVER_SENT.has(run?.status);
++      // "Send now" cancels the run like a removal does, and says so before it moves the message.
++      return (
++        // Into a running turn: the run keeps its place, which a removal clears.
++        run.queuePosition != null ||
++        // With the start of a turn: the run stops waiting for it, which a removal leaves as it was.
++        (waitedForTurn && run.steerWhenReadyRunId === undefined) ||
++        // While this page was away: the message is in another run by now.
++        projection!.messages.some(
++          (message) =>
++            message.id === run.userMessageId && message.runId !== null && message.runId !== runId,
++        )
++      );
++    },
++  };
++}
+diff --git a/apps/web/src/i18n/translations/de.json b/apps/web/src/i18n/translations/de.json
+index 2aa0d132df66908c726e29d5b6ef43fc8e119c21..8736495f775b6e3223a1c14c8b55a2615ad2f938 100644
+--- a/apps/web/src/i18n/translations/de.json
++++ b/apps/web/src/i18n/translations/de.json
+@@ -5948,4 +5948,5 @@
+   "cdb30c93e57d9abc": "Der Entwurf hat sich während der Vorbereitung dieser Nachricht geändert. Prüfe ihn und speichere erneut.",
+   "dd96264098d16c6e": "Die bearbeitete Nachricht in der Warteschlange konnte nicht gespeichert werden.",
++  "7322ad1185f6637e": "Nachricht ohne deine Änderung gesendet",
+   "f26f56b87cc55f5d": "Die Nachricht ist nicht mehr in der Warteschlange",
+   "fe30b5b63681a5f9": "Deine nicht gespeicherte Änderung wurde im Eingabefeld behalten.",
+diff --git a/apps/web/src/i18n/translations/en.json b/apps/web/src/i18n/translations/en.json
+index a39d6eaf11681e0086e3039e78c3bf3d194baba6..6f9f7d7765f59ac4ac2aa5d18c5df6badee4534d 100644
+--- a/apps/web/src/i18n/translations/en.json
++++ b/apps/web/src/i18n/translations/en.json
+@@ -5253,4 +5253,5 @@
+   "cdb30c93e57d9abc": "Draft changed while preparing this message. Review it and save again.",
+   "dd96264098d16c6e": "Could not save the edited queued message.",
++  "7322ad1185f6637e": "Message sent without your edit",
+   "f26f56b87cc55f5d": "Queued message is no longer queued",
+   "fe30b5b63681a5f9": "Your unsaved edit was kept in the composer.",
+diff --git a/apps/web/src/i18n/translations/es.json b/apps/web/src/i18n/translations/es.json
+index 182dee038c2a04c47b496ec65ae25f374f760642..5ea4970957c49276d6b261349aa8d69255f77d3b 100644
+--- a/apps/web/src/i18n/translations/es.json
++++ b/apps/web/src/i18n/translations/es.json
+@@ -5761,4 +5761,5 @@
+   "cdb30c93e57d9abc": "El borrador cambió mientras se preparaba este mensaje. Revísalo y vuelve a guardarlo.",
+   "dd96264098d16c6e": "No se pudo guardar el mensaje en cola editado.",
++  "7322ad1185f6637e": "El mensaje se envió sin tu edición",
+   "f26f56b87cc55f5d": "El mensaje ya no está en cola",
+   "fe30b5b63681a5f9": "Tu edición sin guardar se conservó en el cuadro de mensaje.",
+diff --git a/apps/web/src/i18n/translations/fr.json b/apps/web/src/i18n/translations/fr.json
+index 258f70cb93d280d1b0b503399af75446f7475f09..19dccd7180f4520be8b909aefcf4cb28083b965c 100644
+--- a/apps/web/src/i18n/translations/fr.json
++++ b/apps/web/src/i18n/translations/fr.json
+@@ -5802,4 +5802,5 @@
+   "cdb30c93e57d9abc": "Le brouillon a changé pendant la préparation de ce message. Relisez-le et enregistrez-le à nouveau.",
+   "dd96264098d16c6e": "Impossible d’enregistrer le message en file d’attente modifié.",
++  "7322ad1185f6637e": "Message envoyé sans votre modification",
+   "f26f56b87cc55f5d": "Le message n’est plus en file d’attente",
+   "fe30b5b63681a5f9": "Votre modification non enregistrée a été conservée dans la zone de saisie.",
+diff --git a/apps/web/src/i18n/translations/ja.json b/apps/web/src/i18n/translations/ja.json
+index b971c2846d07a4c4c5422840d474b4047830aeb3..72780c533a4f3cb753d3cf6bb085e617fed203dc 100644
+--- a/apps/web/src/i18n/translations/ja.json
++++ b/apps/web/src/i18n/translations/ja.json
+@@ -5831,4 +5831,5 @@
+   "cdb30c93e57d9abc": "このメッセージの準備中に下書きが変更されました。内容を確認して、もう一度保存してください。",
+   "dd96264098d16c6e": "編集したキュー内のメッセージを保存できませんでした。",
++  "7322ad1185f6637e": "編集内容が反映されないままメッセージが送信されました",
+   "f26f56b87cc55f5d": "メッセージはキューから外れました",
+   "fe30b5b63681a5f9": "未保存の編集は入力欄に保持されています。",
+diff --git a/apps/web/src/i18n/translations/ko.json b/apps/web/src/i18n/translations/ko.json
+index 996769a5717a821c549883872d75256c101bd168..d03cd1782ea530d20b9208645a239cca310f64d1 100644
+--- a/apps/web/src/i18n/translations/ko.json
++++ b/apps/web/src/i18n/translations/ko.json
+@@ -5052,4 +5052,5 @@
+   "cdb30c93e57d9abc": "이 메시지를 준비하는 동안 초안이 변경되었습니다. 검토한 후 다시 저장하세요.",
+   "dd96264098d16c6e": "편집한 대기열 메시지를 저장할 수 없습니다.",
++  "7322ad1185f6637e": "편집 내용이 반영되지 않은 채 메시지가 전송되었습니다",
+   "f26f56b87cc55f5d": "메시지가 더 이상 대기열에 없습니다",
+   "fe30b5b63681a5f9": "저장하지 않은 편집 내용은 입력창에 유지되었습니다.",
+diff --git a/apps/web/src/i18n/translations/pl.json b/apps/web/src/i18n/translations/pl.json
+index ae45900f95524e293fd52551233109f8266443f4..9a60b4b801037a0c4d00c32304cef117cafb791c 100644
+--- a/apps/web/src/i18n/translations/pl.json
++++ b/apps/web/src/i18n/translations/pl.json
+@@ -6339,4 +6339,5 @@
+   "cdb30c93e57d9abc": "Wersja robocza zmieniła się podczas przygotowywania tej wiadomości. Przejrzyj ją i zapisz ponownie.",
+   "dd96264098d16c6e": "Nie udało się zapisać zredagowanej wiadomości w kolejce.",
++  "7322ad1185f6637e": "Wiadomość wysłano bez Twojej edycji",
+   "f26f56b87cc55f5d": "Wiadomość w kolejce nie jest już w kolejce",
+   "fe30b5b63681a5f9": "Twoja niezapisana edycja została zachowana w kompozytorze.",
+diff --git a/apps/web/src/i18n/translations/pt-BR.json b/apps/web/src/i18n/translations/pt-BR.json
+index 4c827929ef9b2acf7f97100520c5d6dd6f1f7bf3..b5f1bb79953aab582898ad1ecdaf409ac44aedbb 100644
+--- a/apps/web/src/i18n/translations/pt-BR.json
++++ b/apps/web/src/i18n/translations/pt-BR.json
+@@ -5721,4 +5721,5 @@
+   "cdb30c93e57d9abc": "O rascunho mudou enquanto esta mensagem era preparada. Revise e salve novamente.",
+   "dd96264098d16c6e": "Não foi possível salvar a mensagem editada na fila.",
++  "7322ad1185f6637e": "A mensagem foi enviada sem a sua edição",
+   "f26f56b87cc55f5d": "A mensagem não está mais na fila",
+   "fe30b5b63681a5f9": "Sua edição não salva foi mantida no editor de mensagens.",
+diff --git a/apps/web/src/i18n/translations/ru.json b/apps/web/src/i18n/translations/ru.json
+index db2aa7d25cb234014494b64f4d902fde71ff39fa..9440537dba44fc206c4b64190dec6a31b09a0afe 100644
+--- a/apps/web/src/i18n/translations/ru.json
++++ b/apps/web/src/i18n/translations/ru.json
+@@ -6191,4 +6191,5 @@
+   "cdb30c93e57d9abc": "Черновик изменился во время подготовки сообщения. Проверьте его и сохраните снова.",
+   "dd96264098d16c6e": "Не удалось сохранить изменённое сообщение в очереди.",
++  "7322ad1185f6637e": "Сообщение отправлено без вашей правки",
+   "f26f56b87cc55f5d": "Сообщение больше не в очереди",
+   "fe30b5b63681a5f9": "Несохранённая правка оставлена в поле ввода.",
+diff --git a/apps/web/src/i18n/translations/sv.json b/apps/web/src/i18n/translations/sv.json
+index d450451a014d01b75cb79d157a489fd987b11d60..ec1077efedce0e3ba92bcd2dd6dd4a9bbff3a08c 100644
+--- a/apps/web/src/i18n/translations/sv.json
++++ b/apps/web/src/i18n/translations/sv.json
+@@ -5516,4 +5516,5 @@
+   "cdb30c93e57d9abc": "Utkastet ändrades medan meddelandet förbereddes. Granska det och spara igen.",
+   "dd96264098d16c6e": "Kunde inte spara det redigerade köade meddelandet.",
++  "7322ad1185f6637e": "Meddelandet skickades utan din ändring",
+   "f26f56b87cc55f5d": "Meddelandet ligger inte längre i kön",
+   "fe30b5b63681a5f9": "Din osparade ändring behölls i inmatningsfältet.",
+diff --git a/apps/web/src/i18n/translations/zh.json b/apps/web/src/i18n/translations/zh.json
+index d8eb646cbb3517a53a0d9a6bad0ba85a057f95d6..5edc8af0f20afa3a2b543ba0c9775182e641f907 100644
+--- a/apps/web/src/i18n/translations/zh.json
++++ b/apps/web/src/i18n/translations/zh.json
+@@ -4845,4 +4845,5 @@
+   "cdb30c93e57d9abc": "准备消息期间草稿已更改，请检查后重新保存。",
+   "dd96264098d16c6e": "无法保存编辑后的排队消息。",
++  "7322ad1185f6637e": "消息已发送，但不含你的编辑",
+   "f26f56b87cc55f5d": "排队的消息已不在队列中",
+   "fe30b5b63681a5f9": "你未保存的编辑已保留在输入框中。",

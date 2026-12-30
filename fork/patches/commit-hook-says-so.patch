@@ -1,0 +1,139 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 14:01:57 +0000
+Subject: [PATCH] server: a commit that a hook refuses says which hook
+
+Intent: When a commit hook refused, the page said only "Git command exited with a non-zero status.", so nobody could tell that it was a hook. The error now names the hook and its exit status, says that nothing was committed, and that a commit from a terminal shows the output. The output itself stays out, as it does for a push hook, because it can hold credentials. Only the hooks that stop a commit count: pre-commit, prepare-commit-msg and commit-msg.
+
+Kind: temporary. Goes when upstream names the hook that stopped a commit, as it does for a push.
+
+Check: apps/server/src/vcs/commitHookRefused.test.ts
+Fork-Patch: commit-hook-says-so.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/vcs/GitVcsDriverCore.ts b/apps/server/src/vcs/GitVcsDriverCore.ts
+index 39aa61017afb3aaebde754fe2011bc77afd24153..8d0805978b675ab137a47e5cd58fa12c38e17dfb 100644
+--- a/apps/server/src/vcs/GitVcsDriverCore.ts
++++ b/apps/server/src/vcs/GitVcsDriverCore.ts
+@@ -67,2 +67,3 @@ import { collapseBinaryFormatPatches, isBinaryFormat } from "./binaryFormatDiff.
+ import { gitBool } from "./checkpointCaptureIndex.ts";
++import { watchCommitHooks } from "./commitHookRefused.ts";
+ import { indexLockIdentity, releaseIndexLock } from "./gitIndexLock.ts";
+@@ -6954,2 +6955,3 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function*
+                 };
++          const hooks = watchCommitHooks(progress);
+           const result = yield* executeGit("GitVcsDriver.commit.commit", cwd, args, {
+@@ -6958,4 +6960,4 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function*
+             ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+-            ...(progress ? { progress } : {}),
+-          });
++            progress: hooks.progress,
++          }).pipe(Effect.mapError(hooks.nameRefusal));
+           return { selection, result };
+diff --git a/apps/server/src/vcs/commitHookRefused.test.ts b/apps/server/src/vcs/commitHookRefused.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..aed58b7eb15e6ac556e7cd15ebfbd19bf19378a7
+--- /dev/null
++++ b/apps/server/src/vcs/commitHookRefused.test.ts
+@@ -0,0 +1,54 @@
++import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
++import * as NodeServices from "@effect/platform-node/NodeServices";
++import { assert, it } from "@effect/vitest";
++import * as Effect from "effect/Effect";
++import * as FileSystem from "effect/FileSystem";
++import * as Layer from "effect/Layer";
++import * as Path from "effect/Path";
++
++import * as ServerConfig from "../config.ts";
++import * as GitVcsDriver from "./GitVcsDriver.ts";
++import * as VcsProcess from "./VcsProcess.ts";
++
++const layerTest = GitVcsDriver.layer.pipe(
++  Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "commit-hook-refused-" })),
++  Layer.provideMerge(VcsProcess.layer),
++  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
++);
++
++it.effect.each(["pre-commit", "commit-msg"])(
++  "a commit that the %s hook refuses names the hook and keeps its words out",
++  (name) =>
++    Effect.gen(function* () {
++      const fs = yield* FileSystem.FileSystem;
++      const path = yield* Path.Path;
++      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "commit-hook-refused-" });
++      const driver = yield* GitVcsDriver.GitVcsDriver;
++      const git = (...args: ReadonlyArray<string>) =>
++        driver.execute({ operation: "commit-hook-refused-test", cwd, args });
++      yield* git("init");
++      yield* git("config", "user.email", "test@example.test");
++      yield* git("config", "user.name", "Test");
++      yield* git("config", "core.hooksPath", ".git/hooks");
++      yield* git("commit", "--allow-empty", "-m", "initial");
++      const head = (yield* git("rev-parse", "HEAD")).stdout;
++      yield* fs.writeFileString(path.join(cwd, "app.py"), "import\n");
++      yield* fs.makeDirectory(path.join(cwd, ".git", "hooks"), { recursive: true });
++      // Words that Git itself could have said must not be read as Git's.
++      yield* fs.writeFileString(
++        path.join(cwd, ".git", "hooks", name),
++        "#!/bin/sh\necho 'fatal: Authentication failed, app.py line 3' >&2\nexit 3\n",
++      );
++      yield* fs.chmod(path.join(cwd, ".git", "hooks", name), 0o755);
++
++      const error = yield* driver.commit(cwd, "Add app", "", { stage: {} }).pipe(Effect.flip);
++
++      assert.include(
++        error.message,
++        `The ${name} hook exited with status 3, so nothing was committed.`,
++      );
++      assert.notInclude(error.message, "app.py");
++      assert.notInclude(error.message, "authentication_failed");
++      assert.equal((yield* git("rev-parse", "HEAD")).stdout, head);
++    }).pipe(Effect.scoped, Effect.provide(layerTest)),
++);
+diff --git a/apps/server/src/vcs/commitHookRefused.ts b/apps/server/src/vcs/commitHookRefused.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..32c31d79a34a9d256cef89186bede0d8a938c46c
+--- /dev/null
++++ b/apps/server/src/vcs/commitHookRefused.ts
+@@ -0,0 +1,41 @@
++import { GitCommandError } from "@t3tools/contracts/git";
++import * as Effect from "effect/Effect";
++
++import type * as GitVcsDriver from "./GitVcsDriver.ts";
++
++// `git commit` stops when one of these fails; it ignores how the others end.
++const HOOKS_THAT_STOP_A_COMMIT = new Set(["pre-commit", "prepare-commit-msg", "commit-msg"]);
++
++/**
++ * Watches a commit's hooks, so that a refusal names the hook. Its output stays out of the error,
++ * as for a push hook: it can hold anything, credentials included.
++ */
++export function watchCommitHooks(progress: GitVcsDriver.ExecuteGitProgress | undefined) {
++  let refusal: string | null = null;
++  return {
++    progress: {
++      ...progress,
++      onHookFinished: (hook) => {
++        if (HOOKS_THAT_STOP_A_COMMIT.has(hook.hookName) && !hook.nested && hook.exitCode !== 0) {
++          const status = hook.exitCode === null ? "failed" : `exited with status ${hook.exitCode}`;
++          refusal = `The ${hook.hookName} hook ${status}, so nothing was committed. Commit from a terminal to see its output.`;
++        }
++        return progress?.onHookFinished?.(hook) ?? Effect.void;
++      },
++    } satisfies GitVcsDriver.ExecuteGitProgress,
++    /** Without the reason: it was read from output that is the hook's, not Git's. */
++    nameRefusal: (error: GitCommandError) =>
++      refusal === null || error.exitCode === undefined
++        ? error
++        : new GitCommandError({
++            operation: error.operation,
++            command: error.command,
++            cwd: error.cwd,
++            argumentCount: error.argumentCount,
++            exitCode: error.exitCode,
++            stdoutLength: error.stdoutLength,
++            stderrLength: error.stderrLength,
++            detail: refusal,
++          }),
++  };
++}

@@ -1,0 +1,160 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 00:04:54 +0000
+Subject: [PATCH] server: a server stop during the first turn after a rewind
+ loses nothing
+
+Intent: After a rewind, the thread keeps the message to resume Claude at, and dropped it only when the next turn had ended. A server that stopped during that turn resumed there again, so Claude silently no longer knew the message and the work that stood on the screen. It is now dropped as soon as Claude reports its request, which is when it stores the prompt, or, in versions that do not report that, when the answer begins; a compaction counts too. Before that it stays, because a restart without it could bring the removed turns back.
+
+Kind: temporary. Goes when upstream merges #68794 or another repair of the same fault.
+
+Check: apps/server/src/orchestration-v2/Adapters/claudeStoredPastHead.test.ts
+Fork-Patch: rewind-pin-goes-early.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts
+index 5b34cb006118b6d98efc8bbca0cf951dce64ae3c..a030ebc1baa0b429ce7948da38f549ee06274e2b 100644
+--- a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts
++++ b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts
+@@ -57,2 +57,3 @@ import {
+ } from "./claudePreparedCompaction.ts";
++import { claudeStoredPastHead } from "./claudeStoredPastHead.ts";
+ 
+@@ -14253,2 +14254,15 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
+           }
++          // Kept until the turn ends, the pin would rewind this turn too after a restart.
++          if (
++            context.input.providerThread.nativeConversationHeadRef !== null &&
++            input.replayed !== true &&
++            claudeStoredPastHead(message) &&
++            context === (yield* Ref.get(activeTurn))
++          ) {
++            context.input = {
++              ...context.input,
++              providerThread: { ...context.input.providerThread, nativeConversationHeadRef: null },
++            };
++            yield* emitRosterUpdate(context.nativeThreadId, context);
++          }
+           if (message.type === "stream_event") {
+diff --git a/apps/server/src/orchestration-v2/Adapters/claudeStoredPastHead.test.ts b/apps/server/src/orchestration-v2/Adapters/claudeStoredPastHead.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..801c9f2778b50ad75f3102b4d8ab79b541b337b4
+--- /dev/null
++++ b/apps/server/src/orchestration-v2/Adapters/claudeStoredPastHead.test.ts
+@@ -0,0 +1,92 @@
++import { assert, it } from "@effect/vitest";
++import { CheckpointId, ProviderSessionId } from "@t3tools/contracts/baseSchemas";
++import type { OrchestrationV2ProviderThread } from "@t3tools/contracts/orchestrationV2";
++import { ClaudeSettings } from "@t3tools/contracts/settings";
++import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
++import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
++import * as Effect from "effect/Effect";
++import * as FileSystem from "effect/FileSystem";
++import * as Path from "effect/Path";
++import * as Schema from "effect/Schema";
++import * as SecureRandom from "effect/crypto/SecureRandom";
++import * as TestClock from "effect/testing/TestClock";
++
++import * as ClaudeAdapter from "./ClaudeAdapter.ts";
++import { ClaudeSdkFrames as F, makeFakeClaudeQueryRunner } from "./ClaudeQueryFake.ts";
++
++const settings = Schema.decodeSync(ClaudeSettings)({});
++const kept = "aaaaaaaa-0000-4000-8000-000000000001";
++const messageStart = { type: "message_start", message: { id: "msg_next", usage: {} } };
++
++it.effect.each([
++  { stopped: "before Claude has the prompt", frame: undefined, pin: kept },
++  {
++    stopped: "while a subagent answers",
++    frame: F.streamDelta(messageStart, { parentToolUseId: "toolu_agent" }),
++    pin: kept,
++  },
++  { stopped: "while Claude waits for an answer", frame: F.status("requesting"), pin: undefined },
++  { stopped: "as the answer begins", frame: F.streamDelta(messageStart), pin: undefined },
++  { stopped: "after an answer", frame: F.assistantText("Working on it."), pin: undefined },
++  {
++    stopped: "after a compaction",
++    frame: F.compactBoundary({ trigger: "auto", pre_tokens: 1500, post_tokens: 400 }),
++    pin: undefined,
++  },
++])("a server that stops $stopped in the first turn after a rewind", ({ frame, pin }) =>
++  Effect.gen(function* () {
++    const fileSystem = yield* FileSystem.FileSystem;
++    const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-pin-" });
++    const { runner, controller } = yield* makeFakeClaudeQueryRunner({ manual: true });
++    const adapter = yield* ClaudeAdapter.makeClaudeAdapter({
++      instanceId: ClaudeAdapter.CLAUDE_DEFAULT_INSTANCE_ID,
++      settings,
++      environment: { CLAUDE_CONFIG_DIR: home },
++      attachmentsDir: home,
++      fileSystem,
++      path: yield* Path.Path,
++      random: yield* SecureRandom.SecureRandom,
++      idAllocator: yield* IdAllocator.IdAllocatorV2,
++      queryRunner: runner,
++      resolveSettings: async () => ({ effective: {}, provenance: {}, sources: [] }),
++    });
++    const open = (session: string) =>
++      AdapterHarness.open(adapter, {
++        providerSessionId: ProviderSessionId.make(session),
++        modelSelection: {
++          instanceId: ClaudeAdapter.CLAUDE_DEFAULT_INSTANCE_ID,
++          model: "claude-sonnet-4-6",
++        },
++        cwd: "/workspace",
++      });
++
++    let stored: OrchestrationV2ProviderThread | undefined;
++    yield* Effect.scoped(
++      Effect.gen(function* () {
++        const harness = yield* open("before the stop");
++        const thread = yield* harness.ensureThread();
++        for (const uuid of [kept, "aaaaaaaa-0000-4000-8000-000000000002"]) {
++          const turn = yield* thread.startTurn("Go on.");
++          yield* controller.emitAndWait(F.assistantText("Done.", { uuid }));
++          yield* controller.emitAndWait(F.result());
++          yield* turn.awaitTerminal();
++        }
++        yield* thread.rollback({
++          type: "provider_turn",
++          checkpointId: CheckpointId.make("cp-1"),
++          appRunOrdinal: 1,
++          providerTurn: harness.providerTurns().find((turn) => turn.ordinal === 1)!,
++          message: { ...AdapterHarness.turnMessage("Go on."), role: "user" },
++        });
++        yield* thread.startTurn("Do it another way.");
++        assert.equal(controller.latestOptions()?.resumeSessionAt, kept);
++        if (frame !== undefined) yield* controller.emitAndWait(frame);
++        yield* TestClock.adjust("1 second");
++        // What the database holds when the server stops now.
++        stored = thread.currentProviderThread();
++      }),
++    );
++
++    assert.equal(stored?.nativeConversationHeadRef?.nativeId, pin);
++  }).pipe(Effect.provide(AdapterHarness.testLayer())),
++);
+diff --git a/apps/server/src/orchestration-v2/Adapters/claudeStoredPastHead.ts b/apps/server/src/orchestration-v2/Adapters/claudeStoredPastHead.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..71c02c690c38d86aaef65b4c98b71c64a00edf40
+--- /dev/null
++++ b/apps/server/src/orchestration-v2/Adapters/claudeStoredPastHead.ts
+@@ -0,0 +1,18 @@
++import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
++
++/**
++ * Whether this frame shows that Claude's transcript goes on after the message a rewind resumed at.
++ * Claude stores the prompt as it sends its request; versions that do not report the request show it
++ * with the answer. Earlier, a restart without the pin could find the turns that the rewind removed.
++ */
++export function claudeStoredPastHead(message: SDKMessage): boolean {
++  if (message.type === "stream_event") {
++    return message.parent_tool_use_id === null && message.event.type === "message_start";
++  }
++  if (message.type === "assistant") return message.parent_tool_use_id === null;
++  return (
++    message.type === "system" &&
++    (message.subtype === "compact_boundary" ||
++      (message.subtype === "status" && message.status === "requesting"))
++  );
++}

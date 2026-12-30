@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 19:18:59 +0000
+Subject: [PATCH] server: the Linux service keeps trying when its server does
+ not start
+
+Intent: after five failed starts within five minutes systemd refused every further start of the service until somebody ran `systemctl --user reset-failed` on that computer. A full disk or a database locked for a few minutes so took the computer offline for good, also after the cause was gone, and somebody who reaches it only through the app could not bring it back. The unit has no start limit any more. The pauses between two starts grow from 5 to 30 seconds and stay there, so that a server that never starts costs little. systemd before 254 does not know the two keys for that, says so in its log, and tries every 5 seconds. The longest pause is short on purpose: systemd counts restarts until somebody restarts the service by hand, not until it ran well, so after four crashes every later one waits that long too. The service log needed nothing: the launcher empties it at each start once it passes 10 MiB. An update that does not start is taken back by the launcher itself, from its own state file, and never by the start limit. macOS and Windows already try for ever.
+
+Kind: temporary. Drop it when upstream's own unit has no start limit.
+
+Check: apps/server/src/cloud/bootService.keepsTrying.test.ts, a file of our own, so that upstream's changes beside it stop no sync. By hand: `systemd-analyze --user verify` on a rendered unit says nothing. An installed service gets the new unit from `t3 service install` or `t3 up` of this version. The update that brings this version leaves the old unit, from a terminal too: the program that runs writes the unit it knows (seen in a VM). `t3 service status` then asks for a repair. An update started in the app never writes the unit, only the version in its program.
+Fork-Patch: service-keeps-trying.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/cloud/bootService.keepsTrying.test.ts b/apps/server/src/cloud/bootService.keepsTrying.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..d90da0735fbf19ee255c57a62dd88fab963353dd
+--- /dev/null
++++ b/apps/server/src/cloud/bootService.keepsTrying.test.ts
+@@ -0,0 +1,24 @@
++import { expect, it } from "@effect/vitest";
++
++import { renderBootServiceUnit } from "./bootService.ts";
++
++it("the systemd unit never gives up on a server that does not start", () => {
++  const unit = renderBootServiceUnit({
++    program: ["/base/server"],
++    baseDir: "/base",
++    logPath: "/base/service.log",
++    unitPath: "/units/server.service",
++  });
++  // systemd ignores a key that stands in the wrong section, with no more than a warning.
++  const [unitSection = "", serviceSection = ""] = unit.split("[Service]\n");
++  expect(unitSection.split("\n")).toContain("StartLimitIntervalSec=0");
++  expect(unit).not.toContain("StartLimitBurst=");
++  expect(serviceSection.split("\n")).toEqual(
++    expect.arrayContaining([
++      "Restart=always",
++      "RestartSec=5",
++      "RestartSteps=4",
++      "RestartMaxDelaySec=30",
++    ]),
++  );
++});
+diff --git a/apps/server/src/cloud/bootService.ts b/apps/server/src/cloud/bootService.ts
+index f595de6ddb839afb6c34ca2b371c3062d0757073..92140c4e7f7044449247398fbeb15e432a168cd5 100644
+--- a/apps/server/src/cloud/bootService.ts
++++ b/apps/server/src/cloud/bootService.ts
+@@ -159,4 +159,4 @@ export function renderBootServiceUnit(plan: BootServicePlan): string {
+     "Description=T3 Code server",
+-    "StartLimitIntervalSec=300",
+-    "StartLimitBurst=5",
++    // Never give up: once a start limit is hit, only someone at the computer can start the service.
++    "StartLimitIntervalSec=0",
+     "",
+@@ -178,2 +178,5 @@ export function renderBootServiceUnit(plan: BootServicePlan): string {
+     "RestartSec=5",
++    // The pauses grow from 5 to 30 s. systemd before 254 ignores both keys and keeps to 5 s.
++    "RestartSteps=4",
++    "RestartMaxDelaySec=30",
+     // Weights favor the server over the sibling agents slice; IOWeight needs a delegated io controller.

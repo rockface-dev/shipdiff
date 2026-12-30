@@ -1,0 +1,334 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 06:18:46 +0000
+Subject: [PATCH] web, mobile: a button whose command fails says so
+
+Intent: 38 buttons and switches (22 in the web app, 16 on the phone) threw the answer of their command away, so a refusal, a full disk or a dropped connection left the control as it was, without a word: revoking an approval, signing out, saving a token, opening the editor, merging back, 'Work locally'. The hook every screen uses now says it, with the reason when there is one for people, for the commands named in one list of labels in each app. A command that is not in the list, or that says it handles its failure, is as before; so a screen that shows its own message never gets a second one, and background work stays silent. A cancelled press says nothing, and commands that fail together say it once. 'Clear cookies' and 'Clear cache' of a tab that the desktop app draws say it too. All sentences are ones upstream has translated already.
+
+Kind: temporary. Goes when upstream's hook or these screens show a failed command themselves. A label that upstream renames makes its button silent again, nothing worse.
+
+Check: sayWhenSilent.browser.test.tsx (apps/web/src/state) and say-when-silent.test.ts (apps/mobile/src/state). By hand: stop the server, press Open or Revoke in the browser.
+
+Fork-Patch: buttons-say-so.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/mobile/src/state/say-when-silent.test.ts b/apps/mobile/src/state/say-when-silent.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..bc3e51ba654507e897ccc8dbd6e996a7f953bf03
+--- /dev/null
++++ b/apps/mobile/src/state/say-when-silent.test.ts
+@@ -0,0 +1,51 @@
++import { EnvironmentRpcUnavailableError } from "@t3tools/client-runtime/rpc";
++import * as Cause from "effect/Cause";
++import * as AsyncResult from "effect/reactivity/AsyncResult";
++import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
++
++import { sayWhenSilent } from "./say-when-silent";
++
++const refused = Cause.fail(new Error("The disk is full."));
++const offline = Cause.fail(
++  new EnvironmentRpcUnavailableError({ environmentId: "mac", message: "Mac is not connected." }),
++);
++const alert = vi.fn();
++const fail = (label: string, cause: Cause.Cause<Error>, signal?: AbortSignal) =>
++  sayWhenSilent(label, AsyncResult.failure(cause), signal, alert);
++
++beforeEach(() => {
++  vi.useFakeTimers({ toFake: ["setTimeout"] });
++  alert.mockClear();
++});
++afterEach(() => {
++  vi.runAllTimers();
++  vi.useRealTimers();
++});
++
++it("says that a press failed, and why when the reason is for people", async () => {
++  await fail("enableWorkflows beta update", refused);
++  await fail("merge thread back", offline);
++  await fail("work locally", Cause.interrupt());
++  await fail("terminal clear", Cause.die(new TypeError("x is undefined")));
++  expect(alert.mock.calls).toEqual([
++    ["Could not save settings", "The disk is full."],
++    ["Something went wrong", "Reconnect to this environment and try again."],
++    ["The connection dropped before this finished.", undefined],
++    ["Something went wrong", "An error occurred."],
++  ]);
++});
++
++it("says it once when ten fail together, and again for a later press", async () => {
++  await Promise.all(Array.from({ length: 10 }, () => fail("project name update", offline)));
++  expect(alert).toHaveBeenCalledOnce();
++  vi.runAllTimers();
++  await fail("project name update", offline);
++  expect(alert).toHaveBeenCalledTimes(2);
++});
++
++it("stays silent for a screen that speaks itself, and for a cancelled press", async () => {
++  await fail("environment settings update", refused);
++  await fail("save GitHub token", refused);
++  await fail("merge thread back", Cause.interrupt(), AbortSignal.abort());
++  expect(alert).not.toHaveBeenCalled();
++});
+diff --git a/apps/mobile/src/state/say-when-silent.ts b/apps/mobile/src/state/say-when-silent.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..ae37825e65db625afbcba97ab46bc2bf4f1a156e
+--- /dev/null
++++ b/apps/mobile/src/state/say-when-silent.ts
+@@ -0,0 +1,54 @@
++import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
++import { isLostTransportCause } from "@t3tools/client-runtime/rpc";
++import {
++  type AtomCommandResult,
++  isEnvironmentRpcUnavailable,
++  squashAtomCommandFailure,
++} from "@t3tools/client-runtime/state/runtime";
++import * as Cause from "effect/Cause";
++import { getMessages, msg } from "gt-react-native";
++
++// The labels of commands that a person starts and whose screen says nothing when they fail.
++// A label that is missing here stays as silent as before; one whose screen speaks must not be here.
++const SETTINGS = /^(save source control providers|agentFeedback update|.+ beta update)$/;
++const ACTIONS =
++  /^(work locally|merge thread back|retry setup|terminal clear|project name update|route (reorder|removal)|environment (remove|toggle|pin)|(sign out of|bind project to) .+|environment-data:device:list)$/;
++
++const REPEAT_MS = 2_000;
++const justSaid = new Set<string>();
++
++/** Loaded when needed: Android's dialog reads preferences, which are saved by a command. */
++const showAlert = async (title: string, message?: string) =>
++  (await import("../components/ui/Dialog")).alert(title, message);
++
++/** Says that a press failed, for the commands above. Several that fail together say it once. */
++export async function sayWhenSilent(
++  label: string,
++  result: AtomCommandResult<unknown, unknown>,
++  signal: AbortSignal | undefined,
++  alert: (title: string, message?: string) => unknown = showAlert,
++): Promise<void> {
++  if (result._tag !== "Failure" || signal?.aborted) return;
++  const isSetting = SETTINGS.test(label);
++  if (!isSetting && !ACTIONS.test(label)) return;
++  const m = await getMessages();
++  const failed = isSetting ? m(msg("Could not save settings")) : m(msg("Something went wrong"));
++  const error = squashAtomCommandFailure(result);
++  let title = failed;
++  let description: string | undefined;
++  if (isLostTransportCause(result.cause)) {
++    // Without an answer, it may have worked.
++    title = m(msg("The connection dropped before this finished."));
++  } else if (isEnvironmentRpcUnavailable(error)) {
++    description = m(msg("Reconnect to this environment and try again."));
++  } else {
++    // A defect's text is for developers.
++    const reason = Cause.hasDies(result.cause) ? null : errorDisplayMessage(error, m);
++    description = reason ?? m(msg("An error occurred."));
++  }
++  const said = description ?? title;
++  if (justSaid.has(said)) return;
++  justSaid.add(said);
++  setTimeout(() => justSaid.delete(said), REPEAT_MS);
++  await alert(title, description);
++}
+diff --git a/apps/mobile/src/state/use-atom-command.ts b/apps/mobile/src/state/use-atom-command.ts
+index a0eaa765ab85209fb94ed044a424e6f5066d12a9..4617c1844b53771fcc6270724bd79aac0c6a1cc7 100644
+--- a/apps/mobile/src/state/use-atom-command.ts
++++ b/apps/mobile/src/state/use-atom-command.ts
+@@ -9,2 +9,4 @@ import { useContext } from "react";
+ 
++import { sayWhenSilent } from "./say-when-silent";
++
+ export function useAtomCommand<A, E, W>(
+@@ -18,4 +20,12 @@ export function useAtomCommand<A, E, W>(
+ 
+-  return (value, call) =>
+-    runAtomCommand(registry, command, value, { label, reportFailure, reportDefect, ...call });
++  return (value, call) => {
++    const run = runAtomCommand(registry, command, value, {
++      label,
++      reportFailure,
++      reportDefect,
++      ...call,
++    });
++    if (reportFailure) void run.then((result) => sayWhenSilent(label, result, call?.signal));
++    return run;
++  };
+ }
+diff --git a/apps/web/src/components/preview/PreviewView.tsx b/apps/web/src/components/preview/PreviewView.tsx
+index 3847c96abfe8239cdf589c2d492462b47c5f0520..c5bf6a303a504f2cb6853d926389558ad2a9a1f5 100644
+--- a/apps/web/src/components/preview/PreviewView.tsx
++++ b/apps/web/src/components/preview/PreviewView.tsx
+@@ -590,2 +590,8 @@ export function PreviewView({
+   };
++  const sayNotCleared = () => {
++    toastManager.add({
++      type: "error",
++      title: gt`Could not clear ${{ name: activeProfileName }}'s data`,
++    });
++  };
+   const moreMenuActions: PreviewMoreMenuActions | null = serverOwnsRendering
+@@ -624,3 +630,3 @@ export function PreviewView({
+               ?.clearCookies(threadRef.environmentId, activeProfileId)
+-              .catch(() => undefined),
++              .catch(sayNotCleared),
+           clearCache: () =>
+@@ -628,3 +634,3 @@ export function PreviewView({
+               ?.clearCache(threadRef.environmentId, activeProfileId)
+-              .catch(() => undefined),
++              .catch(sayNotCleared),
+           openDevTools: desktopCall((id) => toggleDesktopTabDevTools(threadRef, id)),
+diff --git a/apps/web/src/state/sayWhenSilent.browser.test.tsx b/apps/web/src/state/sayWhenSilent.browser.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..956c936d5f40a0121220f53f28291e1cc368c908
+--- /dev/null
++++ b/apps/web/src/state/sayWhenSilent.browser.test.tsx
+@@ -0,0 +1,68 @@
++import { EnvironmentRpcUnavailableError } from "@t3tools/client-runtime/rpc";
++import * as Cause from "effect/Cause";
++import * as Effect from "effect/Effect";
++import { expect, it } from "vite-plus/test";
++import { page } from "vite-plus/test/browser";
++
++import { render } from "../../test/render";
++import { ToastProvider } from "../components/ui/toast";
++import { useAtomCommand } from "./use-atom-command";
++
++type Options = Parameters<typeof useAtomCommand>[1];
++
++/** A screen that looks at no result: each press starts `times` commands that end in `cause`. */
++function Screen(props: {
++  readonly cause: Cause.Cause<Error>;
++  readonly options: Options;
++  readonly times?: number;
++  readonly signal?: AbortSignal;
++}) {
++  const run = useAtomCommand(
++    { label: "workflow cancel", run: () => Effect.failCause(props.cause) },
++    props.options,
++  );
++  const press = () => {
++    for (let index = 0; index < (props.times ?? 1); index += 1) {
++      void run(null, { signal: props.signal });
++    }
++  };
++  return <button onClick={press}>{props.times ?? 1}</button>;
++}
++
++const refused = Cause.fail(new Error("The disk is full."));
++const offline = Cause.fail(
++  new EnvironmentRpcUnavailableError({ environmentId: "mac", message: "Mac is not connected." }),
++);
++
++it("says once why a press failed, however many commands failed with it", async () => {
++  await using screen = await render(
++    <ToastProvider timeout={0}>
++      <Screen cause={offline} options="save GitHub token" times={10} />
++    </ToastProvider>,
++  );
++  await screen.getByRole("button", { name: "10" }).click();
++  await expect.element(page.getByText("Setting not saved")).toBeVisible();
++  await expect
++    .element(page.getByText("Reconnect to this environment and try again."))
++    .toBeVisible();
++  expect(page.getByText("Setting not saved").elements()).toHaveLength(1);
++});
++
++it("stays silent for a screen that speaks itself, and for a cancelled press", async () => {
++  await using screen = await render(
++    <ToastProvider timeout={0}>
++      <Screen cause={refused} options={undefined} />
++      <Screen cause={refused} options={{ label: "open in editor", reportFailure: false }} />
++      <Screen cause={Cause.interrupt()} options="open in editor" signal={AbortSignal.abort()} />
++      <Screen cause={refused} options="open in editor" times={2} />
++    </ToastProvider>,
++  );
++  for (const button of screen.getByRole("button", { name: "1" }).elements()) {
++    (button as HTMLButtonElement).click();
++  }
++  // The messages come in order, so one of the silent ones would stand before this.
++  await screen.getByRole("button", { name: "2" }).click();
++  await expect.element(page.getByText("Action failed")).toBeVisible();
++  expect(page.getByText("The disk is full.").elements()).toHaveLength(1);
++  expect(page.getByText("The connection dropped before this finished.").elements()).toEqual([]);
++});
+diff --git a/apps/web/src/state/sayWhenSilent.ts b/apps/web/src/state/sayWhenSilent.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..6095dd855869cdcb6c2f4f3c30206af69bbd4b84
+--- /dev/null
++++ b/apps/web/src/state/sayWhenSilent.ts
+@@ -0,0 +1,52 @@
++import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
++import { isLostTransportCause } from "@t3tools/client-runtime/rpc";
++import {
++  type AtomCommandResult,
++  isEnvironmentRpcUnavailable,
++  squashAtomCommandFailure,
++} from "@t3tools/client-runtime/state/runtime";
++import * as Cause from "effect/Cause";
++import { getMessages, msg } from "gt-react";
++
++import { toastManager } from "../components/ui/toast";
++
++// The labels of commands that a person starts and whose screen says nothing when they fail.
++// A label that is missing here stays as silent as before; one whose screen speaks must not be here.
++const SETTINGS =
++  /^(environment-data:server:update-settings|save (repository account|source control providers|.+ (settings|token)))$/;
++const ACTIONS =
++  /^(open in editor|Remove route|Reorder routes|Refresh provider status|(sign out of|bind project to) .+|environment-data:(device:configure|commands:thread:(unlink-pull-request|watch-pull-request|retry-workspace-preparation)))$/;
++
++const REPEAT_MS = 2_000;
++const justSaid = new Set<string>();
++
++/** Says that a press failed, for the commands above. Several that fail together say it once. */
++export async function sayWhenSilent(
++  label: string,
++  result: AtomCommandResult<unknown, unknown>,
++  signal: AbortSignal | undefined,
++): Promise<void> {
++  if (result._tag !== "Failure" || signal?.aborted) return;
++  const isSetting = SETTINGS.test(label);
++  if (!isSetting && !ACTIONS.test(label)) return;
++  const m = await getMessages();
++  const failed = isSetting ? m(msg("Setting not saved")) : m(msg("Action failed"));
++  const error = squashAtomCommandFailure(result);
++  let title = failed;
++  let description: string | undefined;
++  if (isLostTransportCause(result.cause)) {
++    // Without an answer, it may have worked.
++    title = m(msg("The connection dropped before this finished."));
++  } else if (isEnvironmentRpcUnavailable(error)) {
++    description = m(msg("Reconnect to this environment and try again."));
++  } else {
++    // A defect's text is for developers.
++    const reason = Cause.hasDies(result.cause) ? null : errorDisplayMessage(error, m);
++    description = reason ?? m(msg("An error occurred."));
++  }
++  const said = description ?? title;
++  if (justSaid.has(said)) return;
++  justSaid.add(said);
++  setTimeout(() => justSaid.delete(said), REPEAT_MS);
++  toastManager.add({ type: "error", title, description });
++}
+diff --git a/apps/web/src/state/use-atom-command.ts b/apps/web/src/state/use-atom-command.ts
+index a0eaa765ab85209fb94ed044a424e6f5066d12a9..9b464b1b7d0ccc8be3cdf655eb4a99acb9d66230 100644
+--- a/apps/web/src/state/use-atom-command.ts
++++ b/apps/web/src/state/use-atom-command.ts
+@@ -9,2 +9,4 @@ import { useContext } from "react";
+ 
++import { sayWhenSilent } from "./sayWhenSilent";
++
+ export function useAtomCommand<A, E, W>(
+@@ -18,4 +20,12 @@ export function useAtomCommand<A, E, W>(
+ 
+-  return (value, call) =>
+-    runAtomCommand(registry, command, value, { label, reportFailure, reportDefect, ...call });
++  return (value, call) => {
++    const run = runAtomCommand(registry, command, value, {
++      label,
++      reportFailure,
++      reportDefect,
++      ...call,
++    });
++    if (reportFailure) void run.then((result) => sayWhenSilent(label, result, call?.signal));
++    return run;
++  };
+ }

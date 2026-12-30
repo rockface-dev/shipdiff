@@ -1,0 +1,171 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 11:32:20 +0000
+Subject: [PATCH] web: Esc keeps the form of a new scheduled task
+
+Intent: Esc closed the "New task" window and threw away what was typed, although a click beside it is ignored for that very reason. The form now stays in the page's memory and is there when the window is opened again. Cancel, the X and creating the task forget it, so an empty form is one press away. Each example has a form of its own. When the window opens for another project or computer, only the name and the prompt come back, and the kept form stays whole until something is edited. A stored task still opens as it is stored.
+
+Kind: temporary. Goes when upstream keeps the form itself.
+
+Check: 'keeps the form of a new task over Esc until Cancel or its creation' in ScheduledTasksSettings.browser.test.tsx (apps/web/src/components/settings)
+Fork-Patch: esc-keeps-new-task.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/components/settings/ScheduledTasksSettings.browser.test.tsx b/apps/web/src/components/settings/ScheduledTasksSettings.browser.test.tsx
+index f7a9ff3a627c9fc4cfc83e57c590d0454e743af5..90bbfa88d7d7fddaddc3ff1dd1547579692969f4 100644
+--- a/apps/web/src/components/settings/ScheduledTasksSettings.browser.test.tsx
++++ b/apps/web/src/components/settings/ScheduledTasksSettings.browser.test.tsx
+@@ -80,2 +80,3 @@ const state = vi.hoisted(() => ({
+   settings: null as unknown as UnifiedSettings,
++  projectId: "",
+   upsert: vi.fn(),
+@@ -104,2 +105,3 @@ function setup() {
+   state.settings = DEFAULT_UNIFIED_SETTINGS;
++  state.projectId = projectId;
+   state.upsert.mockReset().mockReturnValue(Effect.succeed({ id: task.id }));
+@@ -211,3 +213,3 @@ vi.mock(import("../../state/entities"), async (original) => ({
+   ...(await original()),
+-  useProjects: (() => [{ id: projectId, environmentId, title: "Project" }]) as never,
++  useProjects: (() => [{ id: state.projectId, environmentId, title: "Project" }]) as never,
+ }));
+@@ -319,2 +321,52 @@ describe("ScheduledTasksSettings", () => {
+ 
++  it("keeps the form of a new task over Esc until Cancel or its creation", async () => {
++    setupEffortTask();
++    await using screen = await render(<ScheduledTasksSettings />);
++    const open = () => screen.getByRole("button", { name: "New task" }).click();
++    const name = page.getByRole("textbox", { name: "Name" });
++    const prompt = page.getByRole("textbox", { name: "Prompt", exact: true });
++    await open();
++    await page.getByRole("combobox", { name: "Workspace" }).click();
++    await page.getByRole("option", { name: "Use the project checkout" }).click();
++    await fillTitleAndPrompt();
++    await userEvent.keyboard("{Escape}");
++    await expect.element(name).not.toBeInTheDocument();
++
++    // A stored task opens as it is stored, and leaves the kept form alone.
++    await screen.rerender(<ScheduledTasksSettings taskId={task.id} />);
++    await expect.element(name).toHaveValue(task.title);
++    await page.getByRole("button", { name: "Cancel", exact: true }).click();
++    await screen.rerender(<ScheduledTasksSettings />);
++
++    // With another project it opens with name and prompt alone; unedited, that replaces nothing.
++    state.projectId = "other";
++    await open();
++    await expect.element(name).toHaveValue("Effort task");
++    await userEvent.keyboard("{Escape}");
++    await expect.element(name).not.toBeInTheDocument();
++    state.projectId = projectId;
++
++    await open();
++    await expect.element(name).toHaveValue("Effort task");
++    await expect.element(prompt).toHaveValue("Review issues");
++    await page.getByRole("button", { name: "Create task" }).click();
++    await vi.waitFor(() =>
++      expect(state.upsert).toHaveBeenLastCalledWith(expect.anything(), {
++        environmentId,
++        input: expect.objectContaining({
++          title: "Effort task",
++          workspaceStrategy: { type: "root" },
++        }),
++      }),
++    );
++    await expect.element(name).not.toBeInTheDocument();
++
++    await open();
++    await expect.element(name).toHaveValue("");
++    await fillTitleAndPrompt();
++    await page.getByRole("button", { name: "Cancel", exact: true }).click();
++    await open();
++    await expect.element(name).toHaveValue("");
++  });
++
+   it("saves a changed effort and drops options when switching models", async () => {
+diff --git a/apps/web/src/components/settings/ScheduledTasksSettings.tsx b/apps/web/src/components/settings/ScheduledTasksSettings.tsx
+index 27f4756f3cbb40a9fd973bc2d9dfc8366ffdc442..ad47699fdefa6d0822f8d325881bac1def9adc6b 100644
+--- a/apps/web/src/components/settings/ScheduledTasksSettings.tsx
++++ b/apps/web/src/components/settings/ScheduledTasksSettings.tsx
+@@ -144,2 +144,3 @@ import { SettingsGroup } from "./SettingsGroup";
+ import { settingsScopeEnvironmentLabel, settingsScopeEnvironmentLabels } from "./settingsScopeAxis";
++import { draftToOpen, forgetNewTask, useKeepNewTask } from "./keptNewTask";
+ import {
+@@ -1503,3 +1504,4 @@ function ScheduledTaskEditorDialog({
+       disablePointerDismissal
+-      onOpenChange={(open) => {
++      onOpenChange={(open, { reason }) => {
++        if (!open && !saving && reason === "close-press") forgetNewTask(task, template);
+         if (!open && !saving) onClose();
+@@ -1748,5 +1750,7 @@ function ScheduledTaskEditorForm({
+         };
+-    return { task, base: opened, draft: opened };
++    const formOf = { task, template, environmentId: initialEnvironmentId };
++    return { task, base: opened, draft: draftToOpen(formOf, opened, scopedProjects) };
+   });
+   const { base, draft } = session;
++  useKeepNewTask({ task, template, environmentId }, session);
+   const setDraft = (update: (current: DraftState) => DraftState) =>
+@@ -1959,2 +1963,3 @@ function ScheduledTaskEditorForm({
+     }
++    forgetNewTask(task, template);
+     onClose();
+diff --git a/apps/web/src/components/settings/keptNewTask.ts b/apps/web/src/components/settings/keptNewTask.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..e8a50d293f81cc4f0102770026889d1e05aac39f
+--- /dev/null
++++ b/apps/web/src/components/settings/keptNewTask.ts
+@@ -0,0 +1,55 @@
++import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
++import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
++import { useEffect, useState } from "react";
++
++import type { DraftState } from "./scheduledTasksSettings.logic";
++
++type Template = Partial<DraftState> | undefined;
++interface Opened {
++  readonly task: ScheduledTask | null;
++  readonly template: Template;
++  readonly environmentId: EnvironmentId;
++}
++
++/** Forms for a new task that were closed unsent, for as long as the page lives. */
++const keptForms = new Map<
++  string,
++  { readonly environmentId: EnvironmentId; readonly draft: DraftState }
++>();
++
++/** The empty form and each example are kept apart. */
++const formKey = (template: Template) => template?.title ?? "";
++
++/** The draft a form opens with. A stored task always opens as it is stored. */
++export function draftToOpen(
++  { task, template, environmentId }: Opened,
++  fresh: DraftState,
++  projects: ReadonlyArray<{ readonly id: string }>,
++): DraftState {
++  const kept = task ? undefined : keptForms.get(formKey(template));
++  if (!kept) return fresh;
++  const { projectId, title, prompt } = kept.draft;
++  // The rest of the form belongs to its project; elsewhere it could run something else.
++  const sameProject = projectId === fresh.projectId || projects.some(({ id }) => id === projectId);
++  return kept.environmentId === environmentId && sameProject
++    ? kept.draft
++    : { ...fresh, title, prompt };
++}
++
++/** Keeps a new task's form from its first change on, until `forgetNewTask`. */
++export function useKeepNewTask(
++  { task, template, environmentId }: Opened,
++  { draft }: { readonly draft: DraftState },
++): void {
++  // A form that opened with part of a kept one must not replace it before it is edited.
++  const [openedWith] = useState(draft);
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the page's copy of an unsent form in step, which outlives the form
++  useEffect(() => {
++    if (!task && draft !== openedWith) keptForms.set(formKey(template), { environmentId, draft });
++  }, [task, template, environmentId, openedWith, draft]);
++}
++
++/** After Cancel, and once the task is created. */
++export function forgetNewTask(task: ScheduledTask | null, template: Template): void {
++  if (!task) keptForms.delete(formKey(template));
++}

@@ -1,0 +1,273 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 02:23:41 +0000
+Subject: [PATCH] server: opening a pull request keeps an ignored file that it
+ brings too
+
+Intent: Git treats an ignored file as expendable. Continuing a thread on a pull request moves its checkout to the newest commit with git read-tree, which replaced a person's .env, or a whole ignored folder, when that commit tracks the same path. git status does not list ignored files and read-tree has no option to keep them, so the move now looks first, and answers as it does for a folder with edits: the checkout stays where it is and the app says that it is not on the newest version. Where another tool or host switches the branch (Forgejo, TanStack Source, glab, the Gitea tool, Cursor Origin's) an ignored file can still be replaced.
+
+Kind: temporary. Goes when upstream's refreshCheckedOutBranch keeps ignored files itself.
+
+Check: apps/server/src/vcs/ignoredFilesInTheWay.test.ts, on real repositories.
+Fork-Patch: pull-request-keeps-ignored-files.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/vcs/GitVcsDriverCore.ts b/apps/server/src/vcs/GitVcsDriverCore.ts
+index 4b40b095776892abd4f19d3805bc50298c3ff129..39aa61017afb3aaebde754fe2011bc77afd24153 100644
+--- a/apps/server/src/vcs/GitVcsDriverCore.ts
++++ b/apps/server/src/vcs/GitVcsDriverCore.ts
+@@ -72,2 +72,3 @@ import { branchNameFromHeadRef } from "./gitRefs.ts";
+ import * as GitVcsDriver from "./GitVcsDriver.ts";
++import { replacesIgnoredFiles } from "./ignoredFilesInTheWay.ts";
+ import { keepIgnoredFilesEnv } from "./keepIgnoredFiles.ts";
+@@ -12165,3 +12166,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function*
+           lockedHead !== headCommit ||
+-          (input.branch !== undefined && headRef !== `refs/heads/${input.branch}`)
++          (input.branch !== undefined && headRef !== `refs/heads/${input.branch}`) ||
++          (yield* replacesIgnoredFiles(
++            (args) =>
++              executeGit("GitVcsDriver.refreshCheckedOutBranch.ignoredFiles", input.cwd, args, {
++                maxOutputBytes: Number.POSITIVE_INFINITY,
++              }),
++            headCommit,
++            input.targetCommit,
++          ))
+         ) {
+diff --git a/apps/server/src/vcs/ignoredFilesInTheWay.test.ts b/apps/server/src/vcs/ignoredFilesInTheWay.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..479b051ab0eed9f2b472e34031e10ba092aa4cac
+--- /dev/null
++++ b/apps/server/src/vcs/ignoredFilesInTheWay.test.ts
+@@ -0,0 +1,144 @@
++import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
++import * as NodeServices from "@effect/platform-node/NodeServices";
++import { assert, it } from "@effect/vitest";
++import * as Effect from "effect/Effect";
++import * as FileSystem from "effect/FileSystem";
++import * as Layer from "effect/Layer";
++import * as Path from "effect/Path";
++
++import * as ServerConfig from "../config.ts";
++import * as GitVcsDriver from "./GitVcsDriver.ts";
++
++const layerTest = GitVcsDriver.layer.pipe(
++  Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "ignored-in-the-way-" })),
++  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
++);
++
++/** A clean checkout of `main`, which ignores `mine*`, and a later commit that has `theirs`. */
++const makeCheckout = Effect.fnUntraced(function* (
++  theirs: string,
++  drop: ReadonlyArray<string> = [],
++) {
++  const fs = yield* FileSystem.FileSystem;
++  const path = yield* Path.Path;
++  const driver = yield* GitVcsDriver.GitVcsDriver;
++  const cwd = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "in-the-way-" }));
++  const git = (...args: ReadonlyArray<string>) =>
++    driver
++      .execute({ operation: "ignored-in-the-way-test", cwd, args })
++      .pipe(Effect.map(({ stdout }) => stdout.trim()));
++  const write = Effect.fnUntraced(function* (file: string, contents: string) {
++    yield* fs.makeDirectory(path.dirname(path.join(cwd, file)), { recursive: true });
++    yield* fs.writeFileString(path.join(cwd, file), contents);
++  });
++  yield* git("init", "-b", "main");
++  yield* git("config", "user.email", "test@example.test");
++  yield* git("config", "user.name", "Test");
++  yield* write(".gitignore", "mine*\n");
++  yield* write("folder/tracked.txt", "tracked\n");
++  yield* write("file", "tracked\n");
++  yield* git("add", ".");
++  yield* git("commit", "-m", "base");
++  const base = yield* git("rev-parse", "HEAD");
++  for (const file of drop) yield* git("rm", "-r", file);
++  yield* write(theirs, "THEIRS\n");
++  yield* git("add", "--force", theirs);
++  yield* git("commit", "-m", "theirs");
++  const targetCommit = yield* git("rev-parse", "HEAD");
++  yield* git("reset", "--hard", base);
++  const refresh = driver.refreshCheckedOutBranch({ cwd, targetCommit });
++  return { base, cwd, fs, git, path, refresh, targetCommit, write };
++});
++
++it.effect.each([
++  { name: "a file", mine: "mine.env", theirs: "mine.env" },
++  { name: "a file in an ignored folder", mine: "mine/key", theirs: "mine/key" },
++  { name: "a folder where a file comes", mine: "mine/key", theirs: "mine" },
++  { name: "a file where a folder comes", mine: "mine", theirs: "mine/key" },
++  { name: "a file in a folder that goes", mine: "folder/mine", theirs: "folder", drop: ["folder"] },
++])("a checkout does not move over an ignored file: $name", ({ mine, theirs, drop }) =>
++  Effect.gen(function* () {
++    const { base, cwd, fs, git, path, refresh, targetCommit, write } = yield* makeCheckout(
++      theirs,
++      drop,
++    );
++    yield* write(mine, "MINE\n");
++    // The second time as well.
++    for (let time = 0; time < 2; time++) {
++      assert.deepEqual(yield* refresh, { headCommit: base, moved: false, onTarget: false });
++      assert.equal(yield* fs.readFileString(path.join(cwd, mine)), "MINE\n");
++      assert.equal(yield* git("status", "--porcelain"), "");
++    }
++    yield* fs.remove(path.join(cwd, mine));
++    assert.isTrue((yield* refresh).moved);
++    assert.equal(yield* git("rev-parse", "HEAD"), targetCommit);
++    assert.equal(yield* fs.readFileString(path.join(cwd, theirs)), "THEIRS\n");
++  }).pipe(Effect.scoped, Effect.provide(layerTest)),
++);
++
++it.effect("a checkout does not move over an ignored link", () =>
++  Effect.gen(function* () {
++    const { cwd, fs, path, refresh } = yield* makeCheckout("mine");
++    yield* fs.symlink("nowhere", path.join(cwd, "mine"));
++    assert.isFalse((yield* refresh).moved);
++    assert.equal(yield* fs.readLink(path.join(cwd, "mine")), "nowhere");
++  }).pipe(Effect.scoped, Effect.provide(layerTest)),
++);
++
++it.effect("a checkout does not move over a submodule that becomes a file", () =>
++  Effect.gen(function* () {
++    const { cwd, fs, git, path, write } = yield* makeCheckout("other");
++    const driver = yield* GitVcsDriver.GitVcsDriver;
++    yield* git("init", "sub");
++    yield* write("sub/.gitignore", "mine*\n");
++    yield* git("-C", "sub", "add", ".");
++    yield* git("-C", "sub", "-c", "user.name=T", "-c", "user.email=t@e.test", "commit", "-m", "s");
++    yield* git("add", "sub");
++    yield* git("commit", "-m", "with a submodule");
++    const blob = yield* git("rev-parse", "HEAD:file");
++    yield* git("update-index", "--cacheinfo", `100644,${blob},sub`);
++    const tree = yield* git("write-tree");
++    const targetCommit = yield* git("commit-tree", tree, "-p", "HEAD", "-m", "theirs");
++    yield* git("reset");
++    yield* write("sub/mine", "MINE\n");
++    assert.equal(yield* git("status", "--porcelain"), "");
++    assert.isFalse((yield* driver.refreshCheckedOutBranch({ cwd, targetCommit })).moved);
++    assert.equal(yield* fs.readFileString(path.join(cwd, "sub/mine")), "MINE\n");
++  }).pipe(Effect.scoped, Effect.provide(layerTest)),
++);
++
++it.effect("a checkout does not move over an ignored file for a submodule that git hides", () =>
++  Effect.gen(function* () {
++    const { cwd, fs, git, path, write } = yield* makeCheckout("other");
++    const driver = yield* GitVcsDriver.GitVcsDriver;
++    yield* write(
++      ".gitmodules",
++      '[submodule "mine"]\n\tpath = mine\n\turl = ../x\n\tignore = all\n',
++    );
++    yield* git("add", ".");
++    yield* git("commit", "-m", "with .gitmodules");
++    const head = yield* git("rev-parse", "HEAD");
++    yield* git("update-index", "--add", "--cacheinfo", `160000,${head},mine`);
++    const tree = yield* git("write-tree");
++    const targetCommit = yield* git("commit-tree", tree, "-p", "HEAD", "-m", "theirs");
++    yield* git("reset");
++    yield* write("mine", "MINE\n");
++    assert.equal(yield* git("status", "--porcelain"), "");
++    assert.isFalse((yield* driver.refreshCheckedOutBranch({ cwd, targetCommit })).moved);
++    assert.equal(yield* fs.readFileString(path.join(cwd, "mine")), "MINE\n");
++  }).pipe(Effect.scoped, Effect.provide(layerTest)),
++);
++
++it.effect.each([
++  { name: "a file becomes a folder", theirs: "file/inside", drop: ["file"] },
++  { name: "a folder becomes a file", theirs: "folder", drop: ["folder"] },
++  { name: "only the case changes", theirs: "FILE", drop: ["file"] },
++])("a checkout without ignored files in the way still moves: $name", ({ theirs, drop }) =>
++  Effect.gen(function* () {
++    const { cwd, fs, path, refresh, write } = yield* makeCheckout(theirs, drop);
++    yield* write("mine.env", "MINE\n");
++    assert.isTrue((yield* refresh).moved);
++    assert.equal(yield* fs.readFileString(path.join(cwd, theirs)), "THEIRS\n");
++    assert.equal(yield* fs.readFileString(path.join(cwd, "mine.env")), "MINE\n");
++  }).pipe(Effect.scoped, Effect.provide(layerTest)),
++);
+diff --git a/apps/server/src/vcs/ignoredFilesInTheWay.ts b/apps/server/src/vcs/ignoredFilesInTheWay.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..787e6d8dcdbaae910dad75e90d6b9fb4f7531696
+--- /dev/null
++++ b/apps/server/src/vcs/ignoredFilesInTheWay.ts
+@@ -0,0 +1,82 @@
++// oxlint-disable effecttsgo/node-builtin-import -- Telling two names of one file apart needs bigint lstat, which FileSystem lacks.
++import * as NodeFS from "node:fs";
++import * as NodePath from "node:path";
++import * as Effect from "effect/Effect";
++
++const fold = (entry: string) => entry.normalize("NFC").toLowerCase();
++
++/** `changes` is what `git diff-tree -r -z --name-status --no-renames` says of a clean checkout. */
++const replacesUntracked = (root: string, changes: string): boolean => {
++  const added: Array<string> = [];
++  const removed = new Map<string, Array<string>>();
++  const fields = changes.split("\0");
++  for (let index = 0; index + 1 < fields.length; index += 2) {
++    const entry = fields[index + 1]!;
++    // "T" is both: a submodule that becomes a file or a link goes with all that lies in it.
++    if (fields[index] !== "D") added.push(entry);
++    if (fields[index] !== "A") {
++      removed.set(fold(entry), [...(removed.get(fold(entry)) ?? []), entry]);
++    }
++  }
++  const stat = (entry: string) =>
++    NodeFS.lstatSync(NodePath.join(root, entry), { bigint: true, throwIfNoEntry: false });
++  // Where case does not count, a tracked file that is only renamed answers to its new name too.
++  const isTracked = (entry: string, info: NodeFS.BigIntStats) =>
++    (removed.get(fold(entry)) ?? []).some((name) => {
++      if (name === entry) return true;
++      const other = stat(name);
++      return other !== undefined && other.ino === info.ino && other.dev === info.dev;
++    });
++  const holdsUntracked = (entry: string): boolean => {
++    const info = stat(entry);
++    if (info === undefined) return false;
++    if (!info.isDirectory()) return !isTracked(entry, info);
++    return NodeFS.readdirSync(NodePath.join(root, entry)).some((name) =>
++      holdsUntracked(`${entry}/${name}`),
++    );
++  };
++  const folders = new Set<string>();
++  return added.some((entry) => {
++    // A file or a link where the target needs a folder is replaced as well.
++    for (let end = entry.indexOf("/"); end !== -1; end = entry.indexOf("/", end + 1)) {
++      const parent = entry.slice(0, end);
++      if (folders.has(parent)) continue;
++      const info = stat(parent);
++      if (info === undefined) return false;
++      if (!info.isDirectory()) return !isTracked(parent, info);
++      folders.add(parent);
++    }
++    return holdsUntracked(entry);
++  });
++};
++
++/**
++ * Whether `git read-tree -m -u` from one commit to another would replace an ignored file. It does
++ * so without a word, `git status` does not list them, and Git has no option against it.
++ */
++export const replacesIgnoredFiles = Effect.fn("replacesIgnoredFiles")(function* <E>(
++  git: (args: ReadonlyArray<string>) => Effect.Effect<{ readonly stdout: string }, E>,
++  from: string,
++  to: string,
++) {
++  const root = (yield* git(["rev-parse", "--show-toplevel"])).stdout.replace(/\r?\n$/, "");
++  const { stdout } = yield* git([
++    "-c",
++    "diff.relative=false",
++    "diff-tree",
++    // Else "ignore = all" in .gitmodules hides a new submodule.
++    "--ignore-submodules=none",
++    "-r",
++    "-z",
++    "--name-status",
++    "--no-renames",
++    "--diff-filter=ADT",
++    from,
++    to,
++  ]);
++  // What cannot be looked at counts as in the way.
++  return yield* Effect.try({
++    try: () => replacesUntracked(root, stdout),
++    catch: () => "unreadable" as const,
++  }).pipe(Effect.orElseSucceed(() => true));
++});
