@@ -142,6 +142,13 @@ export function useTimelineRewind(input: TimelineRewindInput) {
       rewindingThreadKeys: new Set(store.rewindingThreadKeys).add(routeThreadKey),
     }));
     setThreadError(activeThread.id, null);
+    const unlockComposer = () =>
+      useComposerDraftStore.setState((store) => {
+        const remaining = new Set(store.rewindingThreadKeys);
+        remaining.delete(routeThreadKey);
+        return { rewindingThreadKeys: remaining };
+      });
+    let replyLost = false;
     const rewind = await rewindToMessage({
       message,
       environmentId,
@@ -155,14 +162,21 @@ export function useTimelineRewind(input: TimelineRewindInput) {
       composerHasPendingAttachments: composerRef.current?.hasPendingAttachments() === true,
       createAssetUrl: createAttachmentAssetUrl,
       revertThreadCheckpoint,
+      onReplyLost: (error) => {
+        replyLost = true;
+        unlockComposer();
+        setThreadError(activeThread.id, error);
+      },
     });
-    useComposerDraftStore.setState((store) => {
-      const remaining = new Set(store.rewindingThreadKeys);
-      remaining.delete(routeThreadKey);
-      return { rewindingThreadKeys: remaining };
-    });
+    // Unlocked since then; a lock now is that of another press.
+    if (!replyLost) unlockComposer();
     if (rewind.error !== null) {
       setThreadError(activeThread.id, rewind.error);
+      return;
+    }
+    if (replyLost) {
+      // The text came back later: the person may be typing, so the cursor and the focus stay.
+      setThreadError(activeThread.id, null);
       return;
     }
     if (currentRouteThreadKeyRef.current === routeThreadKey) {
