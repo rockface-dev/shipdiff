@@ -66,6 +66,7 @@ import { gitCommandDuration, gitCommandsTotal, withMetrics } from "../observabil
 import { collapseBinaryFormatPatches, isBinaryFormat } from "./binaryFormatDiff.ts";
 import { gitBool } from "./checkpointCaptureIndex.ts";
 import { watchCommitHooks } from "./commitHookRefused.ts";
+import { deleteUnmovedBranch, removeFailedWorktree } from "./failedWorktree.ts";
 import { indexLockIdentity, releaseIndexLock } from "./gitIndexLock.ts";
 import { indexRefreshCopyPath, removeIndexRefreshCopy } from "./gitIndexRefreshCopy.ts";
 import { EXCLUDE_NUL_FILES, isNulFile, isNulFileFailure } from "./gitNulFiles.ts";
@@ -11671,6 +11672,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     // so the cleanup below never deletes a branch this call did not create.
     let createdBranch = false;
     let claimed = false;
+    let unnamedPath: string | undefined;
+    let start: string | undefined;
     const onWorktreeClaimed = progress?.onWorktreeClaimed;
     const { worktreePath, cloned } = yield* withWorktreeCreationLock(
       `${yield* resolveCommonDir}\0${targetBranch}`,
@@ -11688,6 +11691,13 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
               }),
             ),
             Effect.andThen(progress?.onBranchCreated?.() ?? Effect.void),
+            // Read from the branch itself: its base may move while a long checkout runs.
+            Effect.andThen(resolveCommit({ cwd: input.cwd, revision: `refs/heads/${newRefName}` })),
+            Effect.tap(({ commitSha }) =>
+              Effect.sync(() => {
+                start = commitSha;
+              }),
+            ),
             Effect.uninterruptible,
           );
         }
@@ -11704,6 +11714,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           ) {
             worktreePath = `${basePath}-${suffix}`;
           }
+          unnamedPath = worktreePath;
         }
         const early = input.path == null ? earlyWorktrees.get(input.cwd) : undefined;
         if (early && newRefName) {
@@ -11849,10 +11860,31 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                 ? lockReason
                   ? releaseWorktreeRegistration(input.cwd, resolveCommonDir, lockReason, true)
                   : Effect.void
-                : Effect.void
+                : unnamedPath
+                  ? removeFailedWorktree(
+                      { execute, removeWorktree },
+                      {
+                        cwd: input.cwd,
+                        worktreePath: unnamedPath,
+                        branch: newRefName,
+                        start,
+                        unlock: lockReason
+                          ? releaseWorktreeRegistration(
+                              input.cwd,
+                              resolveCommonDir,
+                              lockReason,
+                              false,
+                            )
+                          : Effect.void,
+                      },
+                    ).pipe(Effect.provideService(FileSystem.FileSystem, fileSystem))
+                  : Effect.void
               ).pipe(
                 Effect.andThen(
-                  deleteLocalBranch({ cwd: input.cwd, refName: newRefName, force: true }),
+                  deleteUnmovedBranch(
+                    { resolveCommit, deleteLocalBranch },
+                    { cwd: input.cwd, branch: newRefName, start },
+                  ),
                 ),
                 Effect.catch((cause) =>
                   Effect.logWarning("could not clean up a failed worktree or its branch", {
