@@ -423,13 +423,15 @@ export function createVcsEnvironmentAtoms<R, E>(
       };
       return statusReader(JSON.stringify([reader]));
     },
-    pull: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:vcs:pull",
-      tag: WS_METHODS.vcsPull,
-      scheduler: vcsCommandScheduler,
-      concurrency: vcsCommandConcurrency,
-      onSettled: invalidateRefs,
-    }),
+    pull: toldWhenLost(
+      createEnvironmentRpcCommand(runtime, {
+        label: "environment-data:vcs:pull",
+        tag: WS_METHODS.vcsPull,
+        scheduler: vcsCommandScheduler,
+        concurrency: vcsCommandConcurrency,
+        onSettled: invalidateRefs,
+      }),
+    ),
     refreshStatus: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:vcs:refresh-status",
       tag: WS_METHODS.vcsRefreshStatus,

@@ -2,7 +2,10 @@ import { useAtomMount } from "@effect/atom-react";
 import { errorDisplayMessage, gitCommandErrorDetail } from "@t3tools/client-runtime/errors";
 
 import { EnvironmentProject, EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
+import {
+  type AtomCommandResult,
+  isEnvironmentRpcUnavailable,
+} from "@t3tools/client-runtime/state/runtime";
 import {
   createVcsStatusRevalidationAtomFamily,
   gitActionDoneTitle,
@@ -240,11 +243,16 @@ export function useSelectedThreadGitActions(repository?: GitRepositoryTarget) {
         errorDisplayMessage(error, m) ??
         m(msg("Git action failed."));
       setPendingConnectionError(message);
-      reportGitActionResult({
-        type: "error",
-        title: gitActionDoneTitle(result, m) ?? m(msg("Git action failed")),
-        description: message,
-      });
+      reportGitActionResult(
+        // Without an answer it may have worked, so nothing says that it failed.
+        isEnvironmentRpcUnavailable(error) && error.outcomeUnknown === true
+          ? { type: "error", title: message }
+          : {
+              type: "error",
+              title: gitActionDoneTitle(result, m) ?? m(msg("Git action failed")),
+              description: message,
+            },
+      );
       return null;
     }
     return result.value;
