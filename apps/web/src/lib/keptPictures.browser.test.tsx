@@ -480,6 +480,26 @@ it("keeps the bytes of a picture that only a stashed prompt names", async () => 
   usePromptStashStore.setState({ entries: [] });
 });
 
+it("keeps the bytes of a picture that only a waiting message names", async () => {
+  const file = new File([crypto.getRandomValues(new Uint8Array(1_000))], "waits.png");
+  const record = { id: "picture-waits", name: file.name, mimeType: "image/png", sizeBytes: 1_000 };
+  const nobodys = { id: "picture-nobody-waits-for", sizeBytes: file.size };
+  void keepPicture({ ...record, file });
+  void keepPicture({ ...nobodys, file });
+  await eventually(async () => {
+    expect(await readKeptPicture(record)).not.toBeNull();
+    expect(await readKeptPicture(nobodys)).not.toBeNull();
+  });
+  const key = "t3code:waiting-message:v1:waits";
+  const draft = { prompt: "", attachments: [{ ...record, dataUrl: "data:image/png;base64," }] };
+  localStorage.setItem(key, JSON.stringify({ messageId: "waits", sentAt: 0, draft }));
+  using _clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2099-01-01T00:00:00.000Z"));
+  saveVoiceRecording(new File(["x"], "recording-much-later.wav"));
+  await eventually(async () => expect(await readKeptPicture(nobodys)).toBeNull());
+  expect(await readKeptPicture(record)).not.toBeNull();
+  localStorage.removeItem(key);
+});
+
 it("keeps an edit that did not fit over the older version, also once there is room again", async () => {
   const id = "picture-edited-room";
   const { ref, store, draft, picture, save, reload, refusePictures } = await savedPicture(id);
