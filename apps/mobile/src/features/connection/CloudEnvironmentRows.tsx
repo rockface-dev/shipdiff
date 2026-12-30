@@ -16,7 +16,7 @@ import type {
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import { useAtomValue } from "@effect/atom-react";
 import { useState } from "react";
-import { Pressable, type TextLayoutEvent, View } from "react-native";
+import { Pressable, type TextLayoutEvent, useWindowDimensions, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
@@ -34,6 +34,7 @@ import {
 import { hasCloudPublicConfig } from "../cloud/publicConfig";
 import { ConnectionStatusDot } from "./ConnectionStatusDot";
 import { useConnectionDiagnosis } from "./ConnectionDiagnosisDetails";
+import { type EnvironmentRowMark, useEnvironmentRowMarks } from "./environmentRowMarks";
 import { environmentStatusText } from "./environmentStatusText";
 import { type RelayEnvironmentView, useConnectionController } from "./useConnectionController";
 
@@ -80,6 +81,10 @@ function CloudEnvironmentRowsContent(
   const availableCloudEnvironments = discoveryAvailable
     ? (props.showcaseAvailableEnvironments ?? controller.availableRelayEnvironments)
     : [];
+  const { markOf, connectedCloudEnvironments } = useEnvironmentRowMarks(
+    props.connectedCloudEnvironments,
+    availableCloudEnvironments,
+  );
   const [expandedErrorId, setExpandedErrorId] = useState<string | null>(null);
   const hasCloudRows =
     props.connectedCloudEnvironments.length > 0 || availableCloudEnvironments.length > 0;
@@ -117,9 +122,10 @@ function CloudEnvironmentRowsContent(
 
       {discoveryState === "rows" ? (
         <View collapsable={false} className="overflow-hidden rounded-[24px] bg-grouped-card">
-          {props.connectedCloudEnvironments.map((environment) => (
+          {connectedCloudEnvironments.map((environment) => (
             <ConnectedCloudEnvironmentRow
               key={environment.environmentId}
+              mark={markOf(environment.environmentId)}
               environment={environment}
               descriptor={discoveredDescriptors.get(environment.environmentId)}
               onSetEnabled={(enabled) =>
@@ -143,6 +149,7 @@ function CloudEnvironmentRowsContent(
           {availableCloudEnvironments.map((environment) => (
             <CloudEnvironmentRow
               key={environment.environment.environmentId}
+              mark={markOf(environment.environment.environmentId)}
               environment={environment}
               onConnect={() => handleConnectCloudEnvironment(environment)}
               errorExpanded={expandedErrorId === environment.environment.environmentId}
@@ -207,6 +214,7 @@ function CloudEnvironmentRowsContent(
 
 function ConnectedCloudEnvironmentRow(props: {
   readonly environment: ConnectedEnvironmentSummary;
+  readonly mark: EnvironmentRowMark;
   readonly descriptor: ExecutionEnvironmentDescriptor | undefined;
   readonly errorExpanded: boolean;
   readonly onSetEnabled: (enabled: boolean) => void;
@@ -232,6 +240,7 @@ function ConnectedCloudEnvironmentRow(props: {
   }
   return (
     <CloudEnvironmentRowShell
+      mark={props.mark}
       opensDetails={props.onOpen !== undefined}
       onOpen={props.onOpen}
       onRemove={props.onRemove}
@@ -266,6 +275,7 @@ function ConnectedCloudEnvironmentRow(props: {
 
 function CloudEnvironmentRow(props: {
   readonly environment: RelayEnvironmentView;
+  readonly mark: EnvironmentRowMark;
   readonly errorExpanded: boolean;
   readonly onConnect: () => void;
   readonly onToggleError: () => void;
@@ -283,6 +293,7 @@ function CloudEnvironmentRow(props: {
 
   return (
     <CloudEnvironmentRowShell
+      mark={props.mark}
       connectionError={presentation.connectionError}
       connectionErrorTraceId={presentation.connectionErrorTraceId}
       connectionState={presentation.connectionState}
@@ -306,7 +317,8 @@ function CloudEnvironmentRow(props: {
   );
 }
 
-function CloudEnvironmentRowShell(props: {
+function CloudEnvironmentRowShell(given: {
+  readonly mark: EnvironmentRowMark;
   readonly opensDetails?: boolean;
   readonly onOpen?: (() => void) | undefined;
   readonly onRemove?: (() => void) | undefined;
@@ -327,6 +339,28 @@ function CloudEnvironmentRowShell(props: {
   readonly statusText?: string;
   readonly value: boolean;
 }) {
+  const { awayText, linkedText } = given.mark;
+  const props: typeof given =
+    awayText === undefined
+      ? given
+      : {
+          ...given,
+          connectionError: null,
+          connectionErrorTraceId: null,
+          connectionState: "available",
+          statusText: awayText,
+        };
+  // Beside the name, large text would cut both, and the date is what tells two of one name apart.
+  const largeText = useWindowDimensions().fontScale >= 1.5;
+  const linked =
+    linkedText === undefined ? null : (
+      <Text
+        className="min-w-0 flex-shrink text-xs text-foreground-muted"
+        numberOfLines={largeText ? undefined : 1}
+      >
+        {linkedText}
+      </Text>
+    );
   const gt = useGT();
   const m = useMessages();
   const isRetrying =
@@ -404,7 +438,9 @@ function CloudEnvironmentRowShell(props: {
           >
             {props.label}
           </Text>
+          {largeText ? null : linked}
         </View>
+        {largeText ? linked : null}
         {props.connectionError ? (
           <Text
             aria-hidden
