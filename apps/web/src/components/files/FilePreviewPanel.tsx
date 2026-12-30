@@ -127,6 +127,7 @@ import { breadcrumbPathOf, retainedBreadcrumbTrail, trailChildOf } from "./fileP
 import { ChunkedMarkdown } from "./ChunkedMarkdown";
 import { markdownPieces } from "./markdownPieces";
 import { createPositionMemory, PreviewPositionKey, previewPositionKey } from "./previewPosition";
+import { lineInViewer } from "./viewerLine";
 import {
   type FileCommentAnnotationEntry,
   type FileCommentAnnotationGroup,
@@ -874,7 +875,10 @@ function useFileLineReveal(
       cancelPendingReveal();
       // A rebuilt view estimates its wrapped line heights again, so save the line, not the offset.
       if (scrollContainer && !restorePending) {
-        state.position = readingPosition(fileContainer, scrollContainer);
+        state.position =
+          (scroller === "codeView" && instance instanceof VirtualizedFile
+            ? lineInViewer(instance, fileContainer, scrollContainer.scrollTop)
+            : null) ?? readingPosition(fileContainer, scrollContainer);
       }
       // Starting the worker pool rebuilds the viewer right after its first render.
       if (
