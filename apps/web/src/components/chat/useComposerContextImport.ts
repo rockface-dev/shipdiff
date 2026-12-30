@@ -121,7 +121,11 @@ export function useComposerContextImport(input: {
   readonly pendingThreadImportsRef: RefObject<Map<string, number>>;
   readonly addComposerFilesToDraft: (
     files: ComposerFileAttachment[],
-    options?: { readonly allowDuplicates?: boolean; readonly addition?: AttachmentAddition },
+    options?: {
+      readonly allowDuplicates?: boolean;
+      readonly appendReference?: false;
+      readonly addition?: AttachmentAddition;
+    },
   ) => {
     readonly committedIds: ReadonlyArray<string>;
   };
@@ -355,7 +359,8 @@ export function useComposerContextImport(input: {
     } else {
       const { committedIds } = addComposerFilesToDraft(
         [{ type: "file", id: localId, ...metadata, file }],
-        { allowDuplicates: heldDifferentBytes, addition },
+        // The pasted text brings the chip: one written here first would push out the words before it.
+        { allowDuplicates: heldDifferentBytes, appendReference: false, addition },
       );
       if (!committedIds.includes(localId))
         fail(m(msg("The draft rejected this attachment (duplicate or attachment limit reached).")));
