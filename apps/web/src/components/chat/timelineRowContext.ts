@@ -126,6 +126,8 @@ export interface TimelineRowActivityState {
   isRevertingCheckpoint: boolean;
   awaitingUser: boolean;
   isPreparingWorktree: boolean;
+  /** A sent message the server has not confirmed, while the connection to it is gone. */
+  isAwaitingConnection: boolean;
   providerStartingLabel: string | null;
   providerStarting: NonNullable<ThreadRunSummary["providerStarting"]> | null;
   latestRunId: RunId | null;
