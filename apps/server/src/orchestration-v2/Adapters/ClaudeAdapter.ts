@@ -4585,6 +4585,8 @@ export interface ClaudeRuntimeQueryPolicy {
   readonly allowedTools?: ReadonlyArray<string>;
   readonly allowDangerouslySkipPermissions?: true;
   readonly installPermissionCallback: boolean;
+  /** Full access was asked for, but the check that allows bypass failed. */
+  readonly bypassUnconfirmed?: true;
 }
 
 const CLAUDE_BYPASS_FULLY_AVAILABLE: ClaudeBypassAvailability = {
@@ -7867,22 +7869,39 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           null;
         const queryPolicyForTurn = Effect.fnUntraced(function* (
           turnInput: ProviderAdapter.ProviderAdapterTurnInput,
-        ) {
+          nativeThreadId: string,
+        ): Effect.fn.Return<ClaudeRuntimeQueryPolicy> {
           if (
             permissionModeForClaudeRuntimePolicy(turnInput.runtimePolicy) !== "bypassPermissions"
           ) {
             return claudeRuntimeQueryPolicyForRuntimePolicy(turnInput.runtimePolicy);
           }
+          const unconfirmed: ClaudeRuntimeQueryPolicy = {
+            ...claudeRuntimeQueryPolicyForRuntimePolicy(turnInput.runtimePolicy, {
+              bypassDisabled: true,
+              autoDisabled: false,
+            }),
+            bypassUnconfirmed: true,
+          };
           const cwd = turnInput.runtimePolicy.cwd;
           if (bypassCache === null || bypassCache.cwd !== cwd) {
             const resolved = yield* resolveBypassAvailability(cwd).pipe(Effect.option);
-            if (Option.isNone(resolved)) {
-              return claudeRuntimeQueryPolicyForRuntimePolicy(turnInput.runtimePolicy, {
-                bypassDisabled: true,
-                autoDisabled: false,
-              });
-            }
+            if (Option.isNone(resolved)) return unconfirmed;
             bypassCache = { cwd, availability: resolved.value };
+          }
+          // A check that works again must not end the work of a process it once lowered:
+          // that process keeps asking until its work is done.
+          const live = yield* Ref.get(queryContext);
+          if (
+            !bypassCache.availability.bypassDisabled &&
+            live?.queryPolicy.bypassUnconfirmed === true &&
+            live.nativeThreadId === nativeThreadId &&
+            !hasClaudeQueryEnded(live) &&
+            ((yield* liveProcessRunsBackgroundWork(live)) ||
+              openAppToolCalls.size > 0 ||
+              (yield* owedWakeTasksForNativeThread(nativeThreadId)).length > 0)
+          ) {
+            return unconfirmed;
           }
           return claudeRuntimeQueryPolicyForRuntimePolicy(
             turnInput.runtimePolicy,
@@ -17222,7 +17241,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         const openQuery = Effect.fnUntraced(function* (
           turnInput: ProviderAdapter.ProviderAdapterTurnInput,
           nativeThreadId: string,
-          queryPolicy: Effect.Success<ReturnType<typeof queryPolicyForTurn>>,
+          queryPolicy: ClaudeRuntimeQueryPolicy,
         ) {
           let mcpSession = yield* mcpSessions.read(turnInput.threadId);
           if (mcpSession?.refreshGatewayTools && !isClaudeProviderContinuationTurn(turnInput)) {
@@ -18094,7 +18113,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             const [skills, queryPolicy] = yield* Effect.all(
               [
                 needsSkillsBeforeMessage ? loadTurnSkills : Effect.undefined,
-                queryPolicyForTurn(turnInput),
+                queryPolicyForTurn(turnInput, nativeThreadId),
               ],
               { concurrency: "unbounded" },
             );
