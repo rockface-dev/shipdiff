@@ -909,14 +909,7 @@ it.live("a revert keeps the user's files around and in submodules also without a
         yield* write(`${folder}own/new.txt`, "mine\n");
         yield* write(`${folder}${folder === "" ? "app.py" : "a.txt"}`, "mine\n");
       }
-      // As on a machine too busy for it.
-      const common = (yield* git("rev-parse", "--path-format=absolute", "--git-common-dir")).trim();
-      const lock = `${common}/${yield* startRef(2)}.lock`;
-      yield* fs.makeDirectory(lock.slice(0, lock.lastIndexOf("/")), { recursive: true });
-      yield* fs.writeFileString(lock, "");
-      const turn = yield* send(scope, 2);
-      yield* fs.remove(lock);
-      assert.notInclude(yield* git("for-each-ref"), "-start");
+      const turn = yield* sendWithoutSnapshot(git, scope, 2);
       for (const folder of folders) {
         yield* write(`${folder}turn.txt`, "turn\n");
         yield* write(`${folder}${folder === "" ? "both.py" : "both.txt"}`, "turn\n");
@@ -931,6 +924,347 @@ it.live("a revert keeps the user's files around and in submodules also without a
         assert.isFalse(yield* fs.exists(`${cwd}/${folder}turn.txt`));
         assert.notInclude(yield* git("-C", `./${folder}`, "for-each-ref"), "before-turn");
       }
+    }),
+  ),
+);
+
+/** Sends a message that gets no snapshot, as on a machine too busy for it. */
+const sendWithoutSnapshot = Effect.fnUntraced(function* (
+  git: (...args: ReadonlyArray<string>) => Effect.Effect<string>,
+  scope: ReturnType<typeof makeCheckpointScope>,
+  ordinal: number,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const common = (yield* git("rev-parse", "--path-format=absolute", "--git-common-dir")).trim();
+  const lock = `${common}/${yield* startRef(ordinal)}.lock`;
+  yield* fs.makeDirectory(lock.slice(0, lock.lastIndexOf("/")), { recursive: true });
+  yield* fs.writeFileString(lock, "");
+  const turn = yield* send(scope, ordinal);
+  yield* fs.remove(lock);
+  assert.notInclude(yield* git("for-each-ref"), "-start");
+  return turn;
+});
+
+/** A folder with the submodules `lib` and `tööl box`. */
+const withLibraries = <A, E, R>(
+  use: (at: {
+    readonly cwd: string;
+    readonly scope: ReturnType<typeof makeCheckpointScope>;
+    readonly library: string;
+    readonly git: (...args: ReadonlyArray<string>) => Effect.Effect<string>;
+    readonly write: (file: string, contents: string) => Effect.Effect<void>;
+    readonly text: (file: string) => Effect.Effect<string>;
+  }) => Effect.Effect<A, E, R>,
+) =>
+  withWorktree(({ cwd, repoDir, scope, git, write }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const library = `${repoDir}/../library`;
+      const identity = ["-c", "user.name=Test", "-c", "user.email=test@example.test"];
+      yield* git("init", "-b", "main", library);
+      for (const file of ["a.txt", "both.txt", "locked.txt"]) {
+        yield* fs.writeFileString(`${library}/${file}`, "start\n");
+      }
+      yield* git("-C", library, "add", ".");
+      yield* git("-C", library, ...identity, "commit", "-m", "library");
+      const add = ["-c", "protocol.file.allow=always", "submodule", "add", library];
+      for (const name of ["lib", "tööl box"]) yield* git(...add, name);
+      yield* write("apps/web/notes.txt", "start\n");
+      yield* git("add", ".");
+      yield* git("commit", "-m", "with libraries");
+      const text = (file: string) => fs.readFileString(`${cwd}/${file}`).pipe(Effect.orDie);
+      yield* use({ cwd, scope, library, git, write, text });
+    }),
+  );
+
+it.live.each(["", "lib/"])(
+  "a clone that the turn added to Git in '%s' does not take the user's edits along",
+  (around) =>
+    withLibraries(({ cwd, scope, library, git, write, text }) =>
+      Effect.gen(function* () {
+        yield* capture(scope, 1);
+        const both = ["both.py", "lib/both.txt", "tööl box/both.txt"];
+        const mine = ["app.py", "lib/a.txt", "lib/locked.txt", "tööl box/a.txt"];
+        for (const file of mine) yield* write(file, "mine\n");
+        const turn = yield* sendWithoutSnapshot(git, scope, 2);
+        for (const file of both) yield* write(file, "turn\n");
+        yield* git("clone", library, `${around}vendor/x`);
+        yield* git("-C", `./${around}`, "add", "-A");
+        // Nobody can read it now, so no snapshot has it.
+        yield* Effect.promise(() => NodeFSP.chmod(`${cwd}/lib/locked.txt`, 0o000));
+        yield* rewindTo(scope, 1, turn);
+        yield* Effect.promise(() => NodeFSP.chmod(`${cwd}/lib/locked.txt`, 0o644));
+        for (const file of mine) assert.equal(yield* text(file), "mine\n", file);
+        assert.equal(yield* text("both.py"), "start\n");
+        // Git lists no submodule beside the clone, so they are left alone, with the turn's edits.
+        const inSubmodules = around === "" ? "turn\n" : "start\n";
+        assert.equal(yield* text("lib/both.txt"), inSubmodules);
+        assert.equal(yield* text("tööl box/both.txt"), inSubmodules);
+      }),
+    ),
+);
+
+it.live.each(["a .gitmodules", "none"])(
+  "a worktree of another thread that the turn added to Git is not touched, with %s",
+  (names) =>
+    withLibraries(({ scope, git, write, text }) =>
+      Effect.gen(function* () {
+        if (names === "none") {
+          yield* git("rm", "-f", "lib", "tööl box");
+          yield* git("rm", "-f", ".gitmodules");
+        }
+        const other = ".agent/worktrees/other";
+        yield* git("worktree", "add", "-b", "other", other);
+        yield* write(`${other}/both.py`, "theirs\n");
+        yield* write(`${other}/new.txt`, "theirs\n");
+        yield* git("add", "-A");
+        yield* git("commit", "-m", "turn");
+        // It shares its refs with the folder around it.
+        const { ref } = yield* capture(scope, 1);
+        const saved = yield* git("ls-tree", "-r", "--name-only", ref);
+        assert.include(saved, other);
+        assert.notInclude(saved, "new.txt");
+        yield* write("app.py", "mine\n");
+        const turn = yield* sendWithoutSnapshot(git, scope, 2);
+        yield* write("both.py", "turn\n");
+        yield* rewindTo(scope, 1, turn);
+        assert.equal(yield* text("app.py"), "mine\n");
+        assert.equal(yield* text("both.py"), "start\n");
+        assert.equal(yield* text(`${other}/both.py`), "theirs\n");
+        assert.equal(yield* text(`${other}/new.txt`), "theirs\n");
+      }),
+    ),
+);
+
+it.live("a rewind does not follow a link to a checkout elsewhere in a submodule's place", () =>
+  withLibraries(({ cwd, scope, library, git, write, text }) =>
+    Effect.gen(function* () {
+      yield* git("clone", library, "../outside");
+      const refs = yield* git("-C", "../outside", "for-each-ref");
+      yield* Effect.promise(() => NodeFSP.rm(`${cwd}/lib`, { recursive: true }));
+      yield* Effect.promise(() => NodeFSP.symlink("../outside", `${cwd}/lib`));
+      yield* capture(scope, 1);
+      yield* write("app.py", "mine\n");
+      const turn = yield* sendWithoutSnapshot(git, scope, 2);
+      yield* write("both.py", "turn\n");
+      for (const file of ["a.txt", "new.txt"]) yield* write(`../outside/${file}`, "theirs\n");
+      yield* rewindTo(scope, 1, turn);
+      assert.equal(yield* text("app.py"), "mine\n");
+      assert.equal(yield* text("both.py"), "start\n");
+      for (const file of ["a.txt", "new.txt"]) {
+        assert.equal(yield* text(`../outside/${file}`), "theirs\n");
+      }
+      assert.equal(yield* git("-C", "../outside", "for-each-ref"), refs);
+    }),
+  ),
+);
+
+it.live("a clone that the turn added elsewhere does not matter to a folder of the repository", () =>
+  withLibraries(({ cwd, scope: whole, library, git, write, text }) =>
+    Effect.gen(function* () {
+      const scope = { ...whole, cwd: `${cwd}/apps/web` };
+      yield* capture(scope, 1);
+      yield* write("apps/web/notes.txt", "mine\n");
+      const turn = yield* sendWithoutSnapshot(git, scope, 2);
+      yield* write("apps/web/turn.txt", "turn\n");
+      yield* git("clone", library, "lib/vendor/x");
+      yield* git("-C", "lib", "add", "-A");
+      yield* rewindTo(scope, 1, turn);
+      assert.equal(yield* text("apps/web/notes.txt"), "mine\n");
+    }),
+  ),
+);
+
+it.live("a submodule that the turn took out of Git keeps the user's edits", () =>
+  withLibraries(({ scope, git, write, text }) =>
+    Effect.gen(function* () {
+      yield* capture(scope, 1);
+      yield* write("lib/a.txt", "mine\n");
+      const turn = yield* sendWithoutSnapshot(git, scope, 2);
+      yield* write("both.py", "turn\n");
+      yield* git("rm", "--cached", "-f", "lib");
+      yield* rewindTo(scope, 1, turn);
+      assert.equal(yield* text("both.py"), "start\n");
+      assert.include(yield* git("ls-files", "--stage", "lib"), "160000");
+      assert.equal(yield* text("lib/a.txt"), "mine\n");
+    }),
+  ),
+);
+
+it.live("a submodule that the turn removed comes back with what the user had in it", () =>
+  withLibraries(({ cwd, scope, git, write, text }) =>
+    Effect.gen(function* () {
+      yield* git("config", "submodule.recurse", "true");
+      yield* write("lib/a.txt", "mine\n");
+      yield* write("lib/new.txt", "mine\n");
+      yield* capture(scope, 1);
+      yield* write("app.py", "mine\n");
+      const turn = yield* sendWithoutSnapshot(git, scope, 2);
+      yield* Effect.promise(() => NodeFSP.rm(`${cwd}/lib`, { recursive: true }));
+      yield* rewindTo(scope, 1, turn);
+      assert.equal(yield* text("app.py"), "mine\n");
+      assert.equal(yield* text("lib/a.txt"), "mine\n");
+      assert.equal(yield* text("lib/new.txt"), "mine\n");
+    }),
+  ),
+);
+
+it.live.each([
+  { name: "adds one", moved: "", recurse: "false" },
+  { name: "moves one", moved: "moved", recurse: "false" },
+  { name: "moves one and adds another there", moved: "moved", recurse: "true", another: true },
+  // Both folders have one Git folder then, which works in the one that came back.
+  { name: "moves one, and Git brings it back", moved: "tööl box", recurse: "true" },
+])(
+  "submodules keep the user's edits when the turn commits that it $name",
+  ({ moved, recurse, another }) =>
+    withLibraries(({ scope, library, git, write, text }) =>
+      Effect.gen(function* () {
+        yield* git("config", "submodule.recurse", recurse);
+        yield* capture(scope, 1);
+        for (const file of ["lib/a.txt", "tööl box/a.txt"]) yield* write(file, "mine\n");
+        const turn = yield* sendWithoutSnapshot(git, scope, 2);
+        for (const file of ["lib/both.txt", "tööl box/both.txt"]) yield* write(file, "turn\n");
+        const add = [
+          "-c",
+          "protocol.file.allow=always",
+          "submodule",
+          "add",
+          "--name",
+          "new",
+          library,
+        ];
+        if (moved !== "") yield* git("mv", "tööl box", "moved");
+        if (moved === "") yield* git(...add, "new");
+        else if (another) yield* git(...add, "tööl box");
+        yield* git("commit", "-m", "turn");
+        yield* rewindTo(scope, 1, turn);
+        for (const folder of ["lib", moved === "" ? "tööl box" : moved]) {
+          assert.equal(yield* text(`${folder}/a.txt`), "mine\n", folder);
+          assert.equal(yield* text(`${folder}/both.txt`), "start\n", folder);
+          assert.notInclude(yield* git("-C", folder, "for-each-ref"), "before-turn", folder);
+        }
+      }),
+    ),
+);
+
+// Both paths have one Git folder, and one path lies in the other or is hidden by a link.
+it.live.each([
+  { name: "up", from: "deep/core", over: "deep", now: "deep/core", recurse: "true" },
+  { name: "up, and stays there", from: "deep/core", over: "deep", now: "deep", recurse: "false" },
+  // The old folder holds the moved one, so it is left alone and the edits are in the moved one.
+  { name: "down", from: "deep", over: "deep/core", now: "deep/core", recurse: "true" },
+  { name: "down, and stays", from: "deep", over: "deep/core", now: "deep/core", recurse: "false" },
+  { name: "to a link's place", from: "third/x", over: "link/x", now: "third/x", recurse: "true" },
+])("a submodule that the turn moved $name keeps the user's edits", ({ from, over, now, recurse }) =>
+  withLibraries(({ cwd, scope, library, git, write, text }) =>
+    Effect.gen(function* () {
+      yield* git("config", "submodule.recurse", recurse);
+      yield* git("-c", "protocol.file.allow=always", "submodule", "add", library, from);
+      yield* write(`${from}/core/own.txt`, "start\n");
+      yield* Effect.promise(() => NodeFSP.symlink("third", `${cwd}/link`));
+      yield* git("add", "-A");
+      yield* git("commit", "-m", "with another library");
+      yield* capture(scope, 1);
+      yield* write(`${from}/a.txt`, "mine\n");
+      const turn = yield* sendWithoutSnapshot(git, scope, 2);
+      yield* write(`${from}/both.txt`, "turn\n");
+      yield* git("mv", from, "tmp");
+      if (over === "link/x") yield* git("rm", "link");
+      yield* Effect.promise(() => NodeFSP.rm(`${cwd}/deep`, { recursive: true, force: true }));
+      const parent = over.includes("/") ? over.slice(0, over.indexOf("/")) : ".";
+      yield* Effect.promise(() => NodeFSP.mkdir(`${cwd}/${parent}`, { recursive: true }));
+      yield* git("mv", "tmp", over);
+      yield* git("commit", "-m", "turn");
+      yield* rewindTo(scope, 1, turn);
+      assert.equal(yield* text(`${now}/a.txt`), "mine\n");
+      assert.equal(yield* text(`${now}/both.txt`), "start\n");
+    }),
+  ),
+);
+
+it.live.each(["taken apart", "moved"])(
+  "a submodule in one that was %s keeps the user's edits",
+  (what) =>
+    withLibraries(({ cwd, scope, library, git, write, text }) =>
+      Effect.gen(function* () {
+        yield* git("config", "submodule.recurse", "true");
+        const inLib = ["-C", "lib", "-c", "user.name=Test", "-c", "user.email=test@example.test"];
+        const add = ["-c", "protocol.file.allow=always", "submodule", "add", library, "inner"];
+        yield* git(...inLib, ...add);
+        yield* git(...inLib, "commit", "-m", "with another one");
+        yield* git("commit", "-a", "-m", "with another one");
+        yield* capture(scope, 1);
+        for (const file of ["app.py", "lib/inner/a.txt"]) yield* write(file, "mine\n");
+        const turn = yield* sendWithoutSnapshot(git, scope, 2);
+        if (what === "moved") yield* git("mv", "lib", "moved");
+        else yield* Effect.promise(() => NodeFSP.rm(`${cwd}/lib/.git`));
+        yield* rewindTo(scope, 1, turn);
+        assert.equal(yield* text("app.py"), "mine\n");
+        assert.equal(yield* text("lib/inner/a.txt"), "mine\n");
+      }),
+    ),
+);
+
+it.live.each(["nothing, in a commit", "files", "a file", "a link"])(
+  "a submodule that the turn replaced by %s comes back with what the user had in it",
+  (what) =>
+    withLibraries(({ cwd, scope, library, git, write, text }) =>
+      Effect.gen(function* () {
+        yield* git("config", "submodule.recurse", "true");
+        yield* git("clone", library, "../outside");
+        yield* write("lib/a.txt", "mine\n");
+        yield* write("lib/new.txt", "mine\n");
+        yield* capture(scope, 1);
+        yield* write("app.py", "mine\n");
+        const turn = yield* sendWithoutSnapshot(git, scope, 2);
+        yield* git("rm", "-f", "lib");
+        yield* Effect.promise(() => NodeFSP.rm(`${cwd}/lib`, { recursive: true, force: true }));
+        if (what === "a file") {
+          yield* write("lib", "turn\n");
+        } else if (what === "a link") {
+          yield* Effect.promise(() => NodeFSP.symlink("../outside", `${cwd}/lib`));
+        } else if (what === "files") {
+          for (const file of ["a.txt", "turn.txt"]) yield* write(`lib/${file}`, "turn\n");
+        } else yield* git("commit", "-m", "turn");
+        yield* rewindTo(scope, 1, turn);
+        assert.equal(yield* text("app.py"), "mine\n");
+        assert.equal(yield* text("lib/a.txt"), "mine\n");
+        assert.equal(yield* text("lib/new.txt"), "mine\n");
+        assert.notInclude(yield* git("-C", "lib", "status", "--short"), "turn.txt");
+        assert.equal(yield* git("-C", "../outside", "status", "--short"), "");
+      }),
+    ),
+);
+
+it.live("a submodule left alone gets nothing from what an earlier rewind left in it", () =>
+  withLibraries(({ cwd, scope, library, git, write, text }) =>
+    Effect.gen(function* () {
+      yield* git("config", "submodule.recurse", "true");
+      const inLib = ["-C", "lib", "-c", "user.name=Test", "-c", "user.email=test@example.test"];
+      yield* git(
+        ...inLib,
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        library,
+        "inner",
+      );
+      yield* git(...inLib, "commit", "-m", "with another one");
+      const { ref } = yield* capture(scope, 1);
+      const left = ref.replace(/ordinal\/1$/, "pre-rewind-before-turn");
+      yield* git(...inLib, "update-ref", left, "HEAD");
+      yield* git(...inLib, "reset", "--hard", "HEAD~1");
+      yield* Effect.promise(() => NodeFSP.rm(`${cwd}/lib/inner`, { recursive: true, force: true }));
+      yield* write("app.py", "mine\n");
+      const turn = yield* sendWithoutSnapshot(git, scope, 2);
+      yield* write("both.py", "turn\n");
+      yield* git("rm", "--cached", "-f", "lib");
+      yield* rewindTo(scope, 1, turn);
+      assert.equal(yield* text("app.py"), "mine\n");
+      assert.equal(yield* text("both.py"), "start\n");
+      assert.notInclude(yield* Effect.promise(() => NodeFSP.readdir(`${cwd}/lib`)), "inner");
     }),
   ),
 );

@@ -76,6 +76,7 @@ import {
 } from "./gitIndexStat.ts";
 import * as CheckpointTargetedRestore from "./checkpointTargetedRestore.ts";
 import { findEnvFilesToKeep, isEnvFile, KEEP_ENV_FILES } from "./restoreKeepsEnv.ts";
+import { listDecided } from "./decidedSubmodules.ts";
 import * as RestoreKeepsUnreadable from "./restoreKeepsUnreadable.ts";
 import { releaseIndexLock } from "./gitIndexLock.ts";
 import { indexRefreshCreatedAt } from "./gitIndexRefreshCopy.ts";
@@ -3602,7 +3603,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     function* (
       cwd: string,
       source: string,
-      checkpointRef: string,
+      submoduleRef: (cwd: string) => string | undefined,
       excludePaths: ReadonlyArray<string> = [],
     ): Effect.fn.Return<void, VcsError> {
       const operation = "GitVcsDriver.checkpoints.repopulateSubmodules";
@@ -3660,12 +3661,14 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         const entry = fullPath.slice(prefix.length);
         if (excludePaths.some((folder) => `${entry}/`.startsWith(`${folder}/`))) continue;
         const checkout = path.join(cwd, entry);
+        const checkpointRef = submoduleRef(checkout);
         yield* Effect.gen(function* () {
           if (yield* fileSystem.exists(path.join(checkout, ".git"))) {
             // A submodule's own checkpoint names the commits of the ones nested in it. One without
             // a checkpoint keeps its files, and its HEAD still records the nested commits.
-            const captured = yield* resolveCheckpointCommit(checkout, checkpointRef);
-            return yield* repopulateSubmodules(checkout, captured ?? "HEAD", checkpointRef);
+            const captured =
+              checkpointRef && (yield* resolveCheckpointCommit(checkout, checkpointRef));
+            return yield* repopulateSubmodules(checkout, captured || "HEAD", submoduleRef);
           }
           // Without a local clone, Git would fail and leave a broken .git file behind.
           const clone = path.join(gitDir, "modules", name);
@@ -3676,6 +3679,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             (yield* fileSystem.exists(checkout)) &&
             (yield* fileSystem.readDirectory(checkout)).length > 0
           ) {
+            if (checkpointRef === undefined) return;
             const captured = yield* execute({
               operation,
               cwd,
@@ -4263,6 +4267,9 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     restoreCheckpoint: Effect.fn("GitVcsDriver.checkpoints.restoreCheckpoint")(function* (asked) {
       const operation = "GitVcsDriver.checkpoints.restoreCheckpoint";
       const { cwd, checkpointRef, unreadableIn = asked.currentCheckpointRef } = asked;
+      const { submodules: decided } = asked;
+      const submoduleRef = (folder: string) =>
+        decided === undefined ? checkpointRef : decided.get(folder)?.checkpointRef;
       const skipped = yield* RestoreKeepsUnreadable.findSkippedToKeep(
         fileSystem,
         cwd,
@@ -4403,37 +4410,36 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       ];
       const restoreSubmodules = Effect.fnUntraced(function* (submoduleRecurse: boolean) {
         if (submoduleRecurse) {
-          yield* repopulateSubmodules(
-            input.cwd,
-            commitOid,
-            input.checkpointRef,
-            input.excludePaths,
-          ).pipe(
+          yield* repopulateSubmodules(input.cwd, commitOid, submoduleRef, input.excludePaths).pipe(
             Effect.catch((cause) =>
               Effect.logWarning("submodule checkout restore failed", { cwd: input.cwd, cause }),
             ),
           );
         }
-        if (!(yield* hasGitlinks(input.cwd))) return;
+        if (decided === undefined && !(yield* hasGitlinks(input.cwd))) return;
         // A submodule without this ref was not captured, and restoring it to HEAD would lose edits.
         // The root is already restored, so a failing submodule must not hide that from the caller.
-        yield* listSubmodules(input.cwd).pipe(
+        yield* (decided ? listDecided(cwd, decided) : listSubmodules(input.cwd)).pipe(
           Effect.flatMap((submodules) =>
             Effect.forEach(
               submodules,
-              (cwd) =>
-                checkpoints
-                  .restoreCheckpoint({
-                    cwd,
-                    checkpointRef: input.checkpointRef,
-                    unreadableIn,
-                    fallbackToHead: false,
-                  })
-                  .pipe(
-                    Effect.catch((cause) =>
-                      Effect.logWarning("submodule checkpoint restore failed", { cwd, cause }),
-                    ),
+              (cwd) => {
+                const whenBack = decided?.get(cwd)?.whenBack;
+                return (whenBack ?? Effect.succeed(submoduleRef(cwd) ?? checkpointRef)).pipe(
+                  Effect.flatMap((checkpointRef) =>
+                    checkpoints.restoreCheckpoint({
+                      cwd,
+                      checkpointRef,
+                      unreadableIn,
+                      submodules: whenBack ? undefined : decided,
+                      fallbackToHead: false,
+                    }),
                   ),
+                  Effect.catch((cause) =>
+                    Effect.logWarning("submodule checkpoint restore failed", { cwd, cause }),
+                  ),
+                );
+              },
               { discard: true },
             ),
           ),

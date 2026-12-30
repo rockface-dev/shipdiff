@@ -10,6 +10,7 @@ import type {
   VcsListWorkspaceFilesResult,
   VcsRepositoryIdentity,
 } from "@t3tools/contracts/vcs";
+import type { DecidedSubmodules } from "./decidedSubmodules.ts";
 import * as VcsProcess from "./VcsProcess.ts";
 
 export const CHECKPOINT_REFS_PREFIX = "refs/t3/orchestration-v2/checkpoints";
@@ -79,6 +80,8 @@ export interface VcsRestoreCheckpointInput {
   readonly currentCheckpointRef?: CheckpointRef;
   /** A snapshot of the workspace as it is now, for what it could not read. Default: the one above. */
   readonly unreadableIn?: CheckpointRef | undefined;
+  /** Default: each that Git lists goes back to the same checkpoint. */
+  readonly submodules?: DecidedSubmodules | undefined;
   /** Read-only workspace probe collected under the same lock by `prepareRestore`. */
   readonly prepared?: VcsPreparedRestore;
 }
