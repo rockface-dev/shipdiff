@@ -196,13 +196,14 @@ export function keepUntilAnswered<
           input: {
             ...target.input,
             onSent: () => {
-              saveWaitingMessage(
+              const written = saveWaitingMessage(
                 message.messageId,
                 threadRef,
                 registry.get(threadStateAtom(threadRef)),
               );
               void holdMessage(message.messageId, () => answered.given);
-              onSent();
+              // Storage that refuses it leaves the message to the saved draft until the answer.
+              if (written) onSent();
             },
           },
         } as W)
@@ -383,12 +384,15 @@ async function takeBackOnArrival(
   if (place !== undefined) readDrafts().clearComposerContent(place);
 }
 
-/** Offers the text for copying until the person copied it, closed the notice, or it arrived. */
+/**
+ * Offers the text for copying until the person copied it, closed the notice, or it arrived. A notice
+ * that cannot tell also ends with the first answer that can, and returns it.
+ */
 async function offerCopy(
   waiting: WaitingMessage,
   threadStateAtom: ThreadStateAtom,
   answer: Answer,
-): Promise<void> {
+): Promise<Answer | null> {
   const text = waiting.draft.prompt;
   const m = await getMessages();
   const closed = makeSignal();
@@ -401,7 +405,7 @@ async function offerCopy(
           : m(msg("Message may not have been sent")),
       description:
         answer === "no-thread"
-          ? m(msg("This thread is no longer available"))
+          ? [m(msg("This thread is no longer available")), text.trim()].filter(Boolean).join(": ")
           : answer === "missing"
             ? m(msg("Your new draft was kept. Copy the failed message to send it again."))
             : text,
@@ -427,33 +431,35 @@ async function offerCopy(
   const watched = makeSignal();
   void closed.given.then(watched.give);
   const timer = answer === "no-thread" ? setTimeout(watched.give, LATE_ARRIVAL_MS) : undefined;
-  const arrived = await nextAnswer(
+  const later = await nextAnswer(
     waiting,
     threadStateAtom,
-    (next) => next === "arrived",
+    (next) => next === "arrived" || (answer === "unknown" && next !== "unknown"),
     watched.given,
   );
   clearTimeout(timer);
-  if (arrived !== null) toastManager.close(toastId);
+  if (later !== null) toastManager.close(toastId);
   else await closed.given;
+  return later;
 }
 
 async function giveBack(messageId: MessageId, threadStateAtom: ThreadStateAtom): Promise<void> {
   const waiting = readWaitingMessage(KEY_PREFIX + messageId);
   if (waiting === null) return;
-  const answer = await nextAnswer(waiting, threadStateAtom, () => true);
-  const isDraft = readDrafts().draftThreadsByThreadKey[waiting.draftKey] !== undefined;
-  const target =
-    answer === "missing" || answer === "archived" || (answer === "no-thread" && isDraft)
-      ? putBack(waiting)
-      : null;
-  if (target !== null) {
-    void takeBackOnArrival(waiting, threadStateAtom, target);
-    // Its field keeps it from here on. A reload while the notice stands must not put it back again.
-    forgetWaitingMessage(messageId);
-  }
-  if (answer === "archived" || (target === null && answer !== null && answer !== "arrived")) {
-    await offerCopy(waiting, threadStateAtom, answer);
+  let answer = await nextAnswer(waiting, threadStateAtom, () => true);
+  while (answer !== null && answer !== "arrived") {
+    const isDraft = readDrafts().draftThreadsByThreadKey[waiting.draftKey] !== undefined;
+    const target =
+      answer === "missing" || answer === "archived" || (answer === "no-thread" && isDraft)
+        ? putBack(waiting)
+        : null;
+    if (target !== null) {
+      void takeBackOnArrival(waiting, threadStateAtom, target);
+      // Its field keeps it from here on. A reload while the notice stands must not put it back again.
+      forgetWaitingMessage(messageId);
+      if (answer !== "archived") return;
+    }
+    answer = await offerCopy(waiting, threadStateAtom, answer);
   }
   forgetWaitingMessage(messageId);
 }
