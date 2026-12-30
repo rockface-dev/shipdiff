@@ -73,6 +73,7 @@ import {
   setComposerDraftText,
   waitForComposerDraftsLoaded,
 } from "./composerDrafts.ts";
+import { keepDiscardedEdit } from "./discardedEdit.ts";
 import { environmentCatalog } from "./environments.ts";
 import { appAtomRegistry } from "./registry.ts";
 import {
@@ -430,7 +431,7 @@ function exitQueuedRunEdit(ref: ThreadRef, edit: QueuedRunEdit) {
     threadDraftEmpty:
       (recoveredText.trim() !== "" || attachments.length > 0 || pasting) && threadDraftEmpty,
   });
-  if (exit !== "clean") {
+  if (exit !== "clean" && !(exit === "discarded" && keepDiscardedEdit(key, draft.text))) {
     setComposerNotice(ref, {
       text:
         exit === "kept"

@@ -1,5 +1,5 @@
 import { useGT } from "gt-react-native";
-import { useEffect } from "react";
+import { type ReactNode, useEffect } from "react";
 import { AccessibilityInfo, Platform, Pressable, View } from "react-native";
 
 import { cn } from "../../lib/cn";
@@ -32,6 +32,7 @@ export function Notice(props: {
   readonly icon?: AppSymbolName;
   readonly iconTone?: "default" | "danger";
   readonly floating?: boolean;
+  readonly action?: ReactNode;
   readonly onDismiss?: () => void;
   readonly dismissLabel?: string;
 }) {
@@ -70,6 +71,7 @@ export function Notice(props: {
           {props.message}
         </AppText>
       </View>
+      {props.action}
       {props.onDismiss ? (
         <Pressable
           accessibilityRole="button"
