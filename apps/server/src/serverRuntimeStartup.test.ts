@@ -64,6 +64,7 @@ import * as Sqlite from "./persistence/Sqlite.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 import * as PreviewAgentActivity from "./preview/PreviewAgentActivity.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
+import * as HostResources from "./resourceTelemetry/HostResources.ts";
 import * as ProjectEnrichmentService from "./project/ProjectEnrichmentService.ts";
 import * as ProjectFaviconResolver from "./project/ProjectFaviconResolver.ts";
 import * as ManagedProjectFolders from "./project/ManagedProjectFolders.ts";
@@ -453,6 +454,14 @@ const layerStartupDependencies = (options: {
       }),
     ),
     layerTestAnalytics,
+    Layer.succeed(
+      HostResources.HostResources,
+      HostResources.HostResources.of({
+        read: Effect.never,
+        pressure: Stream.never,
+        readPressure: Effect.never,
+      }),
+    ),
     ExternalLauncher.layer.pipe(Layer.provide(layerCoreBase)),
     Layer.succeed(
       HttpServer.HttpServer,
