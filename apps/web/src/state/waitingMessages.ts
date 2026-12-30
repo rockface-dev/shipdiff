@@ -4,7 +4,6 @@ import type { EnvironmentThreadState } from "@t3tools/client-runtime/state/threa
 import type { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
-import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import type * as Atom from "effect/reactivity/Atom";
 import { getMessages, msg } from "gt-react";
@@ -22,13 +21,15 @@ import {
   readStoredComposerDraftState,
   resolveComposerDraftKey,
   restoreFailedDraftThread,
+  saveDraftsNow,
   useComposerDraftStore,
 } from "../composerDraftStore";
 import { writeTextToClipboard } from "../hooks/useCopyToClipboard";
 import { keepPicturesWithoutBytes, recordEveryPicture } from "../lib/keptPictures";
+import { NOT_CONTENT, sentContentOf } from "../lib/otherTabsDraft";
+import { WAITING_KEY_PREFIX as KEY_PREFIX } from "../lib/waitingDrafts";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 
-const KEY_PREFIX = "t3code:waiting-message:v1:";
 const KEEP_MS = 30 * 24 * 60 * 60_000;
 const LATE_ARRIVAL_MS = 2 * 60_000;
 /**
@@ -38,19 +39,15 @@ const LATE_ARRIVAL_MS = 2 * 60_000;
 const RELOAD_MS = 10_000;
 /** Characters that all waiting messages together may hold before a new one loses its pictures. */
 const MAX_WITH_PICTURES = 1_000_000;
-const NOT_CONTENT = new Set([
-  "modelSelectionByProvider",
-  "activeProvider",
-  "modelSelectionExplicit",
-  "runtimeMode",
-  "interactionMode",
-  "previewUrl",
-  "persistedAttachments",
-  "nonPersistedImageIds",
-  "movedFromDraftKey",
-]);
-/** Bytes, and where an upload went. Two tabs with the same message differ in them. */
-const STORED_WITH_CONTENT = new Set(["dataUrl", "screenshot", "attachmentId", "environmentId"]);
+/**
+ * Stands in a message's place for a moment before that goes, when a field shows the message again.
+ * One that just goes was answered. It is shorter than any message, so full storage takes it too.
+ */
+const BACK = JSON.stringify({ back: true });
+/** Messages that a field of this page shows again. Another tab that writes one down did not send it. */
+const shownAgain = new Set<MessageId>();
+/** Sends of this page that have not ended, by the field that a failed one comes back to. */
+const ownSends = new Map<string, Promise<void>>();
 
 type SavedDraft = ReturnType<typeof partializeComposerDraftStoreState>["draftsByThreadKey"][string];
 type ThreadStateAtom = (ref: ScopedThreadRef) => Atom.Atom<EnvironmentThreadState>;
@@ -103,6 +100,21 @@ function forgetWaitingMessage(messageId: MessageId): void {
   } catch {
     // It expires, and a message the server has is never shown.
   }
+}
+
+/** The message is in its field again, here and in every other tab whose field is empty. */
+function leaveToField(messageId: MessageId): void {
+  shownAgain.add(messageId);
+  // The saved draft has it before its entry goes. An older text there would pass for a newer one.
+  const saved = saveDraftsNow() === "saved";
+  try {
+    localStorage.setItem(KEY_PREFIX + messageId, BACK);
+  } catch {
+    // The other tabs stay as they are.
+  }
+  forgetWaitingMessage(messageId);
+  // Full storage has room again without the entry.
+  if (!saved) saveDraftsNow();
 }
 
 function savedFormOf(
@@ -188,7 +200,62 @@ function makeSignal<T = void>() {
   return { given, give };
 }
 
-/** Keeps what the composer sends in storage from the moment it leaves until the server answers. */
+/**
+ * Writes down what Enter just took out of the composer: the next text takes its place in the saved
+ * draft while its files upload. A page that finds both knows that it never left. The returned
+ * function ends that, for a failed message only once its field changes if another tab saved over it.
+ */
+export function keepFromEnter(
+  messageId: MessageId,
+  threadRef: ScopedThreadRef,
+  threadStateAtom: ThreadStateAtom,
+): () => void {
+  const ended = makeSignal();
+  // Before other tabs hear of the message: they wait for this one to let go of it.
+  void holdMessage(messageId, () => ended.given);
+  saveWaitingMessage(messageId, threadRef, appAtomRegistry.get(threadStateAtom(threadRef)));
+  const field = resolveComposerDraftKey(readDrafts(), threadRef) ?? composerTargetKey(threadRef);
+  const over = makeSignal();
+  ownSends.set(field, over.given);
+  return () => {
+    ownSends.delete(field);
+    over.give();
+    const waiting = readWaitingMessage(KEY_PREFIX + messageId);
+    if (waiting !== null && showsMessage(waiting)) {
+      if (isSavedOver(waiting)) return void forgetOnceChanged(waiting).then(ended.give);
+      leaveToField(messageId);
+    } else forgetWaitingMessage(messageId);
+    ended.give();
+  };
+}
+
+/**
+ * Keeps a message written down for as long as its field shows it. That is no edit of this tab, nor
+ * is a file of it that is uploaded again: what another tab saved in its place stays.
+ */
+async function forgetOnceChanged(waiting: WaitingMessage): Promise<void> {
+  const { draftKey, messageId } = waiting;
+  const changed = makeSignal();
+  let seen: unknown = null;
+  const look = () => {
+    const state = readDrafts();
+    if (state.draftsByThreadKey[draftKey] === seen) return;
+    seen = state.draftsByThreadKey[draftKey];
+    if (!showsMessage(waiting)) return changed.give();
+    const now = partializeComposerDraftStoreState(state).draftsByThreadKey[draftKey];
+    changeSavedDrafts((saved) => ({
+      ...saved,
+      draftsByThreadKey: withEntry(saved.draftsByThreadKey, draftKey, now),
+    }));
+  };
+  const stop = useComposerDraftStore.subscribe(look);
+  look();
+  await changed.given;
+  stop();
+  forgetWaitingMessage(messageId);
+}
+
+/** Writes the message down again when it leaves, and only then lets go of its saved draft. */
 export function keepUntilAnswered<
   W extends {
     readonly environmentId: EnvironmentId;
@@ -207,41 +274,30 @@ export function keepUntilAnswered<
       const { onSent, message, threadId } = target.input;
       if (onSent === undefined) return command.run(registry, target);
       const threadRef = scopeThreadRef(target.environmentId, threadId);
-      const answered = makeSignal();
-      return command
-        .run(registry, {
-          ...target,
-          input: {
-            ...target.input,
-            onSent: () => {
-              // Before other tabs hear of the message: they wait for this one to let go of it.
-              void holdMessage(message.messageId, () => answered.given);
-              const written = saveWaitingMessage(
-                message.messageId,
-                threadRef,
-                registry.get(threadStateAtom(threadRef)),
-              );
-              // Storage that refuses it leaves the message to the saved draft until the answer.
-              if (written) onSent();
-            },
+      return command.run(registry, {
+        ...target,
+        input: {
+          ...target.input,
+          onSent: () => {
+            const written = saveWaitingMessage(
+              message.messageId,
+              threadRef,
+              registry.get(threadStateAtom(threadRef)),
+            );
+            // Storage that refuses it leaves the message to the saved draft until the answer.
+            if (written) onSent();
           },
-        } as W)
-        .pipe(
-          Effect.ensuring(
-            Effect.sync(() => {
-              forgetWaitingMessage(message.messageId);
-              answered.give();
-            }),
-          ),
-        );
+        },
+      } as W);
     },
   };
 }
 
 /**
- * The same for a text that starts one thread per model. `starting` goes with each start and `done`
- * with each model that is through, also one that was skipped. `sent` ends once every start is
- * written down. Storage that refuses that leaves the text to the saved draft until `answered`.
+ * Keeps a text that starts one thread per model in storage until the server answers. `starting`
+ * goes with each start and `done` with each model that is through, also one that was skipped.
+ * `sent` ends once every start is written down. Storage that refuses that leaves the text to the
+ * saved draft until `answered`.
  */
 export function keepFanoutUntilAnswered<Model>(
   target: ComposerThreadTarget,
@@ -419,7 +475,11 @@ async function takeBackOnArrival(
         !hasPendingKeys(composerTargetKey(place)),
     );
   const over = makeSignal();
-  const timer = setTimeout(over.give, LATE_ARRIVAL_MS);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  // While the server is away nothing can arrive, so the time starts with its first answer.
+  void nextAnswer(waiting, threadStateAtom, () => true, over.given).then((answer) => {
+    if (answer !== null) timer = setTimeout(over.give, LATE_ARRIVAL_MS);
+  });
   const stop = useComposerDraftStore.subscribe(() => {
     if (findGiven() === undefined) over.give();
   });
@@ -429,11 +489,15 @@ async function takeBackOnArrival(
     (answer) => answer === "arrived",
     over.given,
   );
+  over.give();
   clearTimeout(timer);
   stop();
   const place = arrived === null ? undefined : findGiven();
   if (place !== undefined) readDrafts().clearComposerContent(place);
 }
+
+const isDraft = ({ draftKey }: WaitingMessage) =>
+  readDrafts().draftThreadsByThreadKey[draftKey] !== undefined;
 
 /**
  * Offers the text for copying until the person copied it, closed the notice, or it arrived. A notice
@@ -443,23 +507,38 @@ async function offerCopy(
   waiting: WaitingMessage,
   threadStateAtom: ThreadStateAtom,
   answer: Answer,
+  inField: boolean,
 ): Promise<Answer | null> {
+  // A new thread that is not there was never made. Its draft is open, with something newer in it.
+  const told = answer === "no-thread" && isDraft(waiting) ? "missing" : answer;
   const text = waiting.draft.prompt;
   const m = await getMessages();
+  const names = [...waiting.draft.attachments, ...(waiting.draft.files ?? [])].map(
+    ({ name }) => name,
+  );
+  // The copy has the text alone.
+  const withoutFiles =
+    names.length > 0 && !inField
+      ? `${m(msg("Some attachments were not restored"))}: ${names.join(", ")}`
+      : "";
   const closed = makeSignal();
   const toastId = toastManager.add({
     ...stackedThreadToast({
       type: "error",
       title:
-        answer === "missing" || answer === "archived"
+        told === "missing" || told === "archived"
           ? m(msg("Message not sent"))
           : m(msg("Message may not have been sent")),
-      description:
-        answer === "no-thread"
+      description: [
+        told === "no-thread"
           ? [m(msg("This thread is no longer available")), text.trim()].filter(Boolean).join(": ")
-          : answer === "missing"
+          : told === "missing"
             ? m(msg("Your new draft was kept. Copy the failed message to send it again."))
             : text,
+        withoutFiles,
+      ]
+        .filter(Boolean)
+        .join(" "),
       timeout: 0,
       data: { hideCopyButton: true },
       ...(text.trim().length > 0
@@ -497,37 +576,69 @@ async function offerCopy(
 async function giveBack(messageId: MessageId, threadStateAtom: ThreadStateAtom): Promise<void> {
   const waiting = readWaitingMessage(KEY_PREFIX + messageId);
   if (waiting === null) return;
+  // It never left, and its field has it from the saved draft. Of several starts some may have left.
+  if (!waiting.starts && showsMessage(waiting)) {
+    // Another tab may have saved over it since this one loaded it.
+    return isSavedOver(waiting) ? forgetOnceChanged(waiting) : leaveToField(messageId);
+  }
   let answer = await nextAnswer(waiting, threadStateAtom, () => true);
   while (answer !== null && answer !== "arrived") {
-    const isDraft = readDrafts().draftThreadsByThreadKey[waiting.draftKey] !== undefined;
+    // A message of this page that fails now needs the field, and would be in its notice alone.
+    await ownSends.get(waiting.draftKey);
     const target =
-      answer === "missing" || answer === "archived" || (answer === "no-thread" && isDraft)
+      answer === "missing" || answer === "archived" || (answer === "no-thread" && isDraft(waiting))
         ? putBack(waiting)
         : null;
     if (target !== null) {
       void takeBackOnArrival(waiting, threadStateAtom, target);
       // Its field keeps it from here on. A reload while the notice stands must not put it back again.
-      forgetWaitingMessage(messageId);
+      leaveToField(messageId);
       if (answer !== "archived") return;
     }
-    answer = await offerCopy(waiting, threadStateAtom, answer);
+    answer = await offerCopy(waiting, threadStateAtom, answer, target !== null);
   }
   forgetWaitingMessage(messageId);
 }
 
-/** What was sent, however its pictures and files are stored. */
-function sentContentOf(draft: SavedDraft | undefined): string {
-  return JSON.stringify(draft, (key, value: unknown) =>
-    NOT_CONTENT.has(key) || STORED_WITH_CONTENT.has(key) ? undefined : value,
+/**
+ * Whether another tab saved a text of its own over a message that is back in its field. This tab
+ * takes the field for unchanged, so where nothing is stored any more, its next save has to write it.
+ */
+function isSavedOver({ draftKey }: WaitingMessage): boolean {
+  let savedOver = false;
+  try {
+    changeSavedDrafts((saved) => {
+      const { [draftKey]: before, ...others } = saved.draftsByThreadKey;
+      const stored = readStoredComposerDraftState()?.draftsByThreadKey[draftKey];
+      if (!stored || !persistedComposerDraftHasUserContent(stored)) {
+        return { ...saved, draftsByThreadKey: others };
+      }
+      savedOver = sentContentOf(stored) !== sentContentOf(before);
+      return saved;
+    });
+  } catch {
+    // What cannot be read may be there.
+    return true;
+  }
+  return savedOver;
+}
+
+/** Whether the message's field shows exactly what was sent. */
+function showsMessage({ draft, draftKey }: WaitingMessage): boolean {
+  const state = readDrafts();
+  const shown = state.draftsByThreadKey[draftKey];
+  return (
+    shown !== undefined &&
+    composerDraftHasUserContent(shown) &&
+    sentContentOf(savedFormOf(state, draftKey, shown)) === sentContentOf(draft)
   );
 }
 
 /**
- * Empties a field whose text another tab sent. That is no edit of this tab: its next save must not
- * take away what the other tab has typed or put back there since.
+ * Takes a field that follows another tab for saved. That is no edit of this tab: its next save must
+ * not take away what the other tab has typed or put back there since.
  */
-function clearFieldSentElsewhere(target: ComposerThreadTarget, key: string): void {
-  readDrafts().clearComposerContent(target);
+function takeFieldForSaved(key: string): void {
   const now = partializeComposerDraftStoreState(readDrafts());
   changeSavedDrafts((saved) => ({
     ...saved,
@@ -563,27 +674,58 @@ async function giveBackOnceClosed(
 }
 
 /**
+ * Another tab shows a message again that it could not send, and the next text typed in an empty
+ * field here would be saved over it. So it is shown here too, unless the thread has it by now.
+ */
+function showAgain(waiting: WaitingMessage, threadStateAtom: ThreadStateAtom, reloadMs: number) {
+  const { draftKey, messageId, threadRef } = waiting;
+  // A new thread's draft that this tab does not know has no field here.
+  if (!isDraft(waiting) && draftKey !== composerTargetKey(threadRef)) return;
+  if (showsMessage(waiting)) return void shownAgain.add(messageId);
+  if (answerOf(appAtomRegistry.get(threadStateAtom(threadRef)), waiting) === "arrived") return;
+  const target = ownSends.has(draftKey) ? null : putBack(waiting);
+  if (target !== null) {
+    shownAgain.add(messageId);
+    takeFieldForSaved(draftKey);
+    void takeBackOnArrival(waiting, threadStateAtom, target);
+    return;
+  }
+  // Something newer stands here, or was just sent and may come back, and will be saved over it. The
+  // tabs that show the message see this and hold it while they do. After them it is given back here.
+  try {
+    localStorage.setItem(KEY_PREFIX + messageId, JSON.stringify(waiting));
+  } catch {
+    return;
+  }
+  void giveBackOnceClosed(messageId, threadStateAtom, reloadMs);
+}
+
+/**
  * A second tab that shows the same unsent text would send it again. When another tab sends exactly
  * what stands in a field here, the field is emptied. Should that tab close before the answer, the
- * message is given back here, as on page start. Without locks nobody can tell, so the text stays.
+ * message is given back here, as on page start, and at once when that tab could not send it.
+ * Without locks nobody can tell, so the text stays.
  */
 function followOtherTabs(threadStateAtom: ThreadStateAtom, reloadMs: number): void {
-  window.addEventListener("storage", ({ key, newValue }) => {
+  window.addEventListener("storage", ({ key, newValue, oldValue }) => {
     if (!key?.startsWith(KEY_PREFIX) || newValue === null || !navigator.locks) return;
-    // Not what stands there now: a quick answer has taken it away again.
-    const { draft, draftKey, messageId, threadRef } = JSON.parse(newValue) as WaitingMessage;
-    const state = readDrafts();
-    const shown = state.draftsByThreadKey[draftKey];
-    const target = state.draftThreadsByThreadKey[draftKey] ? DraftId.make(draftKey) : threadRef;
-    if (
-      !shown ||
-      !composerDraftHasUserContent(shown) ||
-      hasPendingKeys(composerTargetKey(target)) ||
-      sentContentOf(savedFormOf(state, draftKey, shown)) !== sentContentOf(draft)
-    ) {
+    if (newValue === BACK) {
+      if (oldValue !== null) showAgain(JSON.parse(oldValue), threadStateAtom, reloadMs);
       return;
     }
-    clearFieldSentElsewhere(target, draftKey);
+    // It is written again when it leaves. By then the same words may be typed here anew.
+    if (oldValue !== null) return;
+    // Not what stands there now: a quick answer has taken it away again.
+    const waiting = JSON.parse(newValue) as WaitingMessage;
+    const { draftKey, messageId, threadRef } = waiting;
+    if (shownAgain.has(messageId)) {
+      void holdMessage(messageId, () => forgetOnceChanged(waiting));
+      return;
+    }
+    const target = isDraft(waiting) ? DraftId.make(draftKey) : threadRef;
+    if (hasPendingKeys(composerTargetKey(target)) || !showsMessage(waiting)) return;
+    readDrafts().clearComposerContent(target);
+    takeFieldForSaved(draftKey);
     void giveBackOnceClosed(messageId, threadStateAtom, reloadMs);
   });
 }
@@ -594,6 +736,8 @@ export function restoreWaitingMessages(
   reloadMs = RELOAD_MS,
 ): void {
   followOtherTabs(threadStateAtom, reloadMs);
+  // What was on its way ended with the page before.
+  ownSends.clear();
   let keys: string[];
   try {
     keys = waitingKeys();
