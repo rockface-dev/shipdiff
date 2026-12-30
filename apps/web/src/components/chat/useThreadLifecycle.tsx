@@ -419,7 +419,11 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
       return;
     }
     const nextBranch = checkoutResult.value.refName ?? localCheckoutBranchMismatch.threadBranch;
-    if (nextBranch !== activeThread.branch) {
+    if (typeof composerDraftTarget === "string") {
+      // The server has no such thread yet.
+      const { setDraftThreadContext } = useComposerDraftStore.getState();
+      setDraftThreadContext(composerDraftTarget, { branch: nextBranch });
+    } else if (nextBranch !== activeThread.branch) {
       const updateResult = await updateThreadMetadata({
         environmentId,
         input: { threadId: activeThread.id, branch: nextBranch, worktreePath: null },
