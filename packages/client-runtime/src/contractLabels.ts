@@ -24,6 +24,8 @@ import type { IdleCompactionMode } from "@t3tools/contracts/settings";
 import { mSource, msg, type Msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
+import { restartNoticeLabel } from "./restartNotices.ts";
+
 // Contracts decides each stage's English label; this table only makes that text translatable.
 const WORKTREE_SETUP_STAGE_LABELS: Readonly<Record<string, string>> = {
   "Check project and base branch": msg("Check project and base branch"),
@@ -59,7 +61,7 @@ export function systemNoticeLabel(message: string, resolve: M = mSource): string
           "Checkpoint skipped: over 256 MB of new data in a project folder. Its changes in this turn can't be shown as a diff, and a rewind may not restore it. To save checkpoints again, add large build or cache folders to .gitignore.",
         ),
       )
-    : runStopReasonLabel(message, resolve);
+    : restartNoticeLabel(runStopReasonLabel(message, resolve), resolve);
 }
 
 const PROJECT_CLONE_STAGE_LABELS: Record<ProjectCloneStage, string | Msg> = {

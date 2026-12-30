@@ -30,6 +30,7 @@ import {
 import * as RunFinalizationService from "./RunFinalizationService.ts";
 import * as ResourceCleanupService from "./ResourceCleanupService.ts";
 import { DelegateLaunches, type LaunchSlot } from "./DelegateLaunches.ts";
+import { type HostMemory, runRestartLane } from "./restartLane.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -1165,12 +1166,14 @@ export interface OrchestrationEffectLaneOptions {
 
 export interface OrchestrationEffectDaemonOptions {
   readonly livenessPollIntervalMs?: number;
+  readonly hostMemory?: HostMemory;
   readonly lanes?: Partial<
     Record<EffectOutbox.EffectLane, Partial<OrchestrationEffectLaneOptions>>
   >;
 }
 
-const DEFAULT_EFFECT_LANE_OPTIONS: Record<EffectOutbox.EffectLane, OrchestrationEffectLaneOptions> =
+type EffectLaneWithFiberPool = Exclude<EffectOutbox.EffectLane, "restarts">;
+const DEFAULT_EFFECT_LANE_OPTIONS: Record<EffectLaneWithFiberPool, OrchestrationEffectLaneOptions> =
   {
     control: { concurrency: 8, hardCap: 16, slotWait: Duration.seconds(30) },
     // A provider request can hang indefinitely; release the soft slot sooner while the hard
@@ -1197,7 +1200,7 @@ export const runDaemonWithOptions = (options: OrchestrationEffectDaemonOptions =
       // Each lane owns its own worker pool, hard fiber semaphore, and wakeup queue
       // so slow or wedged effects in one lane cannot starve control or unrelated turns.
       // Long-lived daemon loop: untraced so every worker claim starts its own span cleanly.
-      const runLane = Effect.fnUntraced(function* (lane: EffectOutbox.EffectLane) {
+      const runLane = Effect.fnUntraced(function* (lane: EffectLaneWithFiberPool) {
         const override = options.lanes?.[lane];
         const config = { ...DEFAULT_EFFECT_LANE_OPTIONS[lane], ...override };
         const hardSemaphore = yield* Semaphore.make(config.hardCap);
@@ -1313,10 +1316,14 @@ export const runDaemonWithOptions = (options: OrchestrationEffectDaemonOptions =
         );
       });
 
-      return yield* Effect.forEach(EffectOutbox.EFFECT_LANES, runLane, {
-        concurrency: "unbounded",
-        discard: true,
-      });
+      return yield* Effect.forEach(
+        EffectOutbox.EFFECT_LANES,
+        (lane) =>
+          lane === "restarts"
+            ? runRestartLane({ worker, scope, hostMemory: options.hostMemory })
+            : runLane(lane),
+        { concurrency: "unbounded", discard: true },
+      );
     }),
   );
 
