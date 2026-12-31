@@ -492,9 +492,9 @@ describe("a file change approval", () => {
     const second = call("second", [{ ...acpEdit, oldText: "a", newText: "b" }]);
     assert.include(shown(second)?.text, "-a\n+b");
     assert.equal(shown(second)?.note, "earlier");
-    assert.isUndefined(shown(undefined));
-    assert.isUndefined(shown(call("second")));
-    assert.isUndefined(shown(second, "second"));
+    for (const missing of [shown(undefined), shown(call("second")), shown(second, "second")]) {
+      assert.isNotOk(missing?.text);
+    }
   });
 
   it("shows no lines of a change that this server stored only in part", () => {
@@ -539,10 +539,12 @@ describe("a file change approval", () => {
       note: "earlier",
     });
     assert.deepEqual(shown({ newText: long }), tooLong);
-    assert.deepEqual(shown({ oldText: long, newText: "one" }), tooLong);
+    // Nor can its old text be looked for in the file.
+    assert.deepEqual(shown({ oldText: long, newText: "one" }), { ...tooLong, disk: "unread" });
     // Its texts are whole, but what was stored says that a part is left out: not shown, and not "too long".
     const input = { TargetFile: path, TargetContent: "one", ReplacementContent: long };
-    assert.isUndefined(shown({ oldText: "one", newText: "two" }, { rawInput: input }));
+    const omitted = shown({ oldText: "one", newText: "two" }, { rawInput: input });
+    assert.deepInclude(omitted, { text: "", note: "unshown" });
   });
 
   it("shows a new or removed file of Codex whole, and no update it cannot read", () => {
