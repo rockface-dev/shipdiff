@@ -131,7 +131,7 @@ function moveColorSchemeSourcesToImage(picture: MarkdownImageHastNode) {
     // HTML srcset splits URLs on ASCII whitespace only, so U+00A0 in filenames stays intact.
     const url =
       typeof candidate === "string"
-        ? (FIRST_SRCSET_URL.exec(candidate)?.[1]?.replace(/,+$/, "") ?? "")
+        ? (FIRST_SRCSET_URL.exec(candidate)?.[1]?.replace(/(?<!,),+$/, "") ?? "")
         : "";
     const key = scheme?.toLowerCase() === "dark" ? "dataDarkSrc" : "dataLightSrc";
     // As in a browser, the first source that matches a scheme is the one shown.

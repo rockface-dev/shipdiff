@@ -45,13 +45,18 @@ function isRootPath(value: string): boolean {
   return value === "/" || value === "\\" || /^[a-zA-Z]:[/\\]$/.test(value);
 }
 
+/** A `/\/+$/` replace would be quadratic on a long run of slashes that doesn't end the path. */
+export function trimTrailingSlashes(path: string, backslashes: boolean): string {
+  let end = path.length;
+  while (path[end - 1] === "/" || (backslashes && path[end - 1] === "\\")) end -= 1;
+  return path.slice(0, end);
+}
+
 export function trimTrailingPathSeparators(value: string): string {
   if (value.length === 0 || isRootPath(value) || /^[a-zA-Z]:$/.test(value)) {
     return value;
   }
-  const trimmed = value.startsWith("/")
-    ? value.replace(/\/+$/g, "")
-    : value.replace(/[\\/]+$/g, "");
+  const trimmed = trimTrailingSlashes(value, !value.startsWith("/"));
   if (trimmed.length === 0) {
     return value;
   }
@@ -176,7 +181,7 @@ export function isPosixAbsolutePath(path: string): boolean {
 
 export function fileBasename(path: string): string {
   const isPosix = isPosixAbsolutePath(path);
-  const trimmed = path.replace(isPosix ? /\/+$/ : /[/\\]+$/, "");
+  const trimmed = trimTrailingSlashes(path, !isPosix);
   if (trimmed.length === 0) return path;
   const separatorIndex = isPosix
     ? trimmed.lastIndexOf("/")
@@ -207,7 +212,7 @@ export function workspaceRelativeFilePath(
   ).replace(/\/+$/, "");
   const pathForCompare = caseInsensitive ? normalizedPath.toLowerCase() : normalizedPath;
   const rootForCompare = caseInsensitive ? normalizedRoot.toLowerCase() : normalizedRoot;
-  if (pathForCompare.replace(/\/+$/, "") === rootForCompare) return ".";
+  if (trimTrailingSlashes(pathForCompare, false) === rootForCompare) return ".";
   if (!pathForCompare.startsWith(`${rootForCompare}/`)) return null;
   const relativePath = normalizedPath.slice(normalizedRoot.length + 1).replace(/^\/+/, "");
   // `/repo/../x` starts with the root but escapes it; the server rejects that as a workspace path.
