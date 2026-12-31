@@ -203,16 +203,18 @@ function makeSignal<T = void>() {
 }
 
 /**
- * Writes down what Enter just took out of the composer: the next text takes its place in the saved
- * draft while its files upload. A page that finds both knows that it never left. The returned
- * function ends that, for a failed message only once its field changes if another tab saved over it.
+ * Writes down what Enter took out of the composer, as the next text takes its place in the saved
+ * draft. The returned function ends that, for a failed message only once its field changes if
+ * another tab saved over it, or once `offer`'s notice, the only place left, is closed or `copied`.
  */
 export function keepFromEnter(
   messageId: MessageId,
   threadRef: ScopedThreadRef,
   threadStateAtom: ThreadStateAtom,
-): () => void {
+) {
   const ended = makeSignal();
+  let offered: Promise<void> | undefined;
+  let noticeId: string | undefined;
   lastSent.set(threadRef.threadId, messageId);
   // Before other tabs hear of the message: they wait for this one to let go of it.
   void holdMessage(messageId, () => ended.given);
@@ -220,16 +222,31 @@ export function keepFromEnter(
   const field = resolveComposerDraftKey(readDrafts(), threadRef) ?? composerTargetKey(threadRef);
   const over = makeSignal();
   ownSends.set(field, over.given);
-  return () => {
+  const end = () => {
     ownSends.delete(field);
     over.give();
     const waiting = readWaitingMessage(KEY_PREFIX + messageId);
     if (waiting !== null && showsMessage(waiting)) {
       if (isSavedOver(waiting)) return void forgetOnceChanged(waiting).then(ended.give);
       leaveToField(messageId);
+    } else if (offered !== undefined) {
+      return void offered.then(() => {
+        forgetWaitingMessage(messageId);
+        ended.give();
+      });
     } else forgetWaitingMessage(messageId);
     ended.give();
   };
+  const offer = (notice: Parameters<typeof toastManager.add>[0]) => {
+    const closed = makeSignal();
+    offered = closed.given;
+    noticeId = toastManager.add({ ...notice, onClose: () => closed.give() });
+  };
+  // Pasted and sent again, it would come back after a reload as if it had never been sent.
+  const copied = () => {
+    if (noticeId !== undefined) toastManager.close(noticeId);
+  };
+  return Object.assign(end, { offer, copied });
 }
 
 /** Whether a restart holds the message that this page sent last, as its run had not begun. */
