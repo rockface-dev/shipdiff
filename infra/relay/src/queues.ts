@@ -1,16 +1,22 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
 
 // Nothing consumes the dead-letter queues, and their jobs carry push tokens and thread titles.
-const DEAD_LETTER_RETENTION_SECONDS = 24 * 60 * 60;
+const DEAD_LETTER_RETENTION_SECONDS = 60 * 60; // upstream: 24 h
 
 export const RelayApnsDeliveryDeadLetterQueue = Cloudflare.Queues.Queue(
   "RelayApnsDeliveryDeadLetterQueue",
   { messageRetentionPeriod: DEAD_LETTER_RETENTION_SECONDS },
 );
 
-export const RelayApnsDeliveryQueue = Cloudflare.Queues.Queue("RelayApnsDeliveryQueue");
+// The relay refuses a job for an iPhone after ten minutes, and five tries end one for Android within
+// a few, so an older one is only kept, never sent.
+export const RelayApnsDeliveryQueue = Cloudflare.Queues.Queue("RelayApnsDeliveryQueue", {
+  messageRetentionPeriod: DEAD_LETTER_RETENTION_SECONDS,
+});
 
-export const RelayFcmDeliveryQueue = Cloudflare.Queues.Queue("RelayFcmDeliveryQueue");
+export const RelayFcmDeliveryQueue = Cloudflare.Queues.Queue("RelayFcmDeliveryQueue", {
+  messageRetentionPeriod: DEAD_LETTER_RETENTION_SECONDS,
+});
 export const RelayFcmDeliveryDeadLetterQueue = Cloudflare.Queues.Queue(
   "RelayFcmDeliveryDeadLetterQueue",
   { messageRetentionPeriod: DEAD_LETTER_RETENTION_SECONDS },
