@@ -5263,7 +5263,16 @@ export default function ChatView(props: ChatViewProps) {
         threadKey={routeThreadKey}
         environmentId={environmentId}
         taskFolderPath={activeThreadWorktreePath}
-        projection={checkpoints && checkpointScopes ? { checkpoints, checkpointScopes } : null}
+        projection={
+          checkpoints && checkpointScopes
+            ? {
+                checkpoints,
+                checkpointScopes,
+                runs: serverProjection?.runs ?? [],
+                providerTurns: serverProjection?.providerTurns ?? [],
+              }
+            : null
+        }
         worktreePath={activeThread?.worktreePath ?? null}
         onConfirm={onConfirmRevertStable}
       />

@@ -35,6 +35,12 @@ const afterFirstTurn = Effect.fnUntraced(function* (
   return {
     write,
     starts,
+    /** Keeps the folder from being kept for the message whose run has this number. */
+    blockStart: (ordinal: number) =>
+      Story.projection(t1, () => {
+        // Git cannot make a ref where others are below its name.
+        git("update-ref", starts()[0]!.replace(/\d+-start$/, `${ordinal}-start/taken`), "HEAD");
+      }),
     first: [
       Story.when(Thread.create(t1, { worktreePath })),
       Story.when(Thread.send(t1, "one")),
@@ -170,6 +176,43 @@ describe("Spec: the folder as a message found it", () => {
         ...rewind,
         holds({ "notes.txt": "turn 1\n" }),
         ...again,
+        holds({ "notes.txt": "turn 1\n" }),
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("a turn's checkpoint says whether its message has one", () =>
+    Effect.gen(function* () {
+      const t1 = Thread.ref("turn-start-noted");
+      const { first, write, starts, blockStart, rewind, holds } = yield* afterFirstTurn(t1);
+      const turn = (ordinal: number, text: string) => [
+        Story.advance("1 minute"),
+        Story.when(Thread.send(t1, text)),
+        ...Story.turnStarts(t1, text),
+        write(`turn ${ordinal}\n`),
+        Story.emit(Provider.turnCompleted(t1)),
+      ];
+      yield* story(
+        ...first,
+        write("mine\n"),
+        blockStart(2),
+        ...turn(2, "two"),
+        ...turn(3, "three"),
+        Story.projection(t1, ({ checkpoints }) => {
+          assert.deepEqual(
+            checkpoints
+              .filter(({ appRunOrdinal }) => appRunOrdinal !== null)
+              .map(({ appRunOrdinal, startSaved }) => [appRunOrdinal, startSaved]),
+            [
+              [1, true],
+              [2, undefined],
+              [3, true],
+            ],
+          );
+          assert.isFalse(starts().some((ref) => ref.endsWith("/2-start")));
+        }),
+        // What the note is for: the user's text went.
+        ...rewind,
         holds({ "notes.txt": "turn 1\n" }),
       );
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
