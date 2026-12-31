@@ -78,3 +78,31 @@ export function mayLoseEarlierEdits(
     )
   );
 }
+
+/**
+ * Whether a turn that goes changed a `.gitignore`: it stays when it hides something of the user's,
+ * which nothing else would then keep. Also when not all that the turns changed is known.
+ */
+export function mayKeepIgnoreFiles(
+  projection: {
+    readonly runs: ReadonlyArray<Pick<Run, "ordinal">>;
+    readonly checkpoints: ReadonlyArray<
+      Pick<OrchestrationV2Checkpoint, "status" | "ordinalWithinScope" | "files" | "filesTotal">
+    >;
+  },
+  /** The last run that stays. */
+  turnCount: number,
+): boolean {
+  const { runs, checkpoints } = projection;
+  const last = Math.max(turnCount + 1, ...runs.map(({ ordinal }) => ordinal));
+  return (
+    lacksRunBefore(runs, turnCount, last) ||
+    checkpoints.some(
+      ({ status, ordinalWithinScope, files, filesTotal }) =>
+        status !== "stale" &&
+        ordinalWithinScope > turnCount &&
+        (files.length < (filesTotal?.count ?? 0) ||
+          files.some(({ path }) => /(?:^|\/)\.gitignore$/i.test(path))),
+    )
+  );
+}

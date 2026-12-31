@@ -3,7 +3,7 @@ import type { OrchestrationV2RunStatus } from "@t3tools/contracts/orchestrationV
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
-import { mayLoseEarlierEdits } from "./rewindEarlierEdits.ts";
+import { mayKeepIgnoreFiles, mayLoseEarlierEdits } from "./rewindEarlierEdits.ts";
 
 const startedAt = DateTime.makeUnsafe("2026-12-31T10:00:00.000Z");
 const root = CheckpointScopeId.make("root");
@@ -110,5 +110,29 @@ describe("mayLoseEarlierEdits", () => {
     // With no snapshot from before it, the server leaves the repository as it is.
     expect(says(2, RunId.make("run-2"), task)).toBe(false);
     expect(says(1, null, null)).toBe(false);
+  });
+});
+
+describe("mayKeepIgnoreFiles", () => {
+  const at = (ordinalWithinScope: number, path: string, count?: number) => ({
+    status: "ready" as const,
+    ordinalWithinScope,
+    files: [{ path, kind: "modified", additions: 1, deletions: 0 }],
+    ...(count === undefined ? {} : { filesTotal: { count, additions: 1, deletions: 0 } }),
+  });
+  it.each([
+    { name: "one that goes changed the folder's", checkpoints: [at(2, ".gitignore")], says: true },
+    { name: "or one further down", checkpoints: [at(3, "apps/web/.gitignore")], says: true },
+    { name: "only one that stays did", checkpoints: [at(1, ".gitignore")], says: false },
+    { name: "none did", checkpoints: [at(2, "my.gitignore")], says: false },
+    { name: "the list is cut short", checkpoints: [at(2, "a.txt", 300)], says: true },
+    {
+      name: "an earlier rewind discarded it",
+      checkpoints: [{ ...at(2, ".gitignore"), status: "stale" as const }],
+      says: false,
+    },
+    { name: "one that goes is not known", runs: [run(3)], checkpoints: [at(3, "a")], says: true },
+  ])("$name: $says", ({ runs = [run(1), run(2), run(3)], checkpoints, says }) => {
+    expect(mayKeepIgnoreFiles({ runs, checkpoints }, 1)).toBe(says);
   });
 });
