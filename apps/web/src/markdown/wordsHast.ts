@@ -247,6 +247,13 @@ function opensWithAlertMarker(quote: Element): boolean {
 }
 
 /**
+ * How many elements may be inside each other. What walks the tree afterwards would run out of stack
+ * at a few thousand, and the whole window with it. An element beyond this is empty and its content
+ * follows it, as browsers do from 512 on.
+ */
+const MAX_NESTING = 256;
+
+/**
  * Hast for Words' HTML. Its own markup is well formed; raw HTML closes where its end tags say,
  * and is sanitized afterwards, so a misnested tag can only change structure, never safety.
  * With `blockAt`, it reads only the top-level block that starts there.
@@ -261,6 +268,8 @@ function tokenize(
   const positioned: Element[] = [];
   const hardBreaks: Array<{ readonly element: Element; readonly raw: boolean }> = [];
   const stack: Array<Root | Element> = [root];
+  // How many elements of each name are open beyond MAX_NESTING, so their end tags close nothing else.
+  const flat = new Map<string, number>();
   let svgDepth = 0;
   let last = blockAt ?? 0;
   // rehypePreserveBareAnchorPlaceholders: an `<a>` with no attributes that never closes is text.
@@ -307,6 +316,11 @@ function tokenize(
     const endBreak = Boolean(match[1]) && tagName === "br" && svgDepth === 0;
     if (match[1] && !endBreak) {
       const anchor = tagName === "a" ? popAnchor() : undefined;
+      const beyond = stack.length > MAX_NESTING ? flat.get(tagName) : undefined;
+      if (beyond) {
+        flat.set(tagName, beyond - 1);
+        continue;
+      }
       if (tagName === "p" && openParagraph(stack) < 0) {
         // A stray `</p>` is an empty paragraph to an HTML parser.
         (stack.at(-1)!.children as ElementContent[]).push({
@@ -445,8 +459,13 @@ function tokenize(
     }
     // The HTML parser ignores `/>` on elements that are not void, such as `<a/>`.
     if (!VOID.has(tagName) && (!match[4] || !inSvg)) {
-      stack.push(element);
-      if (tagName === "svg") svgDepth++;
+      if (stack.length > MAX_NESTING) {
+        flat.set(tagName, (flat.get(tagName) ?? 0) + 1);
+      } else {
+        flat.clear();
+        stack.push(element);
+        if (tagName === "svg") svgDepth++;
+      }
     }
     // An HTML parser drops the line ending right after `<pre>` and `<listing>`.
     if (!inSvg && (tagName === "pre" || tagName === "listing")) {
@@ -458,28 +477,28 @@ function tokenize(
   for (const anchor of anchors) {
     if (anchor) unclosed.set(anchor.element, anchor);
   }
-  // One pass per outermost placeholder, so a long chain of them moves each child once.
-  for (const [element, { tag, parent }] of unclosed) {
-    if (parent.type === "element" && unclosed.has(parent)) continue;
-    const flat: ElementContent[] = [{ type: "text", value: tag }];
-    const pending = element.children.toReversed();
-    element.children = [];
+  const holders = new Set<Root | Element>();
+  for (const { parent } of unclosed.values()) {
+    if (parent.type === "root" || !unclosed.has(parent)) holders.add(parent);
+  }
+  // One pass per element that holds some, so thousands of them, in a chain or side by side, move each
+  // child once.
+  for (const holder of holders) {
+    const children: ElementContent[] = [];
+    const pending = (holder.children as ElementContent[]).toReversed();
     for (let node = pending.pop(); node; node = pending.pop()) {
-      const nested = node.type === "element" ? unclosed.get(node) : undefined;
-      if (node.type !== "element" || !nested) {
-        flat.push(node);
+      const placeholder = node.type === "element" ? unclosed.get(node) : undefined;
+      if (node.type !== "element" || !placeholder) {
+        children.push(node);
         continue;
       }
-      flat.push({ type: "text", value: nested.tag });
+      children.push({ type: "text", value: placeholder.tag });
       for (let index = node.children.length - 1; index >= 0; index--) {
         pending.push(node.children[index]!);
       }
       node.children = [];
     }
-    const siblings = parent.children as ElementContent[];
-    const at = siblings.indexOf(element);
-    // Not `splice(...flat)`: a long chain passes more arguments than a call allows.
-    if (at >= 0) parent.children = siblings.slice(0, at).concat(flat, siblings.slice(at + 1));
+    holder.children = children;
   }
   normalizeRawTables(root);
   // Words ends each block with a newline; hast from remark has none after the last.

@@ -73,6 +73,7 @@ export const CLOSES_PARAGRAPH = new Set(
 );
 
 const HEADING = /^h[1-6]$/;
+const HEADINGS = ["h1", "h2", "h3", "h4", "h5", "h6"];
 const LISTS = new Set(["ul", "ol", "dl", "menu"]);
 const LIST_ITEMS = new Set(["li", "dd", "dt"]);
 const TABLE_PARENTS = new Map<string, readonly string[]>([
@@ -120,13 +121,39 @@ export interface HtmlBlock {
   readonly size: number;
 }
 
+/** The open elements, counted by name: looking through thousands at every tag is quadratic. */
+class OpenTags {
+  readonly names: string[] = [];
+  private readonly counts = new Map<string, number>();
+
+  push(name: string) {
+    this.names.push(name);
+    this.counts.set(name, (this.counts.get(name) ?? 0) + 1);
+  }
+
+  closeTo(length: number) {
+    while (this.names.length > length) {
+      const name = this.names.pop()!;
+      this.counts.set(name, this.counts.get(name)! - 1);
+    }
+  }
+
+  has(name: string) {
+    return (this.counts.get(name) ?? 0) > 0;
+  }
+
+  hasAny(names: Iterable<string>) {
+    for (const name of names) if (this.has(name)) return true;
+    return false;
+  }
+}
+
 /** Whether an HTML parser may close or drop an element for this start tag, given what is open. */
-function mayImplyEndTag(tagName: string, open: readonly string[]): boolean {
-  const parent = open.at(-1);
-  if (tagName === "a") return open.includes("a");
-  if (CLOSES_PARAGRAPH.has(tagName) && open.includes("p")) return true;
-  if (LIST_ITEMS.has(tagName))
-    return !LISTS.has(parent ?? "") && open.some((tag) => LIST_ITEMS.has(tag));
+function mayImplyEndTag(tagName: string, open: OpenTags): boolean {
+  const parent = open.names.at(-1);
+  if (tagName === "a") return open.has("a");
+  if (CLOSES_PARAGRAPH.has(tagName) && open.has("p")) return true;
+  if (LIST_ITEMS.has(tagName)) return !LISTS.has(parent ?? "") && open.hasAny(LIST_ITEMS);
   if (HEADING.test(tagName)) return HEADING.test(parent ?? "");
   const parents = TABLE_PARENTS.get(tagName);
   if (parents) return !parents.includes(parent ?? "");
@@ -144,14 +171,14 @@ export function htmlBlocks(
 ): HtmlBlock[] {
   const blocks: HtmlBlock[] = [];
   const tagAt = tagReader(html);
-  const open: string[] = [];
+  const open = new OpenTags();
   let svgDepth = 0;
   let start = 0;
   let blockTag = "";
   let size = 0;
   let last = 0;
   for (let at = html.indexOf("<"); at >= 0; at = html.indexOf("<", last)) {
-    const parent = open.at(-1);
+    const parent = open.names.at(-1);
     size += at - last;
     // Most tags are Words' own, `<p>` or `</p>`, which need no pattern to read.
     if (
@@ -161,7 +188,7 @@ export function htmlBlocks(
       html.charCodeAt(at + 2 + parent.length) === 62
     ) {
       last = at + 3 + parent.length;
-      open.pop();
+      open.closeTo(open.names.length - 1);
       if (parent === "svg") svgDepth--;
     } else {
       const match = tagAt(at);
@@ -176,18 +203,18 @@ export function htmlBlocks(
       let implied = false;
       if (match[1]) {
         const heading = HEADING.test(tagName);
-        implied = heading && open.some((name) => HEADING.test(name));
-        const opened = open.lastIndexOf(tagName);
+        implied = heading && open.hasAny(HEADINGS);
+        const opened = open.has(tagName) ? open.names.lastIndexOf(tagName) : -1;
         if (opened < 0 && !implied) continue;
-        const closed = open.slice(Math.max(opened, 0));
+        const closed = open.names.slice(Math.max(opened, 0));
         implied ||= tagName === "p" && closed.some((name) => PARAGRAPH_SCOPE.includes(name));
         if (!implied) {
           svgDepth -= closed.filter((name) => name === "svg").length;
-          open.length = opened;
+          open.closeTo(opened);
         }
       } else {
         const inSvg = svgDepth > 0 || tagName === "svg";
-        if (open.length === 0) {
+        if (open.names.length === 0) {
           // An HTML parser ignores table parts outside a table.
           if (TABLE_PARENTS.has(tagName)) continue;
           start = at;
@@ -206,13 +233,13 @@ export function htmlBlocks(
       }
       if (implied) {
         ({ end: last, size } = readBlock(start));
-        open.length = 0;
+        open.closeTo(0);
         svgDepth = 0;
       }
     }
-    if (open.length === 0) blocks.push({ tagName: blockTag, start, end: last, size });
+    if (open.names.length === 0) blocks.push({ tagName: blockTag, start, end: last, size });
   }
-  if (open.length > 0) {
+  if (open.names.length > 0) {
     blocks.push({ tagName: blockTag, start, end: html.length, size: size + html.length - last });
   }
   return blocks;
