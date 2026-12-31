@@ -16,6 +16,7 @@ import {
   markdownWithTextDirection,
 } from "./markdownDocument";
 import { resolveMarkdownLinkPresentation } from "./markdownLinks";
+import { markdownWithBoundedNesting } from "./markdownNesting";
 
 export interface NativeMarkdownOptions {
   readonly fileLink: RegExp | undefined;
@@ -34,7 +35,9 @@ const canOpenLink = (href: string) => resolveMarkdownLinkPresentation(href).href
 
 /** After file detection, which skips the paths inside a link's label. */
 const finished = (markdown: string, math: boolean) =>
-  markdownWithTextDirection(markdownWithInertLinkLabels(markdown, canOpenLink, math), math);
+  markdownWithBoundedNesting(
+    markdownWithTextDirection(markdownWithInertLinkLabels(markdown, canOpenLink, math), math),
+  );
 
 /**
  * The Markdown the native renderer draws, from one pass over all of `markdown`. A block of a

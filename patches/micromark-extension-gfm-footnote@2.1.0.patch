@@ -1,88 +1,174 @@
 diff --git a/dev/lib/syntax.js b/dev/lib/syntax.js
-index caf14864b88a30af515a578a9536444d54c8a9f8..39a0f55a28b43ee00a988090856e1c79f01fafae 100644
+index caf1486..c577bc6 100644
 --- a/dev/lib/syntax.js
 +++ b/dev/lib/syntax.js
-@@ -50,6 +50,12 @@ export function gfmFootnote() {
+@@ -50,6 +50,36 @@ export function gfmFootnote() {
    }
  }
  
 +// Each `]` walks back over the events for an opening, which is quadratic on a long run of `]`.
-+// A walk that finds none records where it started; later walks stop there while the event at
-+// that point is unchanged (an attempt that rewinds and refills the events replaces it).
-+/** @type {WeakMap<Array<Event>, {length: number, last: Event}>} */
++// Where a walk ended is recorded: later walks go on from there, while the event the walk started at
++// is unchanged (an attempt that rewinds and refills the events replaces it).
++/** @type {WeakMap<Array<Event>, {length: number, last: Event, index: number}>} */
 +const searched = new WeakMap()
++
++// No definition has more characters in its label than 999, of which none gets longer than three in
++// upper case.
++const maxIdentifier = 3 * 999
++
++// The last label that was longer: all labels around it are too, and need no reading.
++/** @type {WeakMap<object, {start: number, end: number}>} */
++const tooLong = new WeakMap()
++
++/**
++ * The identifier of the label from `start` to here, or `undefined` if no definition can have it.
++ *
++ * @param {TokenizeContext} context
++ * @param {Token['start']} start
++ * @returns {string | undefined}
++ */
++function identifierFrom(context, start) {
++  const end = context.now()
++  const known = tooLong.get(context)
++  if (known && start.offset <= known.start && end.offset >= known.end) return
++  const identifier = normalizeIdentifier(context.sliceSerialize({start, end}))
++  if (identifier.length <= maxIdentifier) return identifier
++  tooLong.set(context, {start: start.offset, end: end.offset})
++}
 +
  // To do: remove after micromark update.
  /**
   * @this {TokenizeContext}
-@@ -62,8 +68,11 @@ function tokenizePotentialGfmFootnoteCall(effects, ok, nok) {
+@@ -62,8 +92,11 @@ function tokenizePotentialGfmFootnoteCall(effects, ok, nok) {
    /** @type {Token} */
    let labelStart
  
-+  const clean = searched.get(self.events)
-+  const floor =
-+    clean && self.events[clean.length - 1] === clean.last ? clean.length : 0
++  const known = searched.get(self.events)
++  const isKnown = known && self.events[known.length - 1] === known.last
    // Find an opening.
 -  while (index--) {
-+  while (index-- > floor) {
++  while (index-- > 0) {
++    if (isKnown && index === known.length - 1) index = known.index
      const token = self.events[index][1]
  
      if (token.type === types.labelImage) {
-@@ -83,6 +92,13 @@ function tokenizePotentialGfmFootnoteCall(effects, ok, nok) {
+@@ -83,6 +116,14 @@ function tokenizePotentialGfmFootnoteCall(effects, ok, nok) {
      }
    }
  
-+  if (!labelStart && self.events.length > 0) {
++  if (self.events.length > 0) {
 +    searched.set(self.events, {
 +      length: self.events.length,
-+      last: self.events[self.events.length - 1]
++      last: self.events[self.events.length - 1],
++      index: Math.max(index, 0)
 +    })
 +  }
 +
    return start
  
    /**
+@@ -91,15 +132,13 @@ function tokenizePotentialGfmFootnoteCall(effects, ok, nok) {
+   function start(code) {
+     assert(code === codes.rightSquareBracket, 'expected `]`')
+ 
+-    if (!labelStart || !labelStart._balanced) {
++    if (defined.length === 0 || !labelStart || !labelStart._balanced) {
+       return nok(code)
+     }
+ 
+-    const id = normalizeIdentifier(
+-      self.sliceSerialize({start: labelStart.end, end: self.now()})
+-    )
++    const id = identifierFrom(self, labelStart.end)
+ 
+-    if (id.codePointAt(0) !== codes.caret || !defined.includes(id.slice(1))) {
++    if (!id || id.codePointAt(0) !== codes.caret || !defined.includes(id.slice(1))) {
+       return nok(code)
+     }
+ 
 diff --git a/lib/syntax.js b/lib/syntax.js
-index 5a8b1af5ea41c63aa4185d5b0afe143a894c938b..ee5eee462955deac84cc94893795bc47b55ca94c 100644
+index 5a8b1af..dfc5cfe 100644
 --- a/lib/syntax.js
 +++ b/lib/syntax.js
-@@ -52,6 +52,12 @@ export function gfmFootnote() {
+@@ -52,6 +52,36 @@ export function gfmFootnote() {
    };
  }
  
 +// Each `]` walks back over the events for an opening, which is quadratic on a long run of `]`.
-+// A walk that finds none records where it started; later walks stop there while the event at
-+// that point is unchanged (an attempt that rewinds and refills the events replaces it).
-+/** @type {WeakMap<Array<Event>, {length: number, last: Event}>} */
++// Where a walk ended is recorded: later walks go on from there, while the event the walk started at
++// is unchanged (an attempt that rewinds and refills the events replaces it).
++/** @type {WeakMap<Array<Event>, {length: number, last: Event, index: number}>} */
 +const searched = new WeakMap();
++
++// No definition has more characters in its label than 999, of which none gets longer than three in
++// upper case.
++const maxIdentifier = 3 * 999;
++
++// The last label that was longer: all labels around it are too, and need no reading.
++/** @type {WeakMap<object, {start: number, end: number}>} */
++const tooLong = new WeakMap();
++
++/**
++ * The identifier of the label from `start` to here, or `undefined` if no definition can have it.
++ *
++ * @param {TokenizeContext} context
++ * @param {Token['start']} start
++ * @returns {string | undefined}
++ */
++function identifierFrom(context, start) {
++  const end = context.now();
++  const known = tooLong.get(context);
++  if (known && start.offset <= known.start && end.offset >= known.end) return;
++  const identifier = normalizeIdentifier(context.sliceSerialize({start, end}));
++  if (identifier.length <= maxIdentifier) return identifier;
++  tooLong.set(context, {start: start.offset, end: end.offset});
++}
 +
  // To do: remove after micromark update.
  /**
   * @this {TokenizeContext}
-@@ -64,8 +70,11 @@ function tokenizePotentialGfmFootnoteCall(effects, ok, nok) {
+@@ -64,8 +94,11 @@ function tokenizePotentialGfmFootnoteCall(effects, ok, nok) {
    /** @type {Token} */
    let labelStart;
  
-+  const clean = searched.get(self.events);
-+  const floor =
-+    clean && self.events[clean.length - 1] === clean.last ? clean.length : 0;
++  const known = searched.get(self.events);
++  const isKnown = known && self.events[known.length - 1] === known.last;
    // Find an opening.
 -  while (index--) {
-+  while (index-- > floor) {
++  while (index-- > 0) {
++    if (isKnown && index === known.length - 1) index = known.index;
      const token = self.events[index][1];
      if (token.type === "labelImage") {
        labelStart = token;
-@@ -77,6 +86,13 @@ function tokenizePotentialGfmFootnoteCall(effects, ok, nok) {
+@@ -77,20 +110,25 @@ function tokenizePotentialGfmFootnoteCall(effects, ok, nok) {
        break;
      }
    }
-+  if (!labelStart && self.events.length > 0) {
++  if (self.events.length > 0) {
 +    searched.set(self.events, {
 +      length: self.events.length,
-+      last: self.events[self.events.length - 1]
++      last: self.events[self.events.length - 1],
++      index: Math.max(index, 0)
 +    });
 +  }
 +
    return start;
  
    /**
+    * @type {State}
+    */
+   function start(code) {
+-    if (!labelStart || !labelStart._balanced) {
++    if (defined.length === 0 || !labelStart || !labelStart._balanced) {
+       return nok(code);
+     }
+-    const id = normalizeIdentifier(self.sliceSerialize({
+-      start: labelStart.end,
+-      end: self.now()
+-    }));
+-    if (id.codePointAt(0) !== 94 || !defined.includes(id.slice(1))) {
++    const id = identifierFrom(self, labelStart.end);
++    if (!id || id.codePointAt(0) !== 94 || !defined.includes(id.slice(1))) {
+       return nok(code);
+     }
+     effects.enter('gfmFootnoteCallLabelMarker');

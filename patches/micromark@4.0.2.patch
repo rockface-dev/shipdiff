@@ -86,10 +86,26 @@ index 4682319..11062f2 100644
    /** @type {ParseContext} */
    const parser = {
 diff --git a/lib/initialize/text.js b/lib/initialize/text.js
-index b9383cb..941d716 100644
+index b9383cb..943f41b 100644
 --- a/lib/initialize/text.js
 +++ b/lib/initialize/text.js
-@@ -104,28 +104,27 @@ function createResolver(extraResolver) {
+@@ -5,10 +5,15 @@
+  *   Initializer,
+  *   Resolver,
+  *   State,
++ *   Token,
+  *   TokenizeContext
+  * } from 'micromark-util-types'
+  */
+ 
++// Marks of emphasis, strong and strikethrough that one paragraph can pair. What pairs them reads all
++// between two of them again, so thousands inside each other take minutes; the ones after stay text.
++const maxMarks = 1000;
++
+ export const resolver = {
+   resolveAll: createResolver()
+ };
+@@ -104,28 +109,38 @@ function createResolver(extraResolver) {
  
    /** @type {Resolver} */
    function resolveAllText(events, context) {
@@ -98,6 +114,7 @@ index b9383cb..941d716 100644
 -    let enter;
 +    let read = 0;
 +    let write = 0;
++    let marks = 0;
  
      // A rather boring computation (to merge adjacent `data` events) which
      // improves mm performance by 29%.
@@ -111,6 +128,16 @@ index b9383cb..941d716 100644
 +    // Compacts in place: a splice per merge shifts every later event each time.
 +    while (read < events.length) {
 +      const start = read;
++      const token = events[start][1];
++      if (
++        events[start][0] === 'enter' &&
++        (token.type === 'attentionSequence' ||
++          token.type === 'strikethroughSequenceTemporary') &&
++        (token._open || token._close) &&
++        ++marks > maxMarks
++      ) {
++        token.type = "data";
++      }
 +      if (events[start][1].type === "data") {
 +        read += 2;
 +        while (read < events.length && events[read][1].type === "data") read++;
@@ -133,11 +160,66 @@ index b9383cb..941d716 100644
      return extraResolver ? extraResolver(events, context) : events;
    }
  }
+@@ -143,6 +158,9 @@ function createResolver(extraResolver) {
+  */
+ function resolveAllLineSuffixes(events, context) {
+   let eventIndex = 0; // Skip first.
++  // Put in at the end, in one pass: a splice per line shifts every later event each time.
++  /** @type {Array<[index: number, token: Token]>} */
++  const added = [];
+ 
+   while (++eventIndex <= events.length) {
+     if ((eventIndex === events.length || events[eventIndex][1].type === "lineEnding") && events[eventIndex - 1][1].type === "data") {
+@@ -201,12 +219,22 @@ function resolveAllLineSuffixes(events, context) {
+         if (data.start.offset === data.end.offset) {
+           Object.assign(data, token);
+         } else {
+-          events.splice(eventIndex, 0, ['enter', token, context], ['exit', token, context]);
+-          eventIndex += 2;
++          added.push([eventIndex, token]);
+         }
+       }
+       eventIndex++;
+     }
+   }
++
++  let read = events.length;
++  let write = read + added.length * 2;
++  events.length = write;
++  while (added.length > 0) {
++    const [index, token] = added.pop();
++    while (read > index) events[--write] = events[--read];
++    events[--write] = ['exit', token, context];
++    events[--write] = ['enter', token, context];
++  }
++
+   return events;
+ }
+\ No newline at end of file
 diff --git a/dev/lib/initialize/text.js b/dev/lib/initialize/text.js
-index 7192e70..c9c78f3 100644
+index 7192e70..ec50962 100644
 --- a/dev/lib/initialize/text.js
 +++ b/dev/lib/initialize/text.js
-@@ -113,29 +113,26 @@ function createResolver(extraResolver) {
+@@ -5,6 +5,7 @@
+  *   Initializer,
+  *   Resolver,
+  *   State,
++ *   Token,
+  *   TokenizeContext
+  * } from 'micromark-util-types'
+  */
+@@ -12,6 +13,10 @@
+ import {ok as assert} from 'devlop'
+ import {codes, constants, types} from 'micromark-util-symbol'
+ 
++// Marks of emphasis, strong and strikethrough that one paragraph can pair. What pairs them reads all
++// between two of them again, so thousands inside each other take minutes; the ones after stay text.
++const maxMarks = 1000
++
+ export const resolver = {resolveAll: createResolver()}
+ export const string = initializeFactory('string')
+ export const text = initializeFactory('text')
+@@ -113,29 +118,37 @@ function createResolver(extraResolver) {
  
    /** @type {Resolver} */
    function resolveAllText(events, context) {
@@ -146,6 +228,7 @@ index 7192e70..c9c78f3 100644
 -    let enter
 +    let read = 0
 +    let write = 0
++    let marks = 0
  
      // A rather boring computation (to merge adjacent `data` events) which
      // improves mm performance by 29%.
@@ -159,6 +242,16 @@ index 7192e70..c9c78f3 100644
 +    // Compacts in place: a splice per merge shifts every later event each time.
 +    while (read < events.length) {
 +      const start = read
++      const token = events[start][1]
++      if (
++        events[start][0] === 'enter' &&
++        (token.type === 'attentionSequence' ||
++          token.type === 'strikethroughSequenceTemporary') &&
++        (token._open || token._close) &&
++        ++marks > maxMarks
++      ) {
++        token.type = types.data
++      }
 +      if (events[start][1].type === types.data) {
 +        read += 2
 +        while (read < events.length && events[read][1].type === types.data) read++
@@ -181,3 +274,234 @@ index 7192e70..c9c78f3 100644
  
      return extraResolver ? extraResolver(events, context) : events
    }
+@@ -154,6 +167,9 @@ function createResolver(extraResolver) {
+  */
+ function resolveAllLineSuffixes(events, context) {
+   let eventIndex = 0 // Skip first.
++  // Put in at the end, in one pass: a splice per line shifts every later event each time.
++  /** @type {Array<[index: number, token: Token]>} */
++  const added = []
+ 
+   while (++eventIndex <= events.length) {
+     if (
+@@ -226,13 +242,7 @@ function resolveAllLineSuffixes(events, context) {
+         if (data.start.offset === data.end.offset) {
+           Object.assign(data, token)
+         } else {
+-          events.splice(
+-            eventIndex,
+-            0,
+-            ['enter', token, context],
+-            ['exit', token, context]
+-          )
+-          eventIndex += 2
++          added.push([eventIndex, token])
+         }
+       }
+ 
+@@ -240,5 +250,15 @@ function resolveAllLineSuffixes(events, context) {
+     }
+   }
+ 
++  let read = events.length
++  let write = read + added.length * 2
++  events.length = write
++  while (added.length > 0) {
++    const [index, token] = added.pop()
++    while (read > index) events[--write] = events[--read]
++    events[--write] = ['exit', token, context]
++    events[--write] = ['enter', token, context]
++  }
++
+   return events
+ }
+diff --git a/dev/lib/initialize/document.js b/dev/lib/initialize/document.js
+index bca159e..5ccd923 100644
+--- a/dev/lib/initialize/document.js
++++ b/dev/lib/initialize/document.js
+@@ -2,6 +2,7 @@
+  * @import {
+  *   Construct,
+  *   ContainerState,
++ *   Event,
+  *   InitialConstruct,
+  *   Initializer,
+  *   Point,
+@@ -23,6 +24,10 @@ import {markdownLineEnding} from 'micromark-util-character'
+ import {splice} from 'micromark-util-chunked'
+ import {codes, constants, types} from 'micromark-util-symbol'
+ 
++// Block quotes and lists inside each other, as many as GitHub allows lists. With each further one
++// every step gets slower, and a walk through the tree runs out of stack: its marker stays text.
++const maxContainers = 100
++
+ /** @type {InitialConstruct} */
+ export const document = {tokenize: initializeDocument}
+ 
+@@ -46,6 +51,8 @@ function initializeDocument(effects) {
+   let childToken
+   /** @type {number} */
+   let lineStartOffset
++  // Where the last such line found what is still open: mostly the same paragraph.
++  let openIndex = 0
+ 
+   return start
+ 
+@@ -177,6 +184,8 @@ function initializeDocument(effects) {
+       )
+     }
+ 
++    if (continued >= maxContainers) return thereIsNoNewContainer(code)
++
+     // Check if there is a new container.
+     self.containerState = {}
+     return effects.check(
+@@ -202,6 +211,8 @@ function initializeDocument(effects) {
+ 
+   /** @type {State} */
+   function documentContinued(code) {
++    if (continued >= maxContainers) return flowStart(code)
++
+     // Try new containers.
+     self.containerState = {}
+     return effects.attempt(
+@@ -320,19 +331,13 @@ function initializeDocument(effects) {
+     // whether the lazy line started a new flow block.
+     // If it did, we exit the current containers between the two flow blocks.
+     if (self.parser.lazy[token.start.line]) {
++      // Exit where there’s still something open, which means it’s a lazy line
++      // part of something.
++      if (isStillOpen(childFlow.events[openIndex])) return
+       let index = childFlow.events.length
+-
+       while (index--) {
+-        if (
+-          // The token starts before the line ending…
+-          childFlow.events[index][1].start.offset < lineStartOffset &&
+-          // …and either is not ended yet…
+-          (!childFlow.events[index][1].end ||
+-            // …or ends after it.
+-            childFlow.events[index][1].end.offset > lineStartOffset)
+-        ) {
+-          // Exit: there’s still something open, which means it’s a lazy line
+-          // part of something.
++        if (isStillOpen(childFlow.events[index])) {
++          openIndex = index
+           return
+         }
+       }
+@@ -386,6 +391,20 @@ function initializeDocument(effects) {
+     }
+   }
+ 
++  /**
++   * @param {Event | undefined} event
++   * @returns {boolean}
++   */
++  function isStillOpen(event) {
++    return Boolean(
++      event &&
++        // The token starts before the line ending…
++        event[1].start.offset < lineStartOffset &&
++        // …and either is not ended yet or ends after it.
++        (!event[1].end || event[1].end.offset > lineStartOffset)
++    )
++  }
++
+   /**
+    * @param {number} size
+    *   Size.
+diff --git a/lib/initialize/document.js b/lib/initialize/document.js
+index 75e4749..913529a 100644
+--- a/lib/initialize/document.js
++++ b/lib/initialize/document.js
+@@ -2,6 +2,7 @@
+  * @import {
+  *   Construct,
+  *   ContainerState,
++ *   Event,
+  *   InitialConstruct,
+  *   Initializer,
+  *   Point,
+@@ -20,6 +21,10 @@
+ import { factorySpace } from 'micromark-factory-space';
+ import { markdownLineEnding } from 'micromark-util-character';
+ import { splice } from 'micromark-util-chunked';
++// Block quotes and lists inside each other, as many as GitHub allows lists. With each further one
++// every step gets slower, and a walk through the tree runs out of stack: its marker stays text.
++const maxContainers = 100;
++
+ /** @type {InitialConstruct} */
+ export const document = {
+   tokenize: initializeDocument
+@@ -47,6 +52,8 @@ function initializeDocument(effects) {
+   let childToken;
+   /** @type {number} */
+   let lineStartOffset;
++  // Where the last such line found what is still open: mostly the same paragraph.
++  let openIndex = 0;
+   return start;
+ 
+   /** @type {State} */
+@@ -149,6 +156,8 @@ function initializeDocument(effects) {
+       self.interrupt = Boolean(childFlow.currentConstruct && !childFlow._gfmTableDynamicInterruptHack);
+     }
+ 
++    if (continued >= maxContainers) return thereIsNoNewContainer(code);
++
+     // Check if there is a new container.
+     self.containerState = {};
+     return effects.check(containerConstruct, thereIsANewContainer, thereIsNoNewContainer)(code);
+@@ -170,6 +179,8 @@ function initializeDocument(effects) {
+ 
+   /** @type {State} */
+   function documentContinued(code) {
++    if (continued >= maxContainers) return flowStart(code);
++
+     // Try new containers.
+     self.containerState = {};
+     return effects.attempt(containerConstruct, containerContinue, flowStart)(code);
+@@ -271,17 +282,13 @@ function initializeDocument(effects) {
+     // whether the lazy line started a new flow block.
+     // If it did, we exit the current containers between the two flow blocks.
+     if (self.parser.lazy[token.start.line]) {
++      // Exit where there’s still something open, which means it’s a lazy line
++      // part of something.
++      if (isStillOpen(childFlow.events[openIndex])) return;
+       let index = childFlow.events.length;
+       while (index--) {
+-        if (
+-        // The token starts before the line ending…
+-        childFlow.events[index][1].start.offset < lineStartOffset && (
+-        // …and either is not ended yet…
+-        !childFlow.events[index][1].end ||
+-        // …or ends after it.
+-        childFlow.events[index][1].end.offset > lineStartOffset)) {
+-          // Exit: there’s still something open, which means it’s a lazy line
+-          // part of something.
++        if (isStillOpen(childFlow.events[index])) {
++          openIndex = index;
+           return;
+         }
+       }
+@@ -324,6 +331,20 @@ function initializeDocument(effects) {
+     }
+   }
+ 
++  /**
++   * @param {Event | undefined} event
++   * @returns {boolean}
++   */
++  function isStillOpen(event) {
++    return Boolean(
++      event &&
++        // The token starts before the line ending…
++        event[1].start.offset < lineStartOffset &&
++        // …and either is not ended yet or ends after it.
++        (!event[1].end || event[1].end.offset > lineStartOffset)
++    );
++  }
++
+   /**
+    * @param {number} size
+    *   Size.

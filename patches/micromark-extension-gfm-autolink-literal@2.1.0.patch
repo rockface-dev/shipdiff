@@ -1,8 +1,126 @@
 diff --git a/dev/lib/syntax.js b/dev/lib/syntax.js
-index 904e272..767f105 100644
+index 904e272..4298668 100644
 --- a/dev/lib/syntax.js
 +++ b/dev/lib/syntax.js
-@@ -953,6 +953,7 @@ function gfmAtext(code) {
+@@ -15,7 +15,6 @@ import {codes} from 'micromark-util-symbol'
+ const wwwPrefix = {tokenize: tokenizeWwwPrefix, partial: true}
+ const domain = {tokenize: tokenizeDomain, partial: true}
+ const path = {tokenize: tokenizePath, partial: true}
+-const trail = {tokenize: tokenizeTrail, partial: true}
+ const emailDomainDotTrail = {
+   tokenize: tokenizeEmailDomainDotTrail,
+   partial: true
+@@ -490,6 +489,12 @@ function tokenizeWwwPrefix(effects, ok, nok) {
+   }
+ }
+ 
++// The last two parts of a domain decide whether an underscore spoils it. From the last one refused:
++// where it began and its last dot but one. A `www.` between the two ends in the same parts; reading
++// on from each is quadratic.
++/** @type {WeakMap<object, {from: number, to: number}>} */
++const refusedDomain = new WeakMap()
++
+ /**
+  * Domain.
+  *
+@@ -502,6 +507,12 @@ function tokenizeWwwPrefix(effects, ok, nok) {
+  * @type {Tokenizer}
+  */
+ function tokenizeDomain(effects, ok, nok) {
++  const trail = createTrail(this)
++  const self = this
++  const from = self.now().offset
++  const known = refusedDomain.get(self.parser)
++  let lastDot = -1
++  let lastDotButOne = -1
+   /** @type {boolean | undefined} */
+   let underscoreInLastSegment
+   /** @type {boolean | undefined} */
+@@ -509,7 +520,7 @@ function tokenizeDomain(effects, ok, nok) {
+   /** @type {boolean | undefined} */
+   let seen
+ 
+-  return domainInside
++  return known && known.from <= from && from < known.to ? nok : domainInside
+ 
+   /**
+    * In domain.
+@@ -526,7 +537,9 @@ function tokenizeDomain(effects, ok, nok) {
+     // marker, optionally followed by more trailing markers, and then
+     // followed by an end.
+     if (code === codes.dot || code === codes.underscore) {
+-      return effects.check(trail, domainAfter, domainAtPunctuation)(code)
++      return trail.knownInside()
++        ? domainAtPunctuation(code)
++        : effects.check(trail, domainAfter, domainAtPunctuation)(code)
+     }
+ 
+     // GH documents that only alphanumerics (other than `-`, `.`, and `_`) can
+@@ -569,6 +582,8 @@ function tokenizeDomain(effects, ok, nok) {
+     else {
+       underscoreInLastLastSegment = underscoreInLastSegment
+       underscoreInLastSegment = undefined
++      lastDotButOne = lastDot
++      lastDot = self.now().offset
+     }
+ 
+     effects.consume(code)
+@@ -588,6 +603,7 @@ function tokenizeDomain(effects, ok, nok) {
+     // Note: that’s GH says a dot is needed, but it’s not true:
+     // <https://github.com/github/cmark-gfm/issues/279>
+     if (underscoreInLastLastSegment || underscoreInLastSegment || !seen) {
++      if (seen) refusedDomain.set(self.parser, {from, to: lastDotButOne})
+       return nok(code)
+     }
+ 
+@@ -607,6 +623,7 @@ function tokenizeDomain(effects, ok, nok) {
+  * @type {Tokenizer}
+  */
+ function tokenizePath(effects, ok) {
++  const trail = createTrail(this)
+   let sizeOpen = 0
+   let sizeClose = 0
+ 
+@@ -656,7 +673,9 @@ function tokenizePath(effects, ok) {
+       code === codes.underscore ||
+       code === codes.tilde
+     ) {
+-      return effects.check(trail, ok, pathAtPunctuation)(code)
++      return trail.knownInside()
++        ? pathAtPunctuation(code)
++        : effects.check(trail, ok, pathAtPunctuation)(code)
+     }
+ 
+     if (
+@@ -692,6 +711,27 @@ function tokenizePath(effects, ok) {
+   }
+ }
+ 
++/**
++ * `trail`, asked once for a run of trailing punctuation: where a run turns out to go on in the link,
++ * it does from each of its characters. Reading it again from every one is quadratic.
++ *
++ * @param {TokenizeContext} self
++ * @returns {{partial: true, tokenize: Tokenizer, knownInside: () => boolean}}
++ */
++function createTrail(self) {
++  let inside = -1
++  return {
++    knownInside: () => self.now().offset < inside,
++    partial: true,
++    tokenize(effects, ok, nok) {
++      return tokenizeTrail.call(this, effects, ok, function (code) {
++        inside = self.now().offset
++        return nok(code)
++      })
++    }
++  }
++}
++
+ /**
+  * Trail.
+  *
+@@ -953,6 +993,7 @@ function gfmAtext(code) {
  function previousUnbalanced(events) {
    let index = events.length
    let result = false
@@ -10,24 +128,35 @@ index 904e272..767f105 100644
  
    while (index--) {
      const token = events[index][1]
-@@ -962,6 +963,16 @@ function previousUnbalanced(events) {
+@@ -962,9 +1003,27 @@ function previousUnbalanced(events) {
        !token._balanced
      ) {
        result = true
 +      open = { index, token }
-+      break
-+    }
-+
-+    // The bracket an earlier walk found, if it is still there and still open.
-+    // Without this, every word after an unclosed `[` walks back to it.
-+    const known = token._gfmAutolinkLiteralOpen
-+    if (known && !known.token._balanced && events[known.index]?.[1] === known.token) {
-+      result = true
-+      open = known
        break
      }
  
-@@ -979,5 +990,6 @@ function previousUnbalanced(events) {
++    // The bracket an earlier walk found, if it is still there. Without this, every word after an
++    // unclosed `[` walks back to it. Closed since, nothing after it is open either.
++    const known = token._gfmAutolinkLiteralOpen
++    if (known && events[known.index]?.[1] === known.token) {
++      if (!known.token._balanced) {
++        result = true
++        open = known
++        break
++      }
++
++      // Never forward: a token is in the events twice, where it is entered and where it is exited.
++      if (known.index < index) {
++        index = known.index
++        continue
++      }
++    }
++
+     // If we’ve seen this token, and it was marked as not having any unbalanced
+     // bracket before it, we can exit.
+     if (token._gfmAutolinkLiteralWalkedInto) {
+@@ -979,5 +1038,6 @@ function previousUnbalanced(events) {
      events[events.length - 1][1]._gfmAutolinkLiteralWalkedInto = true
    }
  
@@ -35,10 +164,130 @@ index 904e272..767f105 100644
    return result
  }
 diff --git a/lib/syntax.js b/lib/syntax.js
-index dffbaf1..a412566 100644
+index dffbaf1..e9d1d27 100644
 --- a/lib/syntax.js
 +++ b/lib/syntax.js
-@@ -831,10 +831,21 @@ function gfmAtext(code) {
+@@ -15,10 +15,6 @@ const path = {
+   tokenize: tokenizePath,
+   partial: true
+ };
+-const trail = {
+-  tokenize: tokenizeTrail,
+-  partial: true
+-};
+ const emailDomainDotTrail = {
+   tokenize: tokenizeEmailDomainDotTrail,
+   partial: true
+@@ -442,6 +438,12 @@ function tokenizeWwwPrefix(effects, ok, nok) {
+   }
+ }
+ 
++// The last two parts of a domain decide whether an underscore spoils it. From the last one refused:
++// where it began and its last dot but one. A `www.` between the two ends in the same parts; reading
++// on from each is quadratic.
++/** @type {WeakMap<object, {from: number, to: number}>} */
++const refusedDomain = new WeakMap();
++
+ /**
+  * Domain.
+  *
+@@ -454,13 +456,19 @@ function tokenizeWwwPrefix(effects, ok, nok) {
+  * @type {Tokenizer}
+  */
+ function tokenizeDomain(effects, ok, nok) {
++  const trail = createTrail(this);
++  const self = this;
++  const from = self.now().offset;
++  const known = refusedDomain.get(self.parser);
++  let lastDot = -1;
++  let lastDotButOne = -1;
+   /** @type {boolean | undefined} */
+   let underscoreInLastSegment;
+   /** @type {boolean | undefined} */
+   let underscoreInLastLastSegment;
+   /** @type {boolean | undefined} */
+   let seen;
+-  return domainInside;
++  return known && known.from <= from && from < known.to ? nok : domainInside;
+ 
+   /**
+    * In domain.
+@@ -477,7 +485,9 @@ function tokenizeDomain(effects, ok, nok) {
+     // marker, optionally followed by more trailing markers, and then
+     // followed by an end.
+     if (code === 46 || code === 95) {
+-      return effects.check(trail, domainAfter, domainAtPunctuation)(code);
++      return trail.knownInside()
++        ? domainAtPunctuation(code)
++        : effects.check(trail, domainAfter, domainAtPunctuation)(code);
+     }
+ 
+     // GH documents that only alphanumerics (other than `-`, `.`, and `_`) can
+@@ -514,6 +524,8 @@ function tokenizeDomain(effects, ok, nok) {
+     else {
+       underscoreInLastLastSegment = underscoreInLastSegment;
+       underscoreInLastSegment = undefined;
++      lastDotButOne = lastDot;
++      lastDot = self.now().offset;
+     }
+     effects.consume(code);
+     return domainInside;
+@@ -532,6 +544,7 @@ function tokenizeDomain(effects, ok, nok) {
+     // Note: that’s GH says a dot is needed, but it’s not true:
+     // <https://github.com/github/cmark-gfm/issues/279>
+     if (underscoreInLastLastSegment || underscoreInLastSegment || !seen) {
++      if (seen) refusedDomain.set(self.parser, {from, to: lastDotButOne});
+       return nok(code);
+     }
+     return ok(code);
+@@ -550,6 +563,7 @@ function tokenizeDomain(effects, ok, nok) {
+  * @type {Tokenizer}
+  */
+ function tokenizePath(effects, ok) {
++  const trail = createTrail(this);
+   let sizeOpen = 0;
+   let sizeClose = 0;
+   return pathInside;
+@@ -582,7 +596,9 @@ function tokenizePath(effects, ok) {
+     // followed by more trailing markers, and then followed
+     // by an end.
+     if (code === 33 || code === 34 || code === 38 || code === 39 || code === 41 || code === 42 || code === 44 || code === 46 || code === 58 || code === 59 || code === 60 || code === 63 || code === 93 || code === 95 || code === 126) {
+-      return effects.check(trail, ok, pathAtPunctuation)(code);
++      return trail.knownInside()
++        ? pathAtPunctuation(code)
++        : effects.check(trail, ok, pathAtPunctuation)(code);
+     }
+     if (code === null || markdownLineEndingOrSpace(code) || unicodeWhitespace(code)) {
+       return ok(code);
+@@ -611,6 +627,27 @@ function tokenizePath(effects, ok) {
+   }
+ }
+ 
++/**
++ * `trail`, asked once for a run of trailing punctuation: where a run turns out to go on in the link,
++ * it does from each of its characters. Reading it again from every one is quadratic.
++ *
++ * @param {TokenizeContext} self
++ * @returns {{partial: true, tokenize: Tokenizer, knownInside: () => boolean}}
++ */
++function createTrail(self) {
++  let inside = -1;
++  return {
++    knownInside: () => self.now().offset < inside,
++    partial: true,
++    tokenize(effects, ok, nok) {
++      return tokenizeTrail.call(this, effects, ok, function (code) {
++        inside = self.now().offset;
++        return nok(code);
++      });
++    }
++  };
++}
++
+ /**
+  * Trail.
+  *
+@@ -831,13 +868,32 @@ function gfmAtext(code) {
  function previousUnbalanced(events) {
    let index = events.length;
    let result = false;
@@ -48,19 +297,30 @@ index dffbaf1..a412566 100644
      if ((token.type === 'labelLink' || token.type === 'labelImage') && !token._balanced) {
        result = true;
 +      open = { index, token };
-+      break;
-+    }
-+
-+    // The bracket an earlier walk found, if it is still there and still open.
-+    // Without this, every word after an unclosed `[` walks back to it.
-+    const known = token._gfmAutolinkLiteralOpen;
-+    if (known && !known.token._balanced && events[known.index]?.[1] === known.token) {
-+      result = true;
-+      open = known;
        break;
      }
  
-@@ -850,5 +861,6 @@ function previousUnbalanced(events) {
++    // The bracket an earlier walk found, if it is still there. Without this, every word after an
++    // unclosed `[` walks back to it. Closed since, nothing after it is open either.
++    const known = token._gfmAutolinkLiteralOpen;
++    if (known && events[known.index]?.[1] === known.token) {
++      if (!known.token._balanced) {
++        result = true;
++        open = known;
++        break;
++      }
++
++      // Never forward: a token is in the events twice, where it is entered and where it is exited.
++      if (known.index < index) {
++        index = known.index;
++        continue;
++      }
++    }
++
+     // If we’ve seen this token, and it was marked as not having any unbalanced
+     // bracket before it, we can exit.
+     if (token._gfmAutolinkLiteralWalkedInto) {
+@@ -850,5 +906,6 @@ function previousUnbalanced(events) {
      // anything.
      events[events.length - 1][1]._gfmAutolinkLiteralWalkedInto = true;
    }
