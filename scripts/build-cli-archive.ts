@@ -103,7 +103,7 @@ export function cliArchivePlatformKey(platform: BuildPlatform, arch: BuildArch):
 }
 
 export function cliArchiveStem(version: string, platform: BuildPlatform, arch: BuildArch): string {
-  return `t3-${version}-${cliArchivePlatformKey(platform, arch)}`;
+  return `shipdiff-${version}-${cliArchivePlatformKey(platform, arch)}`;
 }
 
 export function cliArchiveFileName(version: string, platform: BuildPlatform, arch: BuildArch) {
@@ -451,7 +451,7 @@ export const signMacArchiveContents = Effect.fn("signMacArchiveContents")(functi
         entry.endsWith(".node") ||
         entry.endsWith(".dylib") ||
         entry.endsWith("spawn-helper") ||
-        entry.endsWith("t3-resource-monitor"),
+        entry.endsWith("shipdiff-resource-monitor"),
     )
     .map((entry) => path.join(input.contentDir, entry));
 
@@ -607,7 +607,7 @@ const signWindowsExecutable = Effect.fn("signWindowsExecutable")(function* (
 // may get a fixed time.
 const HASHED_WEB_ASSET = /^client\/assets\/[^/]+-[\w-]{8}(\.[^/]+)?$/;
 const changesEveryRelease = (name: string) =>
-  name === "t3" ||
+  name === "shipdiff" ||
   (/^client\/(?!assets$)/.test(name) &&
     (!HASHED_WEB_ASSET.test(name) || /\.(js|css|json)$/.test(name)));
 const changesOften = (name: string) => /^node_modules\/@cursor(\/|$)/.test(name);
@@ -684,13 +684,13 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
   const path = yield* Path.Path;
   const repoRoot = yield* RepoRoot;
   const serverDir = path.join(repoRoot, "apps/server");
-  const executableName = input.platform === "win" ? "t3.exe" : "t3";
+  const executableName = input.platform === "win" ? "shipdiff.exe" : "shipdiff";
   // tsdown suffixes cross-built executables; prefer the exact target over the plain host build.
   const targetKey = `${input.platform === "mac" ? "darwin" : input.platform}-${input.arch}`;
   const targetExecutable = path.join(
     serverDir,
     "dist-exe",
-    `t3-${targetKey}${input.platform === "win" ? ".exe" : ""}`,
+    `shipdiff-${targetKey}${input.platform === "win" ? ".exe" : ""}`,
   );
   // The unsuffixed executable is valid only for the host platform and architecture.
   const hostPlatform = yield* HostProcess.Platform;
@@ -730,7 +730,15 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
   for (const file of ["LICENSE", "THIRD-PARTY-NOTICES.txt"]) {
     yield* fs.rename(path.join(contentDir, "client", file), path.join(contentDir, file));
   }
-  yield* fs.copy(resourceMonitorDir, path.join(contentDir, "resource-monitor"));
+  const stagedMonitor = path.join(contentDir, "resource-monitor");
+  yield* fs.copy(resourceMonitorDir, stagedMonitor);
+  for (const entry of yield* fs.readDirectory(stagedMonitor, { recursive: true })) {
+    if (!/(?:^|[/\\])t3-resource-monitor(?:\.exe)?$/u.test(entry)) continue;
+    yield* fs.rename(
+      path.join(stagedMonitor, entry),
+      path.join(stagedMonitor, entry.replace("t3-resource-monitor", "shipdiff-resource-monitor")),
+    );
+  }
   yield* stageRuntimeExternals({
     repoRoot,
     stageDir: contentDir,

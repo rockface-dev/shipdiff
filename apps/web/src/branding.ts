@@ -38,9 +38,9 @@ export const RELEASE_CHANNEL =
     : import.meta.env.VITE_RELEASE_CHANNEL === "preview"
       ? "preview"
       : releaseChannelOf(APP_VERSION);
-export const DESKTOP_DOWNLOAD_URL = "https://t3.codes/download";
+export const DESKTOP_DOWNLOAD_URL = "https://github.com/rockface-dev/shipdiff/releases";
 // Redirects to the App Store or Google Play to match the phone that opens it.
-export const MOBILE_APP_URL = "https://t3.codes/mobile";
+export const MOBILE_APP_URL = "https://github.com/rockface-dev/shipdiff/releases";
 // This build's own mobile app isn't in the stores yet, and the store apps above don't connect to
 // this build's T3 Connect. While false, the store links, their QR codes, the Welcome page's phone
 // setup and the account's "Mobile clients" stay hidden, and "Publish agent activity" says that no

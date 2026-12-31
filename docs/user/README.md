@@ -2,15 +2,21 @@
 slug: index
 ---
 
-# T3 Code user guide
+# Ship Different user guide
 
-1. [Install T3 Code](./install.md) on the computer with your code. Sign in to one [coding agent](./install.md#providers) with your own subscription or API key.
+1. [Install Ship Different](./install.md) on the computer with your code. Sign in to one [coding agent](./install.md#providers) with your own subscription or API key.
 2. Open a folder and choose [New thread](./thread-sidebar.md#start-a-thread). For parallel work in a Git repo, choose **New worktree** to give each thread its own branch and files.
 3. Check the [permission mode](./permission-modes.md) before sending your request.
 
 To work from a [phone or browser](./remote-access.md), keep that computer awake. Each computer running your agents is an **environment**.
 
-![Desktop, web, and phone clients connect to the T3 Code server on your host, which drives the coding agents installed there; agents talk directly to your provider](./images/how-it-works.svg)
+![Desktop, web, and phone clients connect to the Ship Different server on your host, which drives the coding agents installed there; agents talk directly to your provider](./images/how-it-works.svg)
+
+On a phone, open the web app (`app.shipdifferent.dev`) in the browser.
+
+**Not in this fork yet:** a phone app for everyone (our iPhone app is with invited testers only, and there is none for Android), a version for Windows or for Macs with an Intel chip, finished (Stable) releases, and a built-in Grok Build. Most of this guide comes from the official project: where a page describes one of these, that part does not apply here.
+
+When you use Ship Different Connect's tunnel, what you see and type on another device goes through Cloudflare, and Cloudflare can read it: see [Where does my code go?](./faq.md#where-does-my-code-go).
 
 ## Documentation index
 
@@ -53,7 +59,7 @@ To work from a [phone or browser](./remote-access.md), keep that computer awake.
 
 - [Codex](./providers-codex.md)
 - [Claude](./providers-claude.md)
-- [Grok Build](./providers-grok.md)
+- [Grok Build](./providers-grok.md) (not in this build)
 - [Antigravity](./providers-antigravity.md)
 - [OpenCode](./providers-opencode.md)
 - [Kiro](./providers-kiro.md)
@@ -66,17 +72,17 @@ To work from a [phone or browser](./remote-access.md), keep that computer awake.
 ### Remote, mobile & integrations
 
 - [Remote access, guest links, mobile alerts and moving threads](./remote-access.md)
-- [T3 Connect troubleshooting](./t3-connect-troubleshooting.md)
+- [Ship Different Connect troubleshooting](./t3-connect-troubleshooting.md)
 - [Home Screen widgets](./home-screen-widgets.md)
 - [Connect outside agents over MCP](./outside-agents.md)
 - [Secrets and headless 1Password](./secrets.md)
 
 ### Operations, monitoring & admin
 
-- [Running T3 Code in the background](./background-service.md)
+- [Running Ship Different in the background](./background-service.md)
 - [Updates and V1 recovery](./updating.md)
 - [Usage, pricing and limits](./usage.md)
 - [Diagnostics, power and issue triage](./diagnostics.md)
-- [CLI reference (`t3`)](./cli.md)
+- [CLI reference (`shipdiff`)](./cli.md)
 - [Privacy, telemetry and crash reports](./telemetry.md)
 - [Managed policy](./managed-policy.md)

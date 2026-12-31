@@ -1,6 +1,6 @@
 # Antigravity
 
-Choose **Set up** on Welcome or enable **Settings → Providers → Antigravity**. Use `agy` 1.5.1+ on the host or install the managed runtime (allow 1.25 GiB free). Choose **Sign in** and complete browser sign-in. For a remote host paste Google's completion code or full URL into T3 Code. Use **Command** to pin an executable and update custom installations manually.
+Choose **Set up** on Welcome or enable **Settings → Providers → Antigravity**. Use `agy` 1.5.1+ on the host or install the managed runtime (allow 1.25 GiB free). Choose **Sign in** and complete browser sign-in. For a remote host paste Google's completion code or full URL into Ship Different. Use **Command** to pin an executable and update custom installations manually.
 
 ## Sign-in methods
 
@@ -35,4 +35,4 @@ Add a separate Antigravity instance in **Settings → Providers** for each Googl
 
 ## Usage and troubleshooting
 
-For **Usage → Limits** enable [usage access](./usage.md) with a Google sign-in and Antigravity 1.5.22+. Refresh provider status after updates. Check [account plans](https://antigravity.google/docs/plans) for subscription errors. If background commands outlive their threads on macOS or Linux, set `T3CODE_ANTIGRAVITY_SHARED_PROCESS=0` on the instance.
+For **Usage → Limits** enable [usage access](./usage.md) with a Google sign-in and Antigravity 1.5.22+. Refresh provider status after updates. Check [account plans](https://antigravity.google/docs/plans) for subscription errors. If background commands outlive their threads on macOS or Linux, set `SHIPDIFF_ANTIGRAVITY_SHARED_PROCESS=0` on the instance.

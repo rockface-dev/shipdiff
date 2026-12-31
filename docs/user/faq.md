@@ -2,11 +2,11 @@
 
 ## What do I pay for?
 
-T3 Code is free. Use your existing Claude Code subscription or another [provider account](./install.md#providers). T3 Connect includes [three host machines](./remote-access.md#more-machines-with-t3-chat). A phone or browser controls a host and doesn't count toward this limit.
+Ship Different is free. Use your existing Claude Code subscription or another [provider account](./install.md#providers). Ship Different Connect includes [100 host machines](./remote-access.md#how-many-machines) for each account. A phone or browser controls a host and doesn't count toward this limit.
 
 ## Can I add a bunch of accounts for one provider?
 
-Add separate work and personal accounts for [Codex](./providers-codex.md#use-multiple-accounts) or [Claude](./providers-claude.md#multiple-accounts-and-presets). T3 Code can [show pooled limits](./usage.md#connect-a-cliproxyapi-hub) but won't rotate accounts for you. Check your provider's terms.
+Add separate work and personal accounts for [Codex](./providers-codex.md#use-multiple-accounts) or [Claude](./providers-claude.md#multiple-accounts-and-presets). Ship Different can [show pooled limits](./usage.md#connect-a-cliproxyapi-hub) but won't rotate accounts for you. Check your provider's terms.
 
 ## Can I use local models or an API key?
 
@@ -14,7 +14,11 @@ See [Claude routers](./providers-claude.md#openrouter-and-local-routers) and [te
 
 ## Where does my code go?
 
-Your host runs the agent, which sends context to its provider. [T3 Connect](./remote-access.md) routes remote sessions through a Cloudflare tunnel when a direct route isn't available. Check [telemetry and mobile diagnostics](./telemetry.md) separately.
+Your code and prompts go directly from your machine to your chosen provider.
+
+When you use Ship Different Connect's tunnel, what you see and type on another device travels between that device and your machine through Cloudflare (`cloudflared` on your machine). **Cloudflare can read that traffic:** prompts, answers, file contents and terminal output. It is encrypted between your device and Cloudflare, and between Cloudflare and your machine, but not end to end: Cloudflare decrypts it in between. The tunnel belongs to the Cloudflare account of this build's maintainers, so you trust them too. Their server, the relay, sets up the link and does not carry that traffic. To keep Cloudflare out of it, connect over your own network, Tailscale or SSH. To do without the relay too, pair your devices directly: a direct route that Ship Different found through Ship Different Connect still signs in through it. See [Remote access](./remote-access.md#reach-one-machine-several-ways). [What Ship Different Connect records](./telemetry.md#what-ship-different-connect-records) lists what the relay keeps.
+
+What the app itself sends about its use is on another page: [telemetry and diagnostics](./telemetry.md).
 
 ## Why is my provider missing?
 
@@ -22,4 +26,4 @@ Check the CLI and sign-in on the host. Set its [Command](./install.md#providers)
 
 ## Open source licenses
 
-Open **Settings → About → Legal → Open source licenses → View licenses** or **Settings → About T3 Code → Open source licenses** on mobile. The [MIT license](https://github.com/pingdotgg/t3code/blob/main/LICENSE) covers source code. Public forks need [their own branding](https://github.com/pingdotgg/t3code/blob/main/TRADEMARK.md).
+Open **Settings → About → Legal → Open source licenses → View licenses** or **Settings → About → Open source licenses** on mobile. The [MIT license](https://github.com/pingdotgg/t3code/blob/main/LICENSE) covers source code. Public forks need [their own branding](https://github.com/pingdotgg/t3code/blob/main/TRADEMARK.md).

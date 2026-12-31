@@ -272,7 +272,9 @@ function SignInPage({
               <T>Welcome to T3 Code</T>
             </h1>
             <p className="mt-2.5 text-sm text-muted-foreground [@media(max-height:30rem)]:mt-1.5">
-              <T>Sign in below for the best experience</T>
+              <T>
+                Accounts are by invitation for now. No account? Skip it: the app works without one.
+              </T>
             </p>
             <div
               className="mt-6 grid gap-2 [@media(max-height:30rem)]:mt-3 [@media(max-height:30rem)]:gap-1.5"

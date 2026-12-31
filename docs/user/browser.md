@@ -6,16 +6,16 @@ Web and mobile stream tabs from the [host](./remote-access.md#browser-host-setup
 
 ## Agent browser access
 
-**Settings → Browser → Agent browser access** applies to the next agent session for the environment or project. Turning it off leaves explicit [Claude in Chrome](./providers-claude.md#claude-in-chrome) settings intact. Choose **Take control** before interacting with an agent's tab, then release it to resume.
+**Settings → Browser → Agent browser access** applies to the next agent session for the environment or project. Turning it off keeps [Claude in Chrome](./providers-claude.md#claude-in-chrome) off too, even if you turned on **Enabled by default** in Claude Code's `/chrome` menu. Settings of your own, such as `--chrome`, still apply. Choose **Take control** before interacting with an agent's tab, then release it to resume.
 
 ## Import browser sessions
 
 Close the source browser. In desktop **Settings → Browser → Browser profiles → Add profile**, choose **Import from** and approve any keyring prompt. This copies cookies once. Some sites require another sign-in. Check agent access before importing signed-in sessions.
 
-- **macOS (Safari)**: Requires temporary **Full Disk Access** (grant in System Settings, quit/reopen T3 Code if macOS requires it, then reopen the import wizard). You can revoke Full Disk Access afterward.
+- **macOS (Safari)**: Requires temporary **Full Disk Access** (grant in System Settings, quit/reopen Ship Different if macOS requires it, then reopen the import wizard). You can revoke Full Disk Access afterward.
 - **Windows**: Supports Firefox, Zen, and Helium profiles using standard encryption. Other Chromium browsers use app-bound encryption and cannot be imported.
 - Partitioned cookies are skipped on all platforms. Administrators can disable cookie import via [managed policy](./managed-policy.md#other-capabilities).
 
 ## Default browser on macOS
 
-Select T3 Code in **System Settings → Desktop & Dock → Default web browser**. Switch back there too. Links open in the active browser panel or a new no-project thread.
+Select Ship Different in **System Settings → Desktop & Dock → Default web browser**. Switch back there too. Links open in the active browser panel or a new no-project thread.

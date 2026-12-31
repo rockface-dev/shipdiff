@@ -1,5 +1,5 @@
 > [!IMPORTANT]
-> **This is an unofficial fork** based on the T3 Code source code. It is not affiliated with, endorsed by, or maintained by T3 Tools, Inc. The official project is [pingdotgg/t3code](https://github.com/pingdotgg/t3code). What this fork changes is described in [fork/README.md](./fork/README.md).
+> **This is an unofficial fork** based on the T3 Code source code. It is not affiliated with, endorsed by, or maintained by T3 Tools, Inc. The official project is [pingdotgg/t3code](https://github.com/pingdotgg/t3code). What this fork changes is listed in [fork/CHANGES.md](./fork/CHANGES.md).
 >
 > **Ship Different is young.** Try it beside your usual tool; do not rely on it for daily work yet.
 >
