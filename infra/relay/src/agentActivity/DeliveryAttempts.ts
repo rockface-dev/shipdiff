@@ -46,6 +46,8 @@ export interface DeliveryAttemptInput {
 
 export interface DeliveryAttemptCompletionInput {
   readonly sourceJobId: string;
+  /** Gives the claim back for a later try: its lease counts as run out. */
+  readonly release?: boolean;
   readonly apnsStatus?: number;
   readonly apnsReason?: string;
   readonly apnsId?: string | null;
@@ -209,6 +211,7 @@ const make = Effect.gen(function* () {
           apnsReason: input.apnsReason ?? null,
           apnsId: input.apnsId ?? null,
           transportError: input.transportError ?? null,
+          ...(input.release ? { createdAt: "1970-01-01T00:00:00.000Z" } : {}),
         })
         .where(eq(relayDeliveryAttempts.sourceJobId, input.sourceJobId))
         .pipe(

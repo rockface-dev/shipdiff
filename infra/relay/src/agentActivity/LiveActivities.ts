@@ -178,6 +178,7 @@ export class LiveActivities extends Context.Service<
       readonly kind: Exclude<RelayDeliveryKind, "live_activity_start">;
       readonly aggregate: RelayAgentActivityAggregateState | null;
       readonly deliveredAt: string;
+      readonly queuedAt?: string;
     }) => Effect.Effect<void, LiveActivityDeliveryMarkPersistenceError>;
     readonly invalidateDeliveryToken: (input: {
       readonly userId: string;
@@ -473,6 +474,8 @@ const make = Effect.gen(function* () {
             ? null
             : yield* encodeRelayAgentActivityAggregateStateJson(input.aggregate).pipe(
                 Effect.flatMap(decodeJsonString),
+                // Tells an older card from this one; readers of the state itself drop it.
+                Effect.map((state) => Object.assign({ queuedAt: input.queuedAt }, state)),
                 Effect.map(Function.cast<unknown, RelayAgentActivityAggregateState>),
               );
 

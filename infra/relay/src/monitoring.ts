@@ -5,6 +5,7 @@ import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
+import { APNS_REFUSED_SPAN } from "./agentActivity/apnsOutcomes.ts";
 import { relayResourceNameForStage } from "./deploymentConfig.ts";
 
 const RUNBOOK_URL =
@@ -121,10 +122,11 @@ const relayMonitors: ReadonlyArray<RelayMonitor> = [
     query: (dataset) =>
       [
         `['${dataset}']`,
-        `| where name in ("relay.apns_deliveries.process_signed_job", "relay.fcm.process")`,
-        `| summarize total = count(), failed = countif(error == true)`,
+        `| where name in ("relay.apns_deliveries.process_signed_job", "relay.fcm.process", "${APNS_REFUSED_SPAN}")`,
+        // Apple refusing our key concerns every phone, so one refusal is enough, however few the jobs.
+        `| summarize refused = countif(name == "${APNS_REFUSED_SPAN}"), total = countif(name != "${APNS_REFUSED_SPAN}"), failed = countif(error == true and name != "${APNS_REFUSED_SPAN}")`,
         // Few jobs: one blip is already 10-33%, and one dead provider beside a working one is 50%. Upstream: 100 jobs, 10%.
-        `| project failure_pct = iff(total >= 3, 100.0 * failed / total, 0.0)`,
+        `| project failure_pct = iff(refused > 0, 100.0, iff(total >= 3, 100.0 * failed / total, 0.0))`,
       ].join("\n"),
     operator: "Above",
     threshold: 40,
