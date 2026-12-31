@@ -2,17 +2,22 @@ import * as Base64 from "effect/encoding/Base64";
 import * as Result from "effect/Result";
 
 const SVG_DATA_URL_PREFIX = "data:image/svg+xml;base64,";
-const STYLE_ELEMENT_RE = /<!--[\s\S]*?-->|(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi;
-const CSS_COMMENT_RE = /\/\*[\s\S]*?\*\//g;
+// The file is a repository's own. Where a comment, tag, block or run of spaces has no end, these take
+// it to the end of the text once, instead of looking for the end again from every later opening.
+// A `<!--` or a tag in a CDATA section is text.
+const STYLE_ELEMENT_RE =
+  /<!\[CDATA\[[\s\S]*?(?:\]\]>|$)|<!--[\s\S]*?(?:-->|$)|(<style\b[^>]*(?:>|$))([\s\S]*?)(<\/style>|$)/gi;
+const CSS_COMMENT_RE = /\/\*(?:[\s\S]*?\*\/|[\s\S]*)/g;
 const COLOR_SCHEME_MEDIA_RE =
   /@media(?:\s+(?:only\s+)?(?:all|screen)\s+and\s+|\s*)\(\s*prefers-color-scheme\s*:\s*(light|dark)\s*\)\s*\{/gi;
-const AT_RULE_BLOCK_RE = /@[^{};]*\{/g;
-const RULE_RE = /([^{}]*)\{([^{}]*)\}/g;
+const AT_RULE_BLOCK_RE = /@[^{};]*\{?/g;
+const RULE_RE = /(?<![^{}])([^{}]*)\{([^{}]*)\}/g;
 const IMPORTANT_RE = /!\s*important$/i;
 const PLAIN_COLOR_RE = /^(?:#[\da-f]{3,8}|[a-z]+|(?:rgba?|hsla?)\([\d\s.,%/]+\))$/i;
-const COMMENT_OR_SVG_TAG_RE = /<!--[\s\S]*?-->|<svg\b[^>]*>/gi;
-const COLOR_ATTRIBUTE_RE = /\s+color\s*=\s*(?:"[^"]*"|'[^']*')/i;
-const MEDIA_ATTRIBUTE_RE = /\s+media\s*=\s*(?:"([^"]*)"|'([^']*)')/i;
+const TEXT_OR_SVG_TAG_RE =
+  /<!\[CDATA\[[\s\S]*?(?:\]\]>|$)|<!--[\s\S]*?(?:-->|$)|<svg\b[^>]*(?:>|$)/gi;
+const COLOR_ATTRIBUTE_RE = /(?<!\s)\s+color\s*=\s*(?:"[^"]*"|'[^']*')/i;
+const MEDIA_ATTRIBUTE_RE = /(?<!\s)\s+media\s*=\s*(?:"([^"]*)"|'([^']*)')/i;
 const COLOR_SCHEME_CONDITION_RE =
   /^(?:(?:only\s+)?(?:all|screen)\s+and\s+)?\(\s*prefers-color-scheme\s*:\s*(light|dark)\s*\)$/i;
 
@@ -34,7 +39,7 @@ export function resolveSvgColorScheme(svg: string, scheme: FaviconColorScheme) {
   const styled = svg.replace(
     STYLE_ELEMENT_RE,
     (match, open: string, css: string | undefined, close: string) => {
-      if (css === undefined) return match;
+      if (css === undefined || !close) return match;
       const mediaAttribute = open.match(MEDIA_ATTRIBUTE_RE);
       const media = (mediaAttribute?.[1] ?? mediaAttribute?.[2])?.trim();
       if (media) {
@@ -45,7 +50,9 @@ export function resolveSvgColorScheme(svg: string, scheme: FaviconColorScheme) {
       }
       // Comments can hold braces or a commented-out `@media`, which the block matcher would count.
       const resolvedCss = replaceBlocks(
-        css.replace(CSS_COMMENT_RE, ""),
+        css.replace(CSS_COMMENT_RE, (comment) =>
+          /^\/\*[\s\S]*\*\/$/.test(comment) ? "" : comment,
+        ),
         COLOR_SCHEME_MEDIA_RE,
         (match, body) => (match[1]?.toLowerCase() === scheme ? body : ""),
       );
@@ -59,8 +66,8 @@ export function resolveSvgColorScheme(svg: string, scheme: FaviconColorScheme) {
 
 function withRootColor(svg: string, color: string) {
   let applied = false;
-  return svg.replace(COMMENT_OR_SVG_TAG_RE, (match) => {
-    if (applied || match.startsWith("<!--")) return match;
+  return svg.replace(TEXT_OR_SVG_TAG_RE, (match) => {
+    if (applied || match.startsWith("<!") || !match.endsWith(">")) return match;
     applied = true;
     return `${match.slice(0, 4)} color="${color}"${match.slice(4).replace(COLOR_ATTRIBUTE_RE, "")}`;
   });
@@ -74,7 +81,7 @@ function replaceBlocks(
   let result = "";
   let cursor = 0;
   for (const match of css.matchAll(opening)) {
-    if (match.index < cursor) continue;
+    if (match.index < cursor || !match[0].endsWith("{")) continue;
     const bodyStart = match.index + match[0].length;
     const bodyEnd = matchingBrace(css, bodyStart);
     if (bodyEnd === -1) break;
