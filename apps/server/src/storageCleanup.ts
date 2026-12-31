@@ -3263,7 +3263,7 @@ const make = Effect.gen(function* () {
             prefixes.has(ref.slice(0, ordinalStart)) &&
             (/^(0|[1-9]\d*)$/.test(ref.slice(ordinalStart)) ||
               (scopeIdByPrefix.has(ref.slice(0, ordinalStart)) &&
-                /^[1-9]\d*-(?:refused-)?start$/.test(ref.slice(ordinalStart))))
+                /^[1-9]\d*-(?:end|(?:refused-)?start)$/.test(ref.slice(ordinalStart))))
           );
         });
         if (refs.length > 0) {

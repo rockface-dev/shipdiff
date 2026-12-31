@@ -17,6 +17,7 @@ import { isEnvFile } from "../vcs/restoreKeepsEnv.ts";
 import { readSkipped, skippedTrailers } from "../vcs/restoreKeepsUnreadable.ts";
 import * as VcsDriver from "../vcs/VcsDriver.ts";
 import type { ProjectionStoreV2Error } from "../orchestration-v2/ProjectionStore.ts";
+import { changedOnlyByCommits } from "./commitsSinceTurn.ts";
 import { turnStartRef } from "./turnStart.ts";
 
 export interface BeforeTurn {
@@ -24,6 +25,8 @@ export interface BeforeTurn {
   readonly startedAt: number;
   /** That turn's run: the folder may have been kept as it found it. */
   readonly runOrdinal?: number;
+  /** Every run that goes and started. */
+  readonly runOrdinals?: ReadonlyArray<number>;
   /** The folder as it is now. Without one, it is captured here. */
   readonly currentCheckpointRef?: CheckpointRef;
 }
@@ -95,11 +98,14 @@ export const firstStart = Effect.fnUntraced(function* (
   const startedAt = Math.min(...[...starts, yield* DateTime.now].map(DateTime.toEpochMillis));
   // The first by number: a queued run that others overtook gets a new one when it starts.
   // A later run's snapshot would hold what this one's turn did.
-  const run = runs.find(
-    (one) =>
-      one.startedAt !== null || turns.some((turn) => turn.runAttemptId === one.activeAttemptId),
-  );
-  return { startedAt, ...(run === undefined ? {} : { runOrdinal: run.ordinal }) };
+  const runOrdinals = runs
+    .filter(
+      (one) =>
+        one.startedAt !== null || turns.some((turn) => turn.runAttemptId === one.activeAttemptId),
+    )
+    .map((run) => run.ordinal);
+  const [runOrdinal] = runOrdinals;
+  return { startedAt, runOrdinals, ...(runOrdinal === undefined ? {} : { runOrdinal }) };
 });
 
 /** A path that differs, with its content in the checkpoint and now. Zeros or empty: Git lists none. */
@@ -166,7 +172,7 @@ type Folder = Pick<RestoreInput, "cwd" | "checkpointRef" | "excludePaths">;
 const combine = Effect.fn("restoreBeforeTurn.combine")(function* (
   driver: Driver,
   { cwd, checkpointRef, excludePaths = [] }: Folder,
-  startedAt: number,
+  { startedAt, runOrdinals = [] }: BeforeTurn,
   currentCheckpointRef: CheckpointRef,
   withHidden: boolean,
 ) {
@@ -232,9 +238,25 @@ const combine = Effect.fn("restoreBeforeTurn.combine")(function* (
   const unreadable = new Set(readSkipped(current).map((path) => prefix + path));
   entries = entries.filter(({ path }) => !unreadable.has(path));
   const lookAtAll = (all: ReadonlyArray<Entry>) =>
-    lookAt(new Set(all.flatMap(({ path }) => [path, ...foldersAbove(path)])));
+    lookAt(new Set(all.flatMap(({ path }) => [path, ...foldersAbove(path)]))).pipe(
+      Effect.map((found) => {
+        // What a path leads to through a link is not in this folder, and Git takes none of it.
+        const isBehindLink = (path: string) =>
+          foldersAbove(path).some((folder) => found.get(folder)?.isSymbolicLink());
+        return new Map([...found].map(([path, info]) => [path, isBehindLink(path) ? null : info]));
+      }),
+    );
   const stats = yield* lookAtAll(entries);
   let kept = untouchedByTurn(entries, stats, capturedAt, startedAt);
+  const head = parents[0];
+  const committed = yield* changedOnlyByCommits({ git, checkpointRef, head, runOrdinals });
+  const untouched = new Set(kept);
+  // Not a submodule, which has commits of its own.
+  const isFolder = ({ path, mode }: Entry) =>
+    mode === "160000" || stats.get(path)?.isDirectory() === true;
+  kept = entries.filter(
+    (entry) => untouched.has(entry) || (committed.has(entry.path) && !isFolder(entry)),
+  );
   const isIgnoreFile = ({ path }: Pick<Entry, "path">) => /(?:^|\/)\.gitignore$/i.test(path);
   if (withHidden && entries.some((entry) => isIgnoreFile(entry) && !kept.includes(entry))) {
     // Its rules go back, and clean then deletes what only the turn's rules hide.
@@ -343,7 +365,10 @@ const combine = Effect.fn("restoreBeforeTurn.combine")(function* (
   const inode = ({ path }: Entry) => `${stats.get(path)?.dev}:${stats.get(path)?.ino}`;
   const listed = new Set(entries.filter(({ blob }) => isListed(blob)).map(inode));
   const fromDisk = (entry: Entry) =>
-    !isListed(entry.blob) && !(isListed(entry.blobBefore) && listed.has(inode(entry)));
+    // A commit deleted it, or put a link where its folder was.
+    stats.get(entry.path) !== null &&
+    !isListed(entry.blob) &&
+    !(isListed(entry.blobBefore) && listed.has(inode(entry)));
   const identity = {
     GIT_AUTHOR_NAME: "T3 Code",
     GIT_AUTHOR_EMAIL: "t3code@users.noreply.github.com",
@@ -429,7 +454,7 @@ const findSubmodules = Effect.fnUntraced(function* (
 const combineAll = Effect.fn("restoreBeforeTurn.combineAll")(function* (
   driver: Driver,
   root: Folder,
-  startedAt: number,
+  beforeTurn: BeforeTurn,
   currentCheckpointRef: CheckpointRef,
   combinedRef: CheckpointRef,
 ) {
@@ -440,7 +465,7 @@ const combineAll = Effect.fn("restoreBeforeTurn.combineAll")(function* (
   for (const folder of folders) {
     const { cwd } = folder;
     const attempt = (withHidden: boolean) =>
-      combine(driver, folder, startedAt, currentCheckpointRef, withHidden);
+      combine(driver, folder, beforeTurn, currentCheckpointRef, withHidden);
     const commit = yield* attempt(true).pipe(
       Effect.catch((cause) =>
         Effect.logWarning("Trying again without the files that the turn hid from Git", cause).pipe(
@@ -521,8 +546,7 @@ export const restoreBeforeTurn = Effect.fn("restoreBeforeTurn")(function* (
     input.checkpointRef.replace(/(?:ordinal\/)?\d*$/, "pre-rewind-before-turn"),
   );
   // By a name of its own, since the restore asks it what Git cannot read now, in submodules too.
-  const { startedAt, currentCheckpointRef: current = CheckpointRef.make(`${ref}-now`) } =
-    beforeTurn;
+  const { currentCheckpointRef: current = CheckpointRef.make(`${ref}-now`) } = beforeTurn;
   const none: DecidedSubmodules = new Map();
   const temporary = current === beforeTurn.currentCheckpointRef ? [ref] : [ref, current];
   const cleanUp = (folder: string) =>
@@ -532,7 +556,7 @@ export const restoreBeforeTurn = Effect.fn("restoreBeforeTurn")(function* (
       const folder = { cwd, ...(excludePaths === undefined ? {} : { excludePaths }) };
       yield* captureCheckpoint({ ...folder, checkpointRef: current, anySize: true });
     }
-    return yield* combineAll(driver, { ...input, checkpointRef }, startedAt, current, ref);
+    return yield* combineAll(driver, { ...input, checkpointRef }, beforeTurn, current, ref);
   }).pipe(
     Effect.tapError((cause) =>
       Effect.logWarning("Could not find edits made before the turn", cause),
