@@ -205,6 +205,8 @@ export class SourceControlProviderError extends Schema.TaggedError<SourceControl
   },
 ) {
   override get message(): string {
+    // Its detail is a whole sentence for a person.
+    if (this.provider === "unknown" && this.operation === "createChangeRequest") return this.detail;
     return `Source control provider ${this.provider} failed in ${this.operation}: ${this.detail}`;
   }
 }
