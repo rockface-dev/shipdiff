@@ -675,7 +675,7 @@ it("takes a message out again that the server turns out to have after a long tim
   startPage();
 });
 
-it("holds its own failed message while another tab has something newer, until its field changes", async () => {
+it("holds its own failed message while another tab has something newer, until its field is empty", async () => {
   const thread = threadWithHistory("tab-failed-here", 1);
   using _environment = newBrowser([thread], hangingLine);
   using _there = await failedElsewhere(thread, "not sent here", async (otherTab, key) => {
@@ -689,6 +689,9 @@ it("holds its own failed message while another tab has something newer, until it
     expect(waitingKeys()).toEqual([key]);
 
     useComposerDraftStore.getState().setPrompt(refOf(thread), "not sent here, changed");
+    expect(localStorage.getItem(key)).toContain("not sent here, changed");
+    expect(await holds()).toBe(true);
+    useComposerDraftStore.getState().clearComposerContent(refOf(thread));
     await vi.waitFor(async () => expect(await holds()).toBe(false));
     expect(waitingKeys()).toEqual([]);
   });

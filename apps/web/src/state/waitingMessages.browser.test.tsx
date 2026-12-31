@@ -743,7 +743,77 @@ it("offers a message whose upload failed after a second tab had saved a newer te
   await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
 });
 
-it("lets go of a failed message that a second tab saved over once its field changes", async () => {
+it("keeps what is added to a failed message that a second tab saves over", async () => {
+  const thread = threadWithHistory("wait-upload-added", 1);
+  using _environment = installFakeEnvironment([thread], hangingLine);
+  using uploads = hangingUploads();
+  {
+    await using _app = await openApp(pathOf(thread));
+    // It comes back without the space at its end.
+    await sendWhileUploading(thread, "sent with files ");
+    saveNow();
+    const other = savedDrafts().replaceAll("sent with files", "begun in the other tab");
+    localStorage.setItem(COMPOSER_DRAFT_STORAGE_KEY, other);
+    uploads.fail();
+    await vi.waitFor(() => expect(fieldOf(thread)).toContain("sent with files"));
+    useComposerDraftStore
+      .getState()
+      .setPrompt(
+        scopeThreadRef(ENVIRONMENT_ID, thread.id),
+        fieldOf(thread)!.replace("sent with files", "sent with files and more"),
+      );
+    saveNow();
+    expect(savedDrafts()).toContain("and more");
+    // The next letter typed in the second tab.
+    localStorage.setItem(COMPOSER_DRAFT_STORAGE_KEY, other);
+  }
+
+  const [key] = waitingKeys();
+  await reloadPage();
+  await using _app = await openApp(pathOf(thread));
+  await expect.element(page.getByText("Message not sent")).toBeVisible();
+  expect(fieldOf(thread)).toContain("begun in the other tab");
+  // The server can only have the message as it was.
+  pushMessage(thread, key!.split(":").at(-1)!, "the server has it");
+  await expect.element(page.getByText("the server has it")).toBeVisible();
+  using copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  await page.getByText("Copy message", { exact: true }).click();
+  expect(copy).toHaveBeenCalledWith(expect.stringContaining("sent with files and more"));
+  await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
+});
+
+it("says nothing of a failed message that was typed back and that the server has after all", async () => {
+  const thread = threadWithHistory("wait-upload-back", 1);
+  using _environment = installFakeEnvironment([thread], hangingLine);
+  using uploads = hangingUploads();
+  await using _app = await openApp(pathOf(thread));
+  await sendWhileUploading(thread, "sent with files");
+  saveNow();
+  const other = savedDrafts().replaceAll("sent with files", "begun in the other tab");
+  localStorage.setItem(COMPOSER_DRAFT_STORAGE_KEY, other);
+  uploads.fail();
+  await vi.waitFor(() => expect(fieldOf(thread)).toContain("sent with files"));
+  const [ref, sent] = [scopeThreadRef(ENVIRONMENT_ID, thread.id), fieldOf(thread)!];
+  const { setPrompt } = useComposerDraftStore.getState();
+  setPrompt(ref, `${sent}x`);
+  saveNow();
+  setPrompt(ref, sent);
+  saveNow();
+  // The deleted letter is an edit too.
+  expect(JSON.parse(savedDrafts()).state.draftsByThreadKey[scopedThreadKey(ref)].prompt).toBe(sent);
+
+  const [key] = waitingKeys();
+  pushMessage(thread, key!.split(":").at(-1)!, "the server has it");
+  await expect.element(page.getByText("the server has it")).toBeVisible();
+  // The first tab is closed, and this page is the second one.
+  localStorage.setItem(COMPOSER_DRAFT_STORAGE_KEY, other);
+  await reloadPage();
+  await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
+  expect(fieldOf(thread)).toContain("begun in the other tab");
+  expect(page.getByText("Message not sent").query()).toBeNull();
+});
+
+it("lets go of a failed message that a second tab saved over once its field is empty", async () => {
   const thread = threadWithHistory("wait-upload-changed", 1);
   using _environment = installFakeEnvironment([thread], hangingLine);
   using uploads = hangingUploads();
@@ -757,7 +827,7 @@ it("lets go of a failed message that a second tab saved over once its field chan
   uploads.fail();
   await vi.waitFor(() => expect(editor.element().textContent).toContain("sent with files"));
   expect(waitingKeys()).toHaveLength(1);
-  useComposerDraftStore.getState().setPrompt(scopeThreadRef(ENVIRONMENT_ID, thread.id), "changed");
+  useComposerDraftStore.getState().clearComposerContent(scopeThreadRef(ENVIRONMENT_ID, thread.id));
   await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
 });
 
@@ -805,12 +875,14 @@ it("leaves a text saved that a second tab wrote after the message had left, when
   saveNow();
   expect(savedDrafts()).toContain("begun over there since");
   expect(savedDrafts()).not.toContain("refused in the end");
-  // It is no edit, so it stays written down until it becomes one.
+  // It is no edit, so nothing is saved over until it becomes one.
   expect(localStorage.getItem(waitingKeys()[0]!)).toContain("refused in the end");
-  useComposerDraftStore.getState().setPrompt(scopeThreadRef(ENVIRONMENT_ID, thread.id), "changed");
-  await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
+  const ref = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  useComposerDraftStore.getState().setPrompt(ref, "changed");
   saveNow();
   expect(savedDrafts()).toContain("changed");
+  useComposerDraftStore.getState().clearComposerContent(ref);
+  await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
 });
 
 it("keeps a message that this tab loaded before it left and another tab saved over since", async () => {
