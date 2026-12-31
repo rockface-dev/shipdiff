@@ -1,15 +1,9 @@
 > [!IMPORTANT]
-> **This is an unofficial fork** based on the T3 Code source code. It is not affiliated with, endorsed by, or maintained by T3 Tools, Inc. The official project is [pingdotgg/t3code](https://github.com/pingdotgg/t3code). What this fork changes is described in [fork/README.md](./fork/README.md).
+> **This is an unofficial fork** based on the T3 Code source code. It is not affiliated with, endorsed by, or maintained by T3 Tools, Inc. The official project is [pingdotgg/t3code](https://github.com/pingdotgg/t3code). What this fork changes is listed in [fork/CHANGES.md](./fork/CHANGES.md).
 >
 > **Ship Different is young.** Try it beside your usual tool; do not rely on it for daily work yet.
 >
-> **To use this fork, stop reading here.** It runs on Linux (x64) and on Macs with an Apple chip: [install it](./docs/user/install.md) or take a file from [releases](https://github.com/rockface-dev/shipdiff/releases). Everything below is the official project's own README, kept as it is. Its downloads, store apps, package managers and Discord belong to the official project, not to this fork.
-
-<p align="center">
-  <a href="https://t3.codes">
-    <img src="./assets/prod/t3-black-web-icon-192x192.png" width="80" height="80" alt="T3 Code logo" />
-  </a>
-</p>
+> **To use this fork, stop reading here.** It runs on Linux (x64) and on Macs with an Apple chip: [install it](./docs/user/install.md) or take a file from [releases](https://github.com/rockface-dev/shipdiff/releases). Everything below is the official project's own README, without its pictures. Its downloads, store apps, package managers and Discord belong to the official project, not to this fork.
 
 <h1 align="center">T3 Code</h1>
 
@@ -22,12 +16,6 @@
   <a href="https://app.t3.codes">Web</a> ·
   <a href="./docs/user/README.md">Docs</a> ·
   <a href="https://discord.gg/jn4EGJjrvv">Discord</a>
-</p>
-
-<p align="center">
-  <a href="https://t3.codes">
-    <img src="./.github/readme/hero.webp" width="100%" alt="T3 Code on desktop with a finished Claude thread, next to the phone app asking to approve a command from Codex" />
-  </a>
 </p>
 
 T3 Code runs the coding agents on your machine and gives them one fast interface. Start a thread at your desk, then approve the next step from your phone.

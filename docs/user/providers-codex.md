@@ -16,7 +16,7 @@ CODEX_HOME=~/.codex_personal codex login
 | Codex Work     | `~/.codex`    | _(leave empty)_     |
 | Codex Personal | `~/.codex`    | `~/.codex_personal` |
 
-![Settings → Providers with a Codex instance selected; its Config folder and Account folder fields are highlighted](./images/provider-instance-card.webp)
+Both fields are in **Settings → Providers**: select the Codex instance, then fill in **Config folder** and **Account folder**.
 
 - Both instances must share the same **Config folder**. Keep the account folder fresh—don't copy your full Codex home into it.
 - The second account needs file-based credential storage (`auth.json`); see [OpenAI's credential storage guide](https://learn.chatgpt.com/docs/auth#credential-storage).
@@ -32,11 +32,11 @@ On web or desktop finish work before **Switch to Codex CLI → Switch**. Switchi
 
 ## Features and options
 
-- **Persistent** reasoning can consume limits faster. T3 Code overrides `model_reasoning_effort` when you explicitly select a level.
+- **Persistent** reasoning can consume limits faster. Ship Different overrides `model_reasoning_effort` when you explicitly select a level.
 - For supported accounts enable image generation in new sessions with `-c features.image_generation=true` in **Launch arguments**. For audio install and enable Sound and type `$sound`.
 - For MCP OAuth select **Settings → Tools → Sign in**, approve in your browser and paste the redirect into **Finish sign-in**.
 - `/feedback <description>` uploads the conversation and Codex logs to OpenAI.
 
 ## OpenAI Chrome extension
 
-Using your signed-in Chrome profile via [OpenAI's Chrome extension](https://learn.chatgpt.com/docs/chrome-extension) requires a browser connection for the Codex thread. For remote environments, forward the remote page's port or use a reachable URL—T3 Code's built-in preview browser uses its own separate session.
+Using your signed-in Chrome profile via [OpenAI's Chrome extension](https://learn.chatgpt.com/docs/chrome-extension) requires a browser connection for the Codex thread. For remote environments, forward the remote page's port or use a reachable URL—Ship Different's built-in preview browser uses its own separate session.

@@ -507,7 +507,7 @@ it.effect.each([
       libraries: ["libnss3.so"],
     }),
     need: "libraries",
-    command: "sudo npx t3 browser setup",
+    command: "sudo t3 browser setup",
   },
 ])("gives viewers recovery guidance ($need)", ({ error, need, command }) =>
   Effect.gen(function* () {
