@@ -34,7 +34,6 @@ import {
   type ThreadId,
   trimAsciiWhitespace,
 } from "@t3tools/contracts/baseSchemas";
-import { clampManagedRuntimeMode } from "@t3tools/contracts/managedPolicy";
 import type {
   OrchestrationV2ThreadLaunchWorkspaceStrategy,
   OrchestrationV2ThreadReference,
@@ -69,6 +68,7 @@ import {
   scheduleTimeZoneLabel,
 } from "@t3tools/client-runtime/scheduled-task-time-zone";
 import { scheduledTaskDefaultModel } from "@t3tools/client-runtime/scheduled-task-model";
+import { scheduledTaskAccess } from "@t3tools/client-runtime/scheduled-task-access";
 import {
   SCHEDULED_TASK_TEMPLATES,
   scheduledTaskGateScriptExample,
@@ -106,6 +106,7 @@ import { webhookAddress } from "@t3tools/client-runtime/webhook-address";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { ScheduledRelativeLabel } from "./ScheduledRelativeLabel";
+import { ScheduledTaskPermission, ScheduledTaskPermissionLabel } from "./ScheduledTaskPermission";
 import {
   useEnvironment,
   useEnvironmentHttpBaseUrl,
@@ -251,7 +252,7 @@ const EMPTY_DRAFT: DraftState = {
   startFromOrigin: true,
   existingWorktreePath: "",
   modelSelection: null,
-  runtimeMode: "full-access",
+  runtimeMode: null,
   interactionMode: "default",
   gateScript: "",
   signatureEnabled: false,
@@ -1067,6 +1068,7 @@ function ScheduledTaskRow({
               {messages(RUN_STATUS_LABELS[runStatus])}
             </Badge>
           ) : null}
+          {task.threadId === null ? <ScheduledTaskPermissionLabel mode={task.runtimeMode} /> : null}
           {task.threadId !== null && scheduledTaskThreadMode(task) !== "new_thread" ? (
             <ScheduledTaskThreadLink
               environmentId={environmentId}
@@ -1809,6 +1811,12 @@ function ScheduledTaskEditorForm({
   const activeInstanceId =
     activeSelection?.instanceId ?? firstInstance?.instanceId ?? ("" as ProviderInstanceId);
   const activeModel = activeSelection?.model ?? "";
+  const runtimeMode = scheduledTaskAccess(
+    draft.runtimeMode,
+    { settings, providers, managedPolicy },
+    selectedProject,
+    activeInstanceId,
+  );
   const boundModelSelection = useThreadModelSelection(
     draft.threadId ? scopeThreadRef(environmentId, draft.threadId as ThreadId) : null,
   );
@@ -1924,7 +1932,7 @@ function ScheduledTaskEditorForm({
         ? {
             id: draft.editingId as ScheduledTaskId,
             requireExisting: true,
-            ...uneditedTaskAccess(base, draft),
+            ...uneditedTaskAccess(session.task ?? base, draft),
           }
         : {}),
       title: draft.title.trim(),
@@ -1940,10 +1948,7 @@ function ScheduledTaskEditorForm({
       ...(draft.sendMode === (liveTask?.sendMode ?? "queue") ? {} : { sendMode: draft.sendMode }),
       workspaceStrategy,
       modelSelection: selection,
-      // Tasks have no mode picker; a mode above the administrator's ceiling would fail every run.
-      runtimeMode:
-        clampManagedRuntimeMode(environment?.serverConfig?.managedPolicy, draft.runtimeMode) ??
-        draft.runtimeMode,
+      runtimeMode,
       interactionMode: draft.interactionMode,
       ...(offersGateScripts ? { gateScript: draft.gateScript.trim() || null } : {}),
       creationSource: "web",
@@ -2289,6 +2294,18 @@ function ScheduledTaskEditorForm({
               ) : null}
             </div>
           </Field>
+
+          <ScheduledTaskPermission
+            mode={runtimeMode}
+            supportedModes={
+              instanceEntries.find((entry) => entry.instanceId === shownInstanceId)?.snapshot
+                .supportedRuntimeModes
+            }
+            environmentId={environmentId}
+            threadId={draft.threadId}
+            disabled={saving || !connected}
+            onPick={(picked) => setDraft((current) => ({ ...current, runtimeMode: picked }))}
+          />
 
           <div className="space-y-3">
             {session.task?.schedule.type === "interval" &&
