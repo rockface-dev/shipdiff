@@ -16,6 +16,7 @@ import * as Stream from "effect/Stream";
 
 import * as BuiltInDrivers from "./builtInDrivers.ts";
 import { sourceControlDefinitions } from "./sourceControlDefinitions.ts";
+import { noPullRequestsDetail } from "./unknownHost.ts";
 import * as SourceControlProvider from "@t3tools/source-control-core/server/SourceControlProvider";
 import {
   probeSourceControlProvider,
@@ -96,7 +97,7 @@ function unsupportedProvider(
         operation: "createChangeRequest",
         cwd: input.cwd,
         reference: SourceControlProvider.transportSafeSourceControlErrorValue(input.headSelector),
-        detail: `No ${kind} source control provider is registered.`,
+        detail: noPullRequestsDetail(kind, input.context),
       }),
     getRepositoryCloneUrls: (input) =>
       new SourceControlProviderError({
