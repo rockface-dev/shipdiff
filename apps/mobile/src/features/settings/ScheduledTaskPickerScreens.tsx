@@ -2,6 +2,7 @@ import { msg, T, useGT, useMessages } from "gt-react-native";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { LegendList } from "@legendapp/list/react-native";
 import { useNavigation } from "@react-navigation/native";
+import { scheduledTaskAccess } from "@t3tools/client-runtime/scheduled-task-access";
 import { scheduledTaskDestinationRows } from "@t3tools/client-runtime/scheduled-task-destination";
 import {
   scheduledTaskBaseBranches,
@@ -51,6 +52,9 @@ export function ScheduledTaskModelPickerRouteScreen() {
     [config, selectedModel, projectId],
   );
   const providerGroups = useMemo(() => groupByProvider(models), [models]);
+  const project = useProjects().find(
+    (entry) => entry.environmentId === editor?.environmentId && entry.id === projectId,
+  );
 
   if (!editor) return <MissingTaskDraft />;
 
@@ -95,7 +99,13 @@ export function ScheduledTaskModelPickerRouteScreen() {
             : current,
         )
       }
-      runtimeMode={editor.draft.runtimeMode}
+      runtimeMode={scheduledTaskAccess(
+        editor.draft.runtimeMode,
+        config,
+        project,
+        selectedModel?.instanceId,
+      )}
+      keepsRuntimeMode
       onUpdateRuntimeMode={(runtimeMode) =>
         setEditor((current) =>
           current

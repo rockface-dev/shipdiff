@@ -179,7 +179,8 @@ export type ScheduledTaskDraft = {
   readonly checkoutPath: string;
   readonly enabled: boolean;
   readonly startFromOrigin: boolean;
-  readonly runtimeMode: RuntimeMode;
+  /** Null until picked: the default of the project, as it is then. */
+  readonly runtimeMode: RuntimeMode | null;
   readonly sendMode: ScheduledTaskSendMode;
   readonly gateScript: string;
 };
@@ -283,7 +284,7 @@ export function createDraft(
     checkoutPath: "",
     enabled: true,
     startFromOrigin: true,
-    runtimeMode: "full-access",
+    runtimeMode: null,
     sendMode: "queue",
     gateScript: "",
   };
