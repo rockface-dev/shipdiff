@@ -1,3 +1,4 @@
+import { emptyDataUrl } from "./keptPictures";
 import type { StateStorage } from "./storage";
 import { randomUUID } from "./utils";
 
@@ -31,14 +32,22 @@ export function createComposerDraftImageStorage(storage: StateStorage) {
       const images = new Map<string, string>();
       for (const draft of Object.values(parsed?.state?.draftsByThreadKey ?? {})) {
         if (!Array.isArray(draft?.attachments)) continue;
-        const mutable = draft as { attachments: Array<{ dataUrl?: unknown } | null> };
+        const mutable = draft as {
+          attachments: Array<{ dataUrl?: unknown; mimeType?: unknown } | null>;
+        };
         mutable.attachments = mutable.attachments.filter((attachment) => {
           const key = attachment?.dataUrl;
           if (!attachment || typeof key !== "string" || !key.startsWith(IMAGE_KEY_PREFIX)) {
             return true;
           }
           const dataUrl = images.get(key) ?? saved.get(key) ?? storage.getItem(key);
-          if (typeof dataUrl !== "string") return false;
+          if (typeof dataUrl !== "string") {
+            // Another tab replaced the entry, or had no room for it. Dropped here, the next save would
+            // drop the picture for good; its record finds the bytes that stand in the database.
+            if (typeof attachment.mimeType !== "string") return false;
+            attachment.dataUrl = emptyDataUrl(attachment.mimeType);
+            return true;
+          }
           images.set(key, dataUrl);
           attachment.dataUrl = dataUrl;
           return true;
