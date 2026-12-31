@@ -14,7 +14,7 @@ import {
 } from "@t3tools/contracts/workspaceFolders";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { isWindowsAbsolutePath } from "@t3tools/shared/path";
+import { isWindowsAbsolutePath, trimTrailingSlashes } from "@t3tools/shared/path";
 import { fromLenientJson } from "@t3tools/shared/schemaJson";
 import { parseT3ProjectFile } from "@t3tools/shared/t3ProjectFile";
 import * as Cache from "effect/Cache";
@@ -150,14 +150,17 @@ export const parseGitmodulesPaths = (text: string): ReadonlyArray<string> => {
       blank = "";
       if (char === '"') quoted = !quoted;
       else if (char !== "\\") value += char;
-      else if (index === raw.length - 1) raw += lines[++lineIndex] ?? "";
-      else {
+      else if (index === raw.length - 1) {
+        // Only the next line: a value put together again for each of many lines is quadratic.
+        raw = lines[++lineIndex] ?? "";
+        index = -1;
+      } else {
         const next = raw[++index] ?? "";
         value += GIT_CONFIG_ESCAPES[next] ?? next;
       }
     }
     if (submoduleName !== undefined && entry[1]?.toLowerCase() === "path") {
-      paths.set(submoduleName, value.replace(/\/+$/, ""));
+      paths.set(submoduleName, trimTrailingSlashes(value, false));
     }
   }
   return [...paths.values()].filter((path) => path !== "");

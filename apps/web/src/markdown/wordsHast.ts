@@ -110,6 +110,9 @@ export interface WordsHastOptions {
 
 const CODEX_DIRECTIVES = ["codex-file-citation", "codex-followup", "artifact-template"];
 
+// Without the lookbehind, a long run of spaces inside the text is tried from each of them.
+const SPACES_AT_END = /(?<![ \t])[ \t]+$/;
+
 const RAW_HEADING = /<h[12][\s/>]/i;
 const HEADING = /^h[1-6]$/;
 const ATTRIBUTE =
@@ -1332,7 +1335,7 @@ function breakLines(paragraph: Element, breaks: boolean) {
   ) {
     items.splice(trailing, 0, BREAK, { type: "text", value: "\n" });
     if (beforeTrailing.type === "text") {
-      beforeTrailing.value = beforeTrailing.value.replace(/[ \t]+$/, "");
+      beforeTrailing.value = beforeTrailing.value.replace(SPACES_AT_END, "");
       if (!beforeTrailing.value) items.splice(trailing - 1, 1);
     }
   }
@@ -1372,7 +1375,7 @@ function breakLines(paragraph: Element, breaks: boolean) {
       if (index > 0) {
         if (breaksHere) {
           const previous = parts.at(-1);
-          if (previous?.type === "text") previous.value = previous.value.replace(/[ \t]+$/, "");
+          if (previous?.type === "text") previous.value = previous.value.replace(SPACES_AT_END, "");
           parts.push(BREAK);
         }
         parts.push({ type: "text", value: `\n${line}` });

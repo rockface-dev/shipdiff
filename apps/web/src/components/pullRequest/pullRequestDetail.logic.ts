@@ -670,9 +670,10 @@ function readableBody(raw: string): string | null {
     if (start < from) continue;
     readable += body.slice(from, start);
     // A line that was all comment is dropped rather than left as a blank one.
-    const ownLine = /(?:^|\n)[ \t>]*$/u.test(readable) && /^[ \t]*(?:\n|$)/u.test(body.slice(end));
+    const line = readable.slice(readable.lastIndexOf("\n") + 1);
+    const ownLine = /^[ \t>]*$/u.test(line) && /^[ \t]*(?:\n|$)/u.test(body.slice(end));
     if (ownLine) {
-      readable = readable.replace(/[ \t>]*$/u, "");
+      readable = readable.slice(0, readable.length - line.length);
       from = end + (/^[ \t]*\n/u.exec(body.slice(end))?.[0].length ?? 0);
     } else {
       from = end;
