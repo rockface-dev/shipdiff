@@ -145,6 +145,7 @@
     "./settings-models": "./src/settingsModels.ts",
     "./settings-text": "./src/settingsText.ts",
     "./scheduled-task-model": "./src/scheduledTaskModel.ts",
+    "./scheduled-task-access": "./src/scheduledTaskAccess.ts",
     "./scheduled-task-worktree": "./src/scheduledTaskWorktree.ts",
     "./connection": "./src/connection/index.ts",
     "./authorization": "./src/authorization/index.ts",
