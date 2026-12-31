@@ -207,6 +207,8 @@ export interface ProviderReplayLayerOptions {
     store: ProjectionStore.ProjectionStoreV2Shape,
   ) => ProjectionStore.ProjectionStoreV2Shape;
   readonly managedPolicy?: ManagedPolicyDocument;
+  /** The server's folders, for a test that prepares what is in them. */
+  readonly serverConfig?: ServerConfig.ServerConfig["Service"];
   readonly worktreeSetup?: {
     readonly pending: ThreadWorktreeRestore["Service"]["pendingSetup"];
     readonly run: ProjectSetupScriptRunner.ProjectSetupScriptRunner["Service"]["runForThread"];
@@ -290,7 +292,9 @@ export function layerWithRegistry<Error>(
 ) {
   const layerServerConfig = Layer.effect(
     ServerConfig.ServerConfig,
-    makeReplayServerConfig(scenario.name).pipe(Effect.orDie),
+    options.serverConfig === undefined
+      ? makeReplayServerConfig(scenario.name).pipe(Effect.orDie)
+      : Effect.succeed(options.serverConfig),
   ).pipe(Layer.provide(NodeServices.layer));
   // A thread without a worktree would otherwise fall back to process.cwd(), so checkpoints
   // would run git against the checkout running the tests and race its other users.
