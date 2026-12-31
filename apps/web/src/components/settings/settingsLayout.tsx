@@ -385,6 +385,9 @@ export function SettingsRow({
     managedPaths,
     managed,
   });
+  // Without a connection the settings read here are the built-in ones, not the person's. What
+  // follows them keeps its place, so that the page does not jump.
+  const away = unavailable && context?.connectedEnvironments.length === 0;
   const clearOverrides = useClearScopedSettings();
   const clearProjectOverrides = useClearProjectOverrides();
   const mixed =
@@ -445,13 +448,13 @@ export function SettingsRow({
     resetAction
   );
   const renderedControl =
-    inertReason !== undefined && control ? (
+    inertReason !== undefined && (control || (away && children)) ? (
       <SettingsInertControl
         reason={inertReason}
         labelledBy={titleId}
         className="w-full @min-[32rem]/settings-row:w-auto"
       >
-        {control}
+        {away ? (context.configPending ? gt`Loading…` : gt`Unavailable`) : control}
       </SettingsInertControl>
     ) : (
       control
@@ -485,7 +488,7 @@ export function SettingsRow({
             ? { state: "environment", summary: gt`Set on the environment` }
             : { state: "default", summary: gt`Built-in default` };
   const renderedInheritance =
-    context && serverScoped && settingKeys.length > 0 ? (
+    context && serverScoped && settingKeys.length > 0 && !away ? (
       <SettingInheritance
         state={inheritance.state}
         summary={inheritance.summary}
@@ -544,12 +547,19 @@ export function SettingsRow({
             ) : null}
           </div>
           {description ? (
-            <p className="max-w-2xl text-pretty text-xs leading-normal text-muted-foreground">
+            <p
+              className={cn(
+                "max-w-2xl text-pretty text-xs leading-normal text-muted-foreground",
+                away && "invisible",
+              )}
+            >
               {description}
             </p>
           ) : null}
           {renderedStatus ? (
-            <div className="pt-0.5 text-xs text-muted-foreground">{renderedStatus}</div>
+            <div className={cn("pt-0.5 text-xs text-muted-foreground", away && "invisible")}>
+              {renderedStatus}
+            </div>
           ) : null}
         </div>
         {renderedControl ? (
@@ -559,7 +569,7 @@ export function SettingsRow({
         ) : null}
       </div>
       {unavailable && children ? (
-        <div inert className="opacity-50">
+        <div inert className={away ? "invisible" : "opacity-50"}>
           {children}
         </div>
       ) : (
