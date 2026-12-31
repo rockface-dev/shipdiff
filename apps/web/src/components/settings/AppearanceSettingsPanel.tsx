@@ -43,7 +43,6 @@ import { SidebarRowLayoutRow } from "./SidebarRowLayoutRow";
 const ENVIRONMENT_IDENTIFICATION_LABELS: Record<EnvironmentIdentificationMode, string> = {
   artwork: msg("Artwork"),
   "nightly-artwork": msg("Nightly artwork"),
-  "dev-artwork": msg("Dev artwork"),
   pill: msg("Version pill"),
   none: msg("None"),
 };
@@ -64,7 +63,6 @@ function environmentIdentificationOptions(
   if (stageVariant === "nightly") {
     return [
       ["artwork", msg("Nightly artwork")],
-      ["dev-artwork", msg("Dev artwork")],
       ["pill", msg("Version pill")],
       ["none", msg("None")],
     ];
@@ -72,7 +70,6 @@ function environmentIdentificationOptions(
   return [
     ["artwork", msg("None")],
     ["nightly-artwork", msg("Nightly artwork")],
-    ["dev-artwork", msg("Dev artwork")],
   ];
 }
 
