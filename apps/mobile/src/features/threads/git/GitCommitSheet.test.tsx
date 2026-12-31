@@ -231,7 +231,7 @@ it("keeps excluded files and commit message after a failed commit until a commit
   expect(retry.isIncluded("later.ts")).toBe(false);
   expect(retry.isIncluded("include.ts")).toBe(true);
   expect(retry.message()).toBe("  fix: preserve commit message  ");
-  state.result = { commit: { status: "created" } };
+  state.result = { branch: {}, commit: { status: "created" } };
   await retry.commit();
   expect(state.ran).toEqual([
     {
@@ -251,7 +251,7 @@ it("keeps excluded files and commit message after a failed commit until a commit
   ]);
 
   const afterSuccess = openSheet();
-  expect(afterSuccess.isIncluded("later.ts")).toBe(true);
+  expect(afterSuccess.isIncluded("later.ts")).toBe(false);
   expect(afterSuccess.message()).toBe("");
   afterSuccess.close();
 });
@@ -369,7 +369,7 @@ it("shows full-file subscription errors with retry for initial and refresh failu
 
 it("treats mismatched full-file status as pending and binds expectedBranch once full status matches", async () => {
   state.cwd = "/repo/snapshot-expected-branch";
-  state.result = { commit: { status: "created" } };
+  state.result = { branch: {}, commit: { status: "created" } };
   state.ran = [];
   const featureSlim = {
     refName: "feature/next",
@@ -548,7 +548,7 @@ it("keeps excluded files when reopening after a failed feature-branch commit wit
     expect(secondRetry.isIncluded("include.ts")).toBe(true);
     expect(secondRetry.isIncluded("later.ts")).toBe(false);
 
-    state.result = { commit: { status: "created" } };
+    state.result = { branch: {}, commit: { status: "created" } };
     await secondRetry.commit();
     expect(state.ran).toEqual([
       {
@@ -579,7 +579,7 @@ it("keeps excluded files when reopening after a failed feature-branch commit wit
 
 it("keeps exclusions from clearing prematurely when slim status advances before full status catches up", async () => {
   state.cwd = "/repo/open-slim-ahead-of-full";
-  state.result = { commit: { status: "created" } };
+  state.result = { branch: {}, commit: { status: "created" } };
   state.ran = [];
   const mainSlim = {
     refName: "main",
@@ -641,7 +641,7 @@ it("keeps exclusions from clearing prematurely when slim status advances before 
     expect(sheet.isLoading()).toBe(false);
     expect(sheet.isIncluded("later.ts")).toBe(false);
 
-    // Once slim and full both advance to feature/next, branch, files, and exclusions update together.
+    // Once slim and full both advance to feature/next, branch and files update together.
     state.slimStatus = { data: featureSlim };
     sheet.refresh();
     expect(sheet.isLoading()).toBe(true);
@@ -649,7 +649,7 @@ it("keeps exclusions from clearing prematurely when slim status advances before 
     sheet.refresh();
     expect(sheet.isLoading()).toBe(false);
     expect(sheet.hasFile("feature.ts")).toBe(true);
-    expect(sheet.isIncluded("later.ts")).toBe(true);
+    expect(sheet.isIncluded("later.ts")).toBe(false);
     expect(sheet.isButtonDisabled("Commit changes")).toBe(false);
 
     await sheet.commit();
@@ -658,6 +658,7 @@ it("keeps exclusions from clearing prematurely when slim status advances before 
         action: "commit",
         featureBranch: false,
         expectedBranch: "feature/next",
+        filePaths: ["feature.ts"],
       },
     ]);
   } finally {

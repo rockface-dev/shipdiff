@@ -1,5 +1,4 @@
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
-import * as Atom from "effect/reactivity/Atom";
 import { FitSheet } from "../../../components/ui/FitSheet";
 import { SheetHeader } from "../../../components/ui/SheetHeader";
 import { Button } from "../../../components/ui/Button";
@@ -8,6 +7,7 @@ import { T, useGT, Var } from "gt-react-native";
 import { useState } from "react";
 import { ActivityIndicator, Pressable, View } from "react-native";
 import { formatDiffCount } from "@t3tools/client-runtime/diff-count";
+import { isLeftOut, toggleLeftOut } from "@t3tools/client-runtime/state/vcs";
 
 import { SymbolView } from "../../../components/ui/AppSymbol";
 import { AppText as Text, AppTextInput as TextInput } from "../../../components/ui/AppText";
@@ -23,6 +23,7 @@ import { useSelectedThreadGitActions } from "../../../state/use-selected-thread-
 import { useSelectedThreadGitState } from "../../../state/use-selected-thread-git-state";
 import { useSelectedThreadWorktree } from "../../../state/use-selected-thread-worktree";
 import { vcsEnvironment } from "../../../state/vcs";
+import { commitDraftKey, retainedCommitDraftAtom } from "./retainedCommitDraft";
 
 type GitCommitSheetProps = StaticScreenProps<
   {
@@ -30,19 +31,6 @@ type GitCommitSheetProps = StaticScreenProps<
     readonly threadId: string;
   } & GitRepositoryRouteParams
 >;
-
-// The sheet unmounts on submit, but a reopened sheet needs to observe the action settling.
-const retainedCommitDraftAtom = Atom.make<
-  ReadonlyMap<
-    string,
-    {
-      readonly refName: string | null;
-      readonly excluded: ReadonlySet<string>;
-      readonly commitMessage: string;
-      readonly createdBranch: string | null | undefined;
-    }
-  >
->(new Map()).pipe(Atom.keepAlive);
 
 export function GitCommitSheet(props: GitCommitSheetProps) {
   const repository = gitRepositoryTargetFromRoute(props.route.params);
@@ -94,7 +82,10 @@ export function GitCommitSheet(props: GitCommitSheetProps) {
 
   const selectionKey =
     selectedThread !== null && selectedThreadCwd !== null
-      ? `${selectedThread.environmentId}\u0000${selectedThreadCwd}`
+      ? commitDraftKey(
+          selectedThread.environmentId,
+          commitStatus?.workingTree.rootPath ?? selectedThreadCwd,
+        )
       : null;
   const retained = useAtomValue(retainedCommitDraftAtom, (entries) =>
     selectionKey === null ? undefined : entries.get(selectionKey),
@@ -107,13 +98,17 @@ export function GitCommitSheet(props: GitCommitSheetProps) {
   const [previousRetained, setPreviousRetained] = useState(retained);
   if (previousRetained !== retained) {
     setPreviousRetained(retained);
-    if (retained === undefined) {
-      if (previousRetained?.excluded === excludedFiles) {
-        setExcludedFiles(new Set());
-      }
-      if (previousRetained?.commitMessage === dialogCommitMessage) {
-        setDialogCommitMessage("");
-      }
+    if (retained === undefined && previousRetained?.excluded === excludedFiles) {
+      setExcludedFiles(new Set());
+    }
+    // A commit that left files out keeps only those: its message is used up.
+    if (previousRetained?.commitMessage === dialogCommitMessage) {
+      setDialogCommitMessage(retained?.commitMessage ?? "");
+    }
+    // The status names the repository, so what waits for it can turn up in a sheet that is open.
+    if (previousRetained === undefined && retained !== undefined) {
+      if (excludedFiles.size === 0) setExcludedFiles(retained.excluded);
+      if (dialogCommitMessage === "") setDialogCommitMessage(retained.commitMessage);
     }
   }
   const [selectionBranch, setSelectionBranch] = useState(
@@ -133,12 +128,10 @@ export function GitCommitSheet(props: GitCommitSheetProps) {
   ) {
     setSelectionBranch(commitStatus.refName);
     setConsumedTransfer(retained);
-    if (createdBranch !== commitStatus.refName) {
-      setExcludedFiles(new Set());
-    }
+    // Files left out stay out on any branch.
   }
 
-  const selectedFiles = allFiles.filter((file) => !excludedFiles.has(file.path));
+  const selectedFiles = allFiles.filter((file) => !isLeftOut(excludedFiles, file.path));
   const allSelected = selectedFiles.length === allFiles.length;
   const noneSelected = selectedFiles.length === 0;
   const selectedInsertions = selectedFiles.reduce((sum, file) => sum + file.insertions, 0);
@@ -180,7 +173,14 @@ export function GitCommitSheet(props: GitCommitSheetProps) {
         if (entries.get(selectionKey) !== submitted) return entries;
         const next = new Map(entries);
         if (result?.commit.status === "created") {
-          next.delete(selectionKey);
+          if (excludedFiles.size === 0) next.delete(selectionKey);
+          // The files this commit left out would go with the next press of the quick action.
+          else
+            next.set(selectionKey, {
+              ...submitted,
+              commitMessage: "",
+              createdBranch: result.branch.name,
+            });
         } else {
           next.set(selectionKey, {
             ...submitted,
@@ -190,6 +190,18 @@ export function GitCommitSheet(props: GitCommitSheetProps) {
         return next;
       });
     }
+  };
+
+  const cancel = () => {
+    // A commit that still runs needs what it left out when it is refused.
+    if (selectionKey !== null && !busy) {
+      setRetainedCommitDraft((entries) => {
+        const next = new Map(entries);
+        next.delete(selectionKey);
+        return next;
+      });
+    }
+    navigation.goBack();
   };
 
   return (
@@ -203,7 +215,7 @@ export function GitCommitSheet(props: GitCommitSheetProps) {
           ]
             .filter(Boolean)
             .join(" · ")}
-          onCancel={() => navigation.goBack()}
+          onCancel={cancel}
           accessibilityLabel={gt`Cancel commit`}
         />
       }
@@ -293,7 +305,7 @@ export function GitCommitSheet(props: GitCommitSheetProps) {
           </Text>
         ) : (
           allFiles.map((file) => {
-            const included = !excludedFiles.has(file.path);
+            const included = !isLeftOut(excludedFiles, file.path);
             const slash = file.path.lastIndexOf("/");
             const name = file.path.slice(slash + 1);
             const directory = slash >= 0 ? file.path.slice(0, slash) : null;
@@ -305,12 +317,7 @@ export function GitCommitSheet(props: GitCommitSheetProps) {
                 accessibilityLabel={file.path}
                 accessibilityState={{ checked: included }}
                 onPress={() =>
-                  setExcludedFiles((current) => {
-                    const next = new Set(current);
-                    if (next.has(file.path)) next.delete(file.path);
-                    else next.add(file.path);
-                    return next;
-                  })
+                  setExcludedFiles((current) => toggleLeftOut(current, file.path, allFiles))
                 }
               >
                 <View

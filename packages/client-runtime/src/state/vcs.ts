@@ -538,6 +538,7 @@ export function createVcsEnvironmentAtoms<R, E>(
 
 export * from "./gitActions.ts";
 export { gitActionDoneTitle } from "./gitActionDone.ts";
+export { isLeftOut, toggleLeftOut } from "./leftOutFiles.ts";
 export * from "./vcsAction.ts";
 export * from "./vcsRef.ts";
 export * from "./vcsStatusRevalidation.ts";
