@@ -13,6 +13,7 @@ import { readThreadShells, waitForProjectRemoval } from "../state/entities";
 import { readUnloadedThreadCount } from "../state/olderSettledShelf";
 import { projectEnvironment } from "../state/projects";
 import { deletedProjectTaskLines } from "../state/deletedTasks";
+import { environmentServerConfigsAtom } from "../state/server";
 import { environmentShell } from "../state/shell";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import {
@@ -52,6 +53,7 @@ export function useRemoveProjectMembers() {
           checkouts: allMembers,
           displayName: group.displayName,
           threads,
+          serverConfigs: appAtomRegistry.get(environmentServerConfigsAtom),
           unloadedThreadCount: readUnloadedThreadCount(members, threads),
           snapshotSequence: (environmentId) =>
             shellSnapshotSequence(

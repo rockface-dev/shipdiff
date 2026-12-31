@@ -1,6 +1,7 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { isListedThreadLineage } from "@t3tools/contracts/orchestrationV2";
 
+import { removedProjectWorktreeLines } from "../worktreeDeletionNotes.ts";
 import type { EnvironmentProject, EnvironmentThreadShell } from "./models.ts";
 import { mSource, msg, plural, part } from "gt-i18n";
 import type { M } from "gt-i18n";
@@ -24,6 +25,7 @@ export function planProjectRemoval<
     readonly unloadedThreadCount?: number;
     /** The shell sequence `threads` were read at, per environment. */
     readonly snapshotSequence?: (environmentId: EnvironmentId) => number | undefined;
+    readonly serverConfigs?: Parameters<typeof removedProjectWorktreeLines>[1];
   },
   resolve: M = mSource,
 ) {
@@ -40,6 +42,7 @@ export function planProjectRemoval<
   const targetKind = hasOtherMembers || !isWholeGroup ? "checkout" : "project";
   const singleMember = members.length === 1 ? members[0]! : null;
   const targetLabel = singleMember?.title ?? displayName;
+  const worktreeLines = removedProjectWorktreeLines(members, options.serverConfigs, resolve);
   const confirmationMessage = [
     threadCount > 0
       ? targetKind === "checkout"
@@ -85,9 +88,12 @@ export function planProjectRemoval<
             msg("Any archived threads are deleted from T3 Code. Provider sessions are kept."),
           ),
         ]),
-    isWholeGroup && !hasOtherMembers
-      ? resolve(msg("This removes only the project entries, not the files on disk."))
-      : resolve(msg("Other entries in this grouped project are unaffected.")),
+    ...worktreeLines,
+    ...(!isWholeGroup || hasOtherMembers
+      ? [resolve(msg("Other entries in this grouped project are unaffected."))]
+      : worktreeLines.length === 0
+        ? [resolve(msg("This removes only the project entries, not the files on disk."))]
+        : []),
     resolve(msg("This action cannot be undone.")),
   ].join("\n");
 
