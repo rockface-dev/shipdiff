@@ -1,0 +1,105 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 23:46:39 +0000
+Subject: [PATCH] server: an upload is stored read-only
+
+Intent: the files that people attach lie in one folder for all threads, and they were writable. One command of an agent with a wildcard, such as ffmpeg -y with every video of the folder, wrote over the uploads of other threads, and there is no second copy. An upload is now stored without write permission, and the copy that a thread gets when the message is sent takes that over, so a program that opens the file to write in it fails and the file stays. Deleting an upload or a thread, the cleanup and a repeated upload need only the folder and work as before.
+
+Not covered: a command that puts a new file in the place of the old one, such as mv, rm, cp -f or sed -i, because the agent runs as the same user and the server itself must be able to delete there; a server that runs as root; uploads from before; pictures sent inside a message, which a repeated send writes again under the same name; and files of guests.
+
+Kind: temporary. Goes when upstream merges #68171.
+
+Check: apps/server/src/assets/attachmentsStayReadOnly.test.ts, on real files.
+Fork-Patch: uploads-read-only.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/assets/AttachmentUpload.ts b/apps/server/src/assets/AttachmentUpload.ts
+index dd6fd8e8501fe547173e654b699d42181430934e..6de9a64f300501bed628b01c2c79caf09b50b09c 100644
+--- a/apps/server/src/assets/AttachmentUpload.ts
++++ b/apps/server/src/assets/AttachmentUpload.ts
+@@ -262,3 +262,4 @@ export const storeAttachmentUpload = Effect.fn("AttachmentUpload.store")(functio
+       ),
+-      fileSystem.sink(partPath),
++      // Read-only, as is each copy of it: an agent's command can reach every thread's files.
++      fileSystem.sink(partPath, { mode: 0o444 }),
+     );
+diff --git a/apps/server/src/assets/attachmentsStayReadOnly.test.ts b/apps/server/src/assets/attachmentsStayReadOnly.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..0e3cf02bc60c7743691b3ecbe9289cef0e9fe7a2
+--- /dev/null
++++ b/apps/server/src/assets/attachmentsStayReadOnly.test.ts
+@@ -0,0 +1,74 @@
++import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
++import * as NodeServices from "@effect/platform-node/NodeServices";
++import { expect, it } from "@effect/vitest";
++import { ChatAttachmentId } from "@t3tools/contracts/chatAttachment";
++import * as HostProcess from "@t3tools/shared/HostProcess";
++import * as Effect from "effect/Effect";
++import * as FileSystem from "effect/FileSystem";
++import * as Layer from "effect/Layer";
++import * as Path from "effect/Path";
++
++import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
++import * as ServerConfig from "../config.ts";
++import {
++  claimPendingAttachments,
++  releaseClaimedAttachments,
++} from "../orchestration-v2/AttachmentClaims.ts";
++import * as DocumentText from "../provider/DocumentText.ts";
++import * as AssetSigner from "./AssetSigner.ts";
++import {
++  ATTACHMENT_UPLOAD_ROUTE_PREFIX,
++  deletePendingAttachment,
++  issueAttachmentUploadUrl,
++  storeAttachmentUpload,
++  validateAttachmentUploadToken,
++} from "./AttachmentUpload.ts";
++
++const layerTest = AssetSigner.layer.pipe(
++  Layer.provideMerge(ServerSecretStore.layer),
++  Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "read-only-uploads-" })),
++  Layer.provideMerge(
++    DocumentText.layer.pipe(
++      Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
++    ),
++  ),
++);
++
++it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
++  "an upload and the thread's copy cannot be written over, and can be deleted",
++  () =>
++    Effect.gen(function* () {
++      const { attachmentsDir } = yield* ServerConfig.ServerConfig;
++      const fs = yield* FileSystem.FileSystem;
++      const path = yield* Path.Path;
++      const file = { name: "clip.mp4", mimeType: "video/mp4", sizeBytes: 6 };
++      const issued = yield* issueAttachmentUploadUrl({ type: "file", ...file });
++      const claims = yield* validateAttachmentUploadToken(
++        issued.relativeUrl.slice(`${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/`.length),
++      );
++      if (!claims) throw new Error("Expected upload claims");
++      const bytes = Uint8Array.of(1, 2, 3, 4, 5, 6);
++      expect(yield* storeAttachmentUpload(claims, bytes)).toEqual({ ok: true });
++      // The same upload again, as after a lost answer.
++      expect(yield* storeAttachmentUpload(claims, bytes)).toEqual({ ok: true });
++      const { claimedPaths } = yield* claimPendingAttachments({
++        threadId: "video-thread",
++        attachments: [{ type: "file", id: ChatAttachmentId.make(issued.attachmentId), ...file }],
++      });
++      const stored = [path.join(attachmentsDir, `${issued.attachmentId}.mp4`), ...claimedPaths];
++      expect(stored).toHaveLength(2);
++      const other = path.join(attachmentsDir, "other");
++      yield* fs.writeFileString(other, "other");
++      for (const target of stored) {
++        expect((yield* fs.stat(target)).mode & 0o777).toBe(0o444);
++        for (const write of [fs.writeFileString(target, "agent"), fs.copyFile(other, target)]) {
++          expect((yield* Effect.flip(write)).reason._tag).toBe("PermissionDenied");
++        }
++        expect(Uint8Array.from(yield* fs.readFile(target))).toEqual(bytes);
++      }
++      yield* fs.remove(other);
++      yield* deletePendingAttachment(issued.attachmentId);
++      yield* releaseClaimedAttachments(claimedPaths);
++      expect(yield* fs.readDirectory(attachmentsDir)).toEqual([]);
++    }).pipe(Effect.provide(layerTest)),
++);

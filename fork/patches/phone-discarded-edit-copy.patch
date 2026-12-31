@@ -1,0 +1,364 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 15:41:22 -0600
+Subject: [PATCH] mobile: an edit of a queued message that is thrown away can
+ be copied
+
+Intent: when a queued message starts, or is removed elsewhere, while somebody edits it on the phone and the thread's own field holds another unsent text, the edit is thrown away. Both phone apps said so, and the words were nowhere. That notice now has a button that copies them, and it stays until it is closed: a send, which is the next thing a person does there, no longer takes it away. A file or another chip in the edit is copied as its name, because the file itself is released with the edit. A second such edit in the same thread is added to the first. The words are held in memory, so they go with the app. With an empty field the edit is kept there, as before.
+
+Kind: temporary. Goes when upstream keeps such an edit, or offers its words.
+
+Check: 'ends a changed edit when its run starts' in apps/mobile/src/state/queued-run-edit.test.ts and apps/mobile-nitro/src/state/discardedEdit.test.ts. By hand: edit a waiting message on the phone while the field holds another text, and let the turn end.
+Fork-Patch: phone-discarded-edit-copy.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/mobile-nitro/src/features/thread/Composer.tsx b/apps/mobile-nitro/src/features/thread/Composer.tsx
+index 07d9e91ae39224fa1f409c59340e5388ee2d35a9..7d6ae89a011d0b7c69217c7c092aa43d9509516f 100644
+--- a/apps/mobile-nitro/src/features/thread/Composer.tsx
++++ b/apps/mobile-nitro/src/features/thread/Composer.tsx
+@@ -217,2 +217,3 @@ import { ComposerFeedback } from "./ComposerFeedback.tsx";
+ import { ComposerUsageLimits } from "./ComposerUsageLimits.tsx";
++import { DiscardedEditNotice } from "./DiscardedEditNotice.tsx";
+ import { useDictation } from "./dictation.ts";
+@@ -2145,2 +2146,7 @@ export const Composer = memo(function Composer(props: {
+       <ComposerFeedback composerKey={composerKey} />
++      {props.run ? (
++        <DiscardedEditNotice
++          threadKey={`${props.threadRef.environmentId}:${props.threadRef.threadId}`}
++        />
++      ) : null}
+       {dictation.state.error !== null ? (
+diff --git a/apps/mobile-nitro/src/features/thread/DiscardedEditNotice.tsx b/apps/mobile-nitro/src/features/thread/DiscardedEditNotice.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..7ab8a471758dcb7f9ce05deb25198bb6899b8899
+--- /dev/null
++++ b/apps/mobile-nitro/src/features/thread/DiscardedEditNotice.tsx
+@@ -0,0 +1,49 @@
++import { useAtomValue } from "@effect/atom-react";
++import { msg } from "gt-i18n";
++import { Text, View } from "nitro-ui-renderer";
++
++import { useMessages } from "../../i18n/messages.ts";
++import { copyText } from "../../platform/native.ts";
++import { discardedEditsAtom, forgetDiscardedEdit } from "../../state/discardedEdit.ts";
++import { Icon } from "../../ui/Icon.tsx";
++import { Pressable } from "../../ui/Pressable.tsx";
++import { useTheme } from "../../ui/theme.ts";
++
++const BUTTON = { width: 32, height: 32, justifyContent: "center", alignItems: "center" } as const;
++
++/** Offers the words of an edit that was thrown away. A send does not close it. */
++export function DiscardedEditNotice(props: { readonly threadKey: string }) {
++  const theme = useTheme();
++  const m = useMessages();
++  const words = useAtomValue(discardedEditsAtom)[props.threadKey];
++  if (words === undefined) return null;
++  return (
++    <View
++      layout={{
++        flexDirection: "row",
++        alignItems: "center",
++        gap: 8,
++        paddingLeft: 16,
++        paddingRight: 4,
++      }}
++    >
++      <Text fontSize={13} color={theme.danger} numberOfLines={3} layout={{ flex: 1 }}>
++        {m(msg("That message already started, so the edit was discarded."))}
++      </Text>
++      <Pressable
++        onPress={() => copyText(words)}
++        accessibilityTitle={m(msg("Copy message"))}
++        layout={BUTTON}
++      >
++        <Icon name="doc.on.doc" size={13} color={theme.iconSubtle} />
++      </Pressable>
++      <Pressable
++        onPress={() => forgetDiscardedEdit(props.threadKey)}
++        accessibilityTitle={m(msg("Dismiss message"))}
++        layout={BUTTON}
++      >
++        <Icon name="xmark" size={11} color={theme.secondary} />
++      </Pressable>
++    </View>
++  );
++}
+diff --git a/apps/mobile-nitro/src/state/discardedEdit.test.ts b/apps/mobile-nitro/src/state/discardedEdit.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..8de68074a63c1e2ec633a4d06d08450247ca98c2
+--- /dev/null
++++ b/apps/mobile-nitro/src/state/discardedEdit.test.ts
+@@ -0,0 +1,83 @@
++// oxlint-disable t3code/no-mock-soup-in-tests -- the native window and the connection exist only in the app.
++import { EnvironmentId, MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
++import * as Atom from "effect/reactivity/Atom";
++import { expect, it, vi } from "vite-plus/test";
++
++vi.mock("../platform/native.ts", () => ({
++  randomUUID: () => "id",
++  t3Platform: () => ({
++    readDocumentFile: async () => undefined,
++    writeDocumentFile: async () => {},
++  }),
++}));
++vi.mock("../features/notifications/pushRegistration.ts", () => ({
++  armLiveActivityForLocalWork: () => {},
++}));
++vi.mock("../features/voice/voiceSession.ts", () => ({ globalVoiceSession: { cancel: () => {} } }));
++vi.mock("../i18n/messages.ts", () => ({ m: String }));
++vi.mock("./composerAttachments.ts", () => ({
++  clearDraftAttachments: () => {},
++  draftAttachmentKeysAtom: Atom.make([]),
++  draftImportsPending: () => false,
++  draftPastePending: () => false,
++  moveDraftAttachments: () => {},
++  moveDraftImports: () => {},
++  readDraftAttachments: () => [],
++}));
++vi.mock("./environments.ts", () => ({ environmentCatalog: {} }));
++vi.mock("./threads.ts", () => ({
++  environmentProjects: {},
++  environmentThreadShells: {},
++  environmentThreadDetails: {
++    statusAtom: () => Atom.make("live"),
++    quietThreadAtom: () => Atom.make((get) => ({ projection: { runs: get(runs) } })),
++  },
++  setComposerModelSelection: () => {},
++  threadEnvironment: { snapshotAtom: () => Atom.make(null) },
++}));
++
++import { queuedEditDraftKey, readComposerDraft, setComposerDraftText } from "./composerDrafts.ts";
++import { discardedEditsAtom, forgetDiscardedEdit } from "./discardedEdit.ts";
++import { appAtomRegistry } from "./registry.ts";
++import { beginQueuedRunEdit, clearQueuedEditExitNotice } from "./threadRun.ts";
++
++const runId = RunId.make("run-1");
++const runs = Atom.make([{ id: runId, status: "queued" }]).pipe(Atom.keepAlive);
++
++/** Edits the waiting message to `text` while the thread's own field holds `own`; then it starts. */
++function startWhileEdited(name: string, own: string, text: string) {
++  const ref = { environmentId: EnvironmentId.make("env"), threadId: ThreadId.make(name) };
++  const key = `env:${name}`;
++  appAtomRegistry.set(runs, [{ id: runId, status: "queued" }]);
++  setComposerDraftText(key, own);
++  beginQueuedRunEdit(ref, {
++    runId,
++    messageId: MessageId.make("message-1"),
++    originalText: "original",
++    existingAttachments: [],
++    modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
++    followsThreadSelection: true,
++  });
++  setComposerDraftText(queuedEditDraftKey(key, runId), text);
++  appAtomRegistry.set(runs, [{ id: runId, status: "running" }]);
++  return { ref, key };
++}
++
++it("keeps the words of an edit it throws away, past the next send", () => {
++  const { ref, key } = startWhileEdited("discarded", "other work", "changed");
++  expect(readComposerDraft(key).text).toBe("other work");
++  expect(readComposerDraft(queuedEditDraftKey(key, runId)).text).toBe("");
++  expect(appAtomRegistry.get(discardedEditsAtom)).toEqual({ [key]: "changed" });
++  // What a send does.
++  clearQueuedEditExitNotice(ref);
++  expect(appAtomRegistry.get(discardedEditsAtom)).toEqual({ [key]: "changed" });
++  forgetDiscardedEdit(key);
++  expect(appAtomRegistry.get(discardedEditsAtom)).toEqual({});
++});
++
++it("keeps nothing when the edit goes back into an empty field", () => {
++  const { key } = startWhileEdited("recovered", "", "changed");
++  expect(readComposerDraft(key).text).toBe("changed");
++  expect(appAtomRegistry.get(discardedEditsAtom)).toEqual({});
++});
+diff --git a/apps/mobile-nitro/src/state/discardedEdit.ts b/apps/mobile-nitro/src/state/discardedEdit.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..aed4f31b9dd7d3219f8e5b46977d9d2310fe0be3
+--- /dev/null
++++ b/apps/mobile-nitro/src/state/discardedEdit.ts
+@@ -0,0 +1,27 @@
++import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
++import * as Atom from "effect/reactivity/Atom";
++
++import { appAtomRegistry } from "./registry.ts";
++
++/** The words of a queued message's edit that was thrown away, per thread, until the person closes it. */
++export const discardedEditsAtom = Atom.make<Readonly<Record<string, string>>>({}).pipe(
++  Atom.keepAlive,
++);
++
++/** Keeps the words to be copied. False when there are none: a file is released with the edit. */
++export function keepDiscardedEdit(threadKey: string, text: string): boolean {
++  const words = replaceComposerContextReferences(text, ({ label }) => label).trim();
++  if (words === "") return false;
++  const kept = appAtomRegistry.get(discardedEditsAtom);
++  const earlier = kept[threadKey];
++  appAtomRegistry.set(discardedEditsAtom, {
++    ...kept,
++    [threadKey]: earlier === undefined ? words : `${earlier}\n\n${words}`,
++  });
++  return true;
++}
++
++export function forgetDiscardedEdit(threadKey: string) {
++  const { [threadKey]: _words, ...rest } = appAtomRegistry.get(discardedEditsAtom);
++  appAtomRegistry.set(discardedEditsAtom, rest);
++}
+diff --git a/apps/mobile-nitro/src/state/threadRun.ts b/apps/mobile-nitro/src/state/threadRun.ts
+index 80f56c7e418b1da3893f535a367f2fd30275bb83..dcb02ae6263e9abf3d75862eadaa11b97f862fd5 100644
+--- a/apps/mobile-nitro/src/state/threadRun.ts
++++ b/apps/mobile-nitro/src/state/threadRun.ts
+@@ -75,2 +75,3 @@ import {
+ } from "./composerDrafts.ts";
++import { keepDiscardedEdit } from "./discardedEdit.ts";
+ import { environmentCatalog } from "./environments.ts";
+@@ -416,3 +417,3 @@ function exitQueuedRunEdit(ref: ThreadRef, edit: QueuedRunEdit) {
+   });
+-  if (exit !== "clean") {
++  if (exit !== "clean" && !(exit === "discarded" && keepDiscardedEdit(key, draft.text))) {
+     appAtomRegistry.set(queuedEditExitNoticesAtom, {
+diff --git a/apps/mobile/src/components/ui/Notice.tsx b/apps/mobile/src/components/ui/Notice.tsx
+index e922f65dd1dd58557d1a0b563b05d7d02a88af08..4f6847fb6060019d3d9f4661d3358845900b5436 100644
+--- a/apps/mobile/src/components/ui/Notice.tsx
++++ b/apps/mobile/src/components/ui/Notice.tsx
+@@ -1,3 +1,3 @@
+ import { useGT } from "gt-react-native";
+-import { useEffect } from "react";
++import { type ReactNode, useEffect } from "react";
+ import { AccessibilityInfo, Platform, Pressable, View } from "react-native";
+@@ -34,2 +34,3 @@ export function Notice(props: {
+   readonly floating?: boolean;
++  readonly action?: ReactNode;
+   readonly onDismiss?: () => void;
+@@ -72,2 +73,3 @@ export function Notice(props: {
+       </View>
++      {props.action}
+       {props.onDismiss ? (
+diff --git a/apps/mobile/src/features/threads/DiscardedEditNotice.tsx b/apps/mobile/src/features/threads/DiscardedEditNotice.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..a25b3cb35881626f6bd599dd112827dd8d0bf8b1
+--- /dev/null
++++ b/apps/mobile/src/features/threads/DiscardedEditNotice.tsx
+@@ -0,0 +1,26 @@
++import { useAtomValue } from "@effect/atom-react";
++import { msg, useMessages } from "gt-react-native";
++import { View } from "react-native";
++
++import { Notice } from "../../components/ui/Notice";
++import { discardedEditsAtom, forgetDiscardedEdit } from "../../state/discarded-edit";
++import { CopyTextButton } from "./CopyTextButton";
++
++/** Offers the words of an edit that was thrown away. A send does not close it, as it does an error. */
++export function DiscardedEditNotice(props: { readonly threadKey: string }) {
++  const m = useMessages();
++  const words = useAtomValue(discardedEditsAtom)[props.threadKey];
++  if (words === undefined) return null;
++  return (
++    <View className="px-4 pb-3">
++      <Notice
++        message={m(msg("That message already started, so the edit was discarded."))}
++        icon="exclamationmark.circle"
++        iconTone="danger"
++        floating
++        action={<CopyTextButton text={words} accessibilityLabel={m(msg("Copy message"))} />}
++        onDismiss={() => forgetDiscardedEdit(props.threadKey)}
++      />
++    </View>
++  );
++}
+diff --git a/apps/mobile/src/features/threads/ThreadDetailScreen.tsx b/apps/mobile/src/features/threads/ThreadDetailScreen.tsx
+index bbb64a47c01fc8232856843c0d89a831efb411ae..750be0bf5c51b5ecbe08b9ba80ea9b128ce27d43 100644
+--- a/apps/mobile/src/features/threads/ThreadDetailScreen.tsx
++++ b/apps/mobile/src/features/threads/ThreadDetailScreen.tsx
+@@ -232,2 +232,3 @@ import { PendingApprovalCard } from "./PendingApprovalCard";
+ import { ComposerErrorNotice } from "./ComposerErrorNotice";
++import { DiscardedEditNotice } from "./DiscardedEditNotice";
+ import { ManagedRuntimeModeNotice } from "./ManagedRuntimeModeNotice";
+@@ -2168,2 +2169,3 @@ function ThreadDetailBody(
+                     ) : null}
++                    <DiscardedEditNotice threadKey={selectedThreadKey} />
+                     {composerError !== null ? (
+diff --git a/apps/mobile/src/state/discarded-edit.ts b/apps/mobile/src/state/discarded-edit.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..80e772269c469a24e967718e396eaa93c6524c4d
+--- /dev/null
++++ b/apps/mobile/src/state/discarded-edit.ts
+@@ -0,0 +1,28 @@
++import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
++import * as Atom from "effect/reactivity/Atom";
++
++import { appAtomRegistry } from "./atom-registry";
++
++/** The words of a queued message's edit that was thrown away, per thread, until the person closes it. */
++export const discardedEditsAtom = Atom.make<Readonly<Record<string, string>>>({}).pipe(
++  Atom.keepAlive,
++  Atom.withLabel("mobile:discarded-edits"),
++);
++
++/** Keeps the words to be copied. False when there are none: a file is released with the edit. */
++export function keepDiscardedEdit(threadKey: string, text: string): boolean {
++  const words = replaceComposerContextReferences(text, ({ label }) => label).trim();
++  if (words === "") return false;
++  const kept = appAtomRegistry.get(discardedEditsAtom);
++  const earlier = kept[threadKey];
++  appAtomRegistry.set(discardedEditsAtom, {
++    ...kept,
++    [threadKey]: earlier === undefined ? words : `${earlier}\n\n${words}`,
++  });
++  return true;
++}
++
++export function forgetDiscardedEdit(threadKey: string): void {
++  const { [threadKey]: _words, ...rest } = appAtomRegistry.get(discardedEditsAtom);
++  appAtomRegistry.set(discardedEditsAtom, rest);
++}
+diff --git a/apps/mobile/src/state/queued-run-edit.test.ts b/apps/mobile/src/state/queued-run-edit.test.ts
+index 87a6ac65771d2b3052d0f1d8f064fdb5443f8044..9473303be4c650a6a977e4d0d00089e547b4b622 100644
+--- a/apps/mobile/src/state/queued-run-edit.test.ts
++++ b/apps/mobile/src/state/queued-run-edit.test.ts
+@@ -12,2 +12,3 @@ import { appAtomRegistry } from "./atom-registry";
+ import { startComposerDraftOperation } from "./composerDraftOperations";
++import { discardedEditsAtom, forgetDiscardedEdit } from "./discarded-edit";
+ import {
+@@ -206,2 +207,28 @@ describe("beginQueuedRunEdit", () => {
+     expect(getComposerDraftSnapshot(threadKey).text).toBe("other work");
++    // Its notice offers the words, and is not the error that the next send clears.
++    expect(appAtomRegistry.get(threadComposerErrorsAtom)[threadKey]).toBeUndefined();
++    expect(appAtomRegistry.get(discardedEditsAtom)[threadKey]).toBe("changed");
++
++    // A second one adds to it, with a chip as its name.
++    const chip = formatComposerContextReference(record(image("shot"), 0));
++    const next = RunId.make("run-2");
++    appAtomRegistry.set(runs, [{ id: next, status: "queued" }]);
++    beginQueuedRunEdit(threadKey, { ...edit([]), runId: next }, runs);
++    setComposerDraftText(queuedEditDraftKey(threadKey, next), `see ${chip}`);
++    appAtomRegistry.set(runs, [{ id: next, status: "running" }]);
++    expect(appAtomRegistry.get(discardedEditsAtom)[threadKey]).toBe("changed\n\nsee shot.png");
++    forgetDiscardedEdit(threadKey);
++    expect(appAtomRegistry.get(discardedEditsAtom)).toEqual({});
++  });
++
++  it("only says so when an edit without words is thrown away", () => {
++    const threadKey = "env-exit:thread-emptied";
++    const runId = RunId.make("run-1");
++    const runs = Atom.make<ReadonlyArray<{ readonly id: RunId; readonly status: string }> | null>([
++      { id: runId, status: "queued" },
++    ]);
++    beginQueuedRunEdit(threadKey, edit([]), runs);
++    setComposerDraftText(queuedEditDraftKey(threadKey, runId), "");
++    appAtomRegistry.set(runs, [{ id: runId, status: "running" }]);
++    expect(appAtomRegistry.get(discardedEditsAtom)).toEqual({});
+     expect(appAtomRegistry.get(threadComposerErrorsAtom)[threadKey]?.message).toBe(
+diff --git a/apps/mobile/src/state/queued-run-edit.ts b/apps/mobile/src/state/queued-run-edit.ts
+index 6fec3291f415f5f760649a08b55de55cb1dd376b..0e6a560bfb9d85a0e2cc849774ca0b3d37c1a4a4 100644
+--- a/apps/mobile/src/state/queued-run-edit.ts
++++ b/apps/mobile/src/state/queued-run-edit.ts
+@@ -32,2 +32,3 @@ import {
+ } from "./composerDraftOperations";
++import { keepDiscardedEdit } from "./discarded-edit";
+ import { queuedEditDraftKey } from "./queued-edit-draft-key";
+@@ -154,2 +155,3 @@ function exitQueuedRunEdit(threadKey: string, edit: QueuedRunEdit): void {
+   if (recovery === "clean") return;
++  if (recovery === "discarded" && keepDiscardedEdit(threadKey, editDraft.text)) return;
+   setThreadComposerError(

@@ -1,0 +1,992 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 07:03:29 +0000
+Subject: [PATCH] web, mobile: the last access mode chosen holds, on whichever
+ device
+
+Intent: a device kept the access mode it once chose for a thread in its own draft, for good, and wrote it to the thread again with every message. So a thread set to Supervised on one device ran with full access again after the next message from another one, without a word. A mode picked for a started thread is now saved on the thread at once, as a model is, and the draft then lets go of it. Until the server has it, it stays in the draft, and from there it may only narrow the thread: a pick that is not stricter than the thread's mode is dropped, also one from before this change, and a message the phone kept carries its old pick only where that is stricter: late-message-follows-thread.patch let go of a pick only after its message had left, so one still in the draft went out with a message written offline. The server refuses a change that would end a running turn; then the app says that the mode is not saved, another stricter pick goes with the next message, and a wider one is given up. A held Supervised, also one from before a restart, is saved by itself each time its thread is idle over a synchronized connection, once until that changes, and a failure is told once. A save lost with its connection may have arrived: a held pick is then compared only with rows of a later connection. A thread that is not started has its mode in the draft alone, as before.
+
+Kind: temporary. Goes when upstream saves the picked mode at once and releases it from the draft, as it does with the model.
+
+Check: accessModePicks.test.ts (packages/client-runtime/src/state), the last three tests of useComposerSelection.browser.test.tsx, thread-access-mode.test.ts and 'holds a started thread's access mode' in use-composer-drafts.test.ts and 'keeps the stricter permission another device chose' in threadOutboxDelivery.permissions.test.ts (apps/mobile/src/state). By hand, two browsers: choose Full access in A and send, choose Supervised in B, send from A: the thread stays Supervised.
+
+Fork-Patch: access-last-choice.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/mobile/src/App.tsx b/apps/mobile/src/App.tsx
+index 0c91d0dcf92061ed27e822ad628f975dead7d42b..4f122d6d79de24a818ea265d62766d6b4ff47d12 100644
+--- a/apps/mobile/src/App.tsx
++++ b/apps/mobile/src/App.tsx
+@@ -59,2 +59,3 @@ import { I18nProvider } from "./i18n/I18nProvider";
+ import { appAtomRegistry } from "./state/atom-registry";
++import { followThreadAccessModes } from "./state/thread-access-mode";
+ import {
+@@ -286,2 +287,3 @@ const appServiceDisposers = [
+   }),
++  followThreadAccessModes(),
+   subscribeMovedThreadDrafts({
+diff --git a/apps/mobile/src/features/threads/ThreadSettingsSheet.tsx b/apps/mobile/src/features/threads/ThreadSettingsSheet.tsx
+index c5d105984701b0310e40f5c59c3a216f4fd208f4..c85eed1dff70923dc51f9a86c183af359e7dae51 100644
+--- a/apps/mobile/src/features/threads/ThreadSettingsSheet.tsx
++++ b/apps/mobile/src/features/threads/ThreadSettingsSheet.tsx
+@@ -87,3 +87,2 @@ import {
+   setComposerDraftText,
+-  updateComposerDraftSettings,
+   useComposerDraft,
+@@ -93,2 +92,3 @@ import { useQuietThreadStructure } from "../../state/use-thread-detail";
+ import { activeComposerDraftKey, useQueuedRunEdit } from "../../state/queued-run-edit";
++import { pickThreadAccessMode } from "../../state/thread-access-mode";
+ import { selectThreadModel } from "../../state/thread-model-selection";
+@@ -1447,3 +1447,3 @@ export function ExistingThreadSettingsRouteScreen({
+       runtimeMode={threadDraftSettings.runtimeMode ?? selectedThread.runtimeMode}
+-      onUpdateRuntimeMode={(runtimeMode) => updateComposerDraftSettings(threadKey, { runtimeMode })}
++      onUpdateRuntimeMode={(mode) => void pickThreadAccessMode(route.params, mode)}
+       onClose={() => navigation.goBack()}
+diff --git a/apps/mobile/src/state/say-when-silent.ts b/apps/mobile/src/state/say-when-silent.ts
+index ae37825e65db625afbcba97ab46bc2bf4f1a156e..e190bdd622ff48eb65a40560f2df5f50a9856f15 100644
+--- a/apps/mobile/src/state/say-when-silent.ts
++++ b/apps/mobile/src/state/say-when-silent.ts
+@@ -12,3 +12,4 @@ import { getMessages, msg } from "gt-react-native";
+ // A label that is missing here stays as silent as before; one whose screen speaks must not be here.
+-const SETTINGS = /^(save source control providers|agentFeedback update|.+ beta update)$/;
++const SETTINGS =
++  /^(save (source control providers|permission settings)|agentFeedback update|.+ beta update)$/;
+ const ACTIONS =
+diff --git a/apps/mobile/src/state/thread-access-draft.ts b/apps/mobile/src/state/thread-access-draft.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..b32dfd54ec1f113e8d412cdaa9a3fbe56092e372
+--- /dev/null
++++ b/apps/mobile/src/state/thread-access-draft.ts
+@@ -0,0 +1,31 @@
++import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
++import * as Atom from "effect/reactivity/Atom";
++
++import { scopedThreadKey } from "../lib/scopedEntities";
++import { isNewTaskDraftKey } from "./new-task-draft-key";
++import { isQueuedEditDraftKey } from "./queued-edit-draft-key";
++import {
++  composerDraftsAtom,
++  getComposerDraftSnapshot,
++  updateComposerDraftSettings,
++} from "./use-composer-drafts";
++
++const draftKey = (ref: ScopedThreadRef) => scopedThreadKey(ref.environmentId, ref.threadId);
++
++/** The access mode in this phone's draft of a started thread. */
++export const threadAccessDraft = {
++  held: (ref: ScopedThreadRef): RuntimeMode | null =>
++    getComposerDraftSnapshot(draftKey(ref)).runtimeMode ?? null,
++  hold: (ref: ScopedThreadRef, mode: RuntimeMode | null): void =>
++    updateComposerDraftSettings(draftKey(ref), { runtimeMode: mode ?? undefined }),
++};
++
++/** All of them by thread key. A new task has its mode in the draft alone, whatever it is. */
++export const heldAccessModesAtom = Atom.map(composerDraftsAtom, (drafts) =>
++  Object.entries(drafts).flatMap(([key, draft]) =>
++    draft.runtimeMode === undefined || isNewTaskDraftKey(key) || isQueuedEditDraftKey(key)
++      ? []
++      : [[key, draft.runtimeMode] as const],
++  ),
++);
+diff --git a/apps/mobile/src/state/thread-access-mode.test.ts b/apps/mobile/src/state/thread-access-mode.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..143df10f18d9071d8917aea884e3f1cd38a03711
+--- /dev/null
++++ b/apps/mobile/src/state/thread-access-mode.test.ts
+@@ -0,0 +1,35 @@
++import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
++import { DEFAULT_RUNTIME_MODE, type RuntimeMode } from "@t3tools/contracts/providerPolicy";
++import * as Cause from "effect/Cause";
++import * as AsyncResult from "effect/reactivity/AsyncResult";
++import { expect, it, vi } from "vite-plus/test";
++
++import { sayWhenSilent } from "./say-when-silent";
++import { type QueuedThreadMessage, resolveQueuedThreadSettings } from "./thread-outbox-model";
++
++const mode = (picked: RuntimeMode | undefined, thread: RuntimeMode) =>
++  resolveQueuedThreadSettings({ runtimeMode: picked } as QueuedThreadMessage, {
++    modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
++    runtimeMode: thread,
++    interactionMode: "default",
++  }).runtimeMode;
++
++it("sends a stored message with its old access mode only where that is stricter", () => {
++  expect(mode("full-access", "approval-required")).toBe("approval-required");
++  expect(mode("auto", "auto-accept-edits")).toBe("auto-accept-edits");
++  expect(mode("approval-required", "full-access")).toBe("approval-required");
++  expect(mode(undefined, "full-access")).toBe("full-access");
++  // A new task has no thread to compare with; its stand-in must not hold its mode down.
++  expect(mode("full-access", DEFAULT_RUNTIME_MODE)).toBe("full-access");
++  expect(mode("auto", DEFAULT_RUNTIME_MODE)).toBe("auto");
++});
++
++it("says why a picked access mode is not saved", async () => {
++  const alert = vi.fn();
++  const refused = AsyncResult.failure(Cause.fail(new Error("Stop the current turn.")));
++  await sayWhenSilent("save permission settings", refused, undefined, alert);
++  expect(alert).toHaveBeenCalledExactlyOnceWith(
++    "Could not save settings",
++    "Stop the current turn.",
++  );
++});
+diff --git a/apps/mobile/src/state/thread-access-mode.ts b/apps/mobile/src/state/thread-access-mode.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..ce5f9ea0f57d21501cd944f11c5710dc76330d7a
+--- /dev/null
++++ b/apps/mobile/src/state/thread-access-mode.ts
+@@ -0,0 +1,30 @@
++import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
++import { createAccessModePicks } from "@t3tools/client-runtime/state/threads";
++
++import { appAtomRegistry } from "./atom-registry";
++import { sayWhenSilent } from "./say-when-silent";
++import { environmentShell } from "./shell";
++import { heldAccessModesAtom, threadAccessDraft } from "./thread-access-draft";
++import { environmentThreadShells, threadEnvironment } from "./threads";
++
++const LABEL = "save permission settings";
++
++const picks = createAccessModePicks({
++  ...threadAccessDraft,
++  registry: appAtomRegistry,
++  threadShellAtom: (ref) => environmentThreadShells.threadShellAtom(ref),
++  shellStateAtom: environmentShell.stateAtom,
++  save: ({ environmentId, threadId }, runtimeMode) =>
++    runAtomCommand(
++      appAtomRegistry,
++      threadEnvironment.setRuntimeMode,
++      { environmentId, input: { threadId, runtimeMode } },
++      { label: LABEL },
++    ),
++  say: (failure) => sayWhenSilent(LABEL, failure, undefined),
++});
++
++/** Saves the mode on the started thread, or says why it does not hold yet. */
++export const pickThreadAccessMode = picks.pick;
++
++export const followThreadAccessModes = () => picks.follow(heldAccessModesAtom);
+diff --git a/apps/mobile/src/state/thread-outbox-model.ts b/apps/mobile/src/state/thread-outbox-model.ts
+index 12386d98c8069ff86d90303d6c8c1d11e7904768..9efa5e224c4e1e7051f915fe759094e6c5baedd4 100644
+--- a/apps/mobile/src/state/thread-outbox-model.ts
++++ b/apps/mobile/src/state/thread-outbox-model.ts
+@@ -22,2 +22,3 @@ import {
+   DEFAULT_PROVIDER_INTERACTION_MODE,
++  isRuntimeModeAbove,
+   ProviderInteractionMode,
+@@ -169,3 +170,8 @@ export function resolveQueuedThreadSettings(
+         : withImplicitFastModeSelection(selection, providers),
+-    runtimeMode: message.runtimeMode ?? thread.runtimeMode,
++    // Picked for this message, maybe long ago: it may narrow what another device chose since.
++    runtimeMode:
++      message.runtimeMode !== undefined &&
++      isRuntimeModeAbove(thread.runtimeMode, message.runtimeMode)
++        ? message.runtimeMode
++        : thread.runtimeMode,
+     interactionMode: resolveProviderInteractionMode(
+diff --git a/apps/mobile/src/state/threadOutboxDelivery.permissions.test.ts b/apps/mobile/src/state/threadOutboxDelivery.permissions.test.ts
+index 740117daae78b676f0895328ed5830aa373caeb9..b2d81904a06b3b24ac99d262d9ea9dbbfdb36d27 100644
+--- a/apps/mobile/src/state/threadOutboxDelivery.permissions.test.ts
++++ b/apps/mobile/src/state/threadOutboxDelivery.permissions.test.ts
+@@ -619,2 +619,13 @@ describe("settings of a message sent late", () => {
+ 
++  it("keeps the stricter permission another device chose after the message was written", async () => {
++    setOperateGrant("secondary", true);
++    appAtomRegistry.set(state.threadShells, [
++      { ...state.thread, runtimeMode: "approval-required" },
++    ]);
++    await state.manager.enqueue(message({ runtimeMode: "full-access" }));
++    await runDrain();
++    expect(state.runtime).not.toHaveBeenCalled();
++    expect(state.start.mock.calls[0]?.[0].input.runtimeMode).toBe("approval-required");
++  });
++
+   it("keeps a permission picked for the next message while this one was on its way", async () => {
+diff --git a/apps/mobile/src/state/use-composer-drafts.test.ts b/apps/mobile/src/state/use-composer-drafts.test.ts
+index f8606975541bf041ffdf6377e75ef3a198798ceb..d9d7cf26a06f149de99c871601e8fbc3a786f129 100644
+--- a/apps/mobile/src/state/use-composer-drafts.test.ts
++++ b/apps/mobile/src/state/use-composer-drafts.test.ts
+@@ -371,2 +371,16 @@ function modelReconciliationHarness(
+ describe("mobile composer drafts", () => {
++  it("holds a started thread's access mode, and none of a new task or a queued edit", async () => {
++    const { heldAccessModesAtom, threadAccessDraft } = await import("./thread-access-draft");
++    const ref = { environmentId: EnvironmentId.make("mac"), threadId: ThreadId.make("thread") };
++    for (const key of ["new-task:one", "mac:thread~queued-edit~run"]) {
++      updateComposerDraftSettings(key, { runtimeMode: "full-access" });
++    }
++    expect(threadAccessDraft.held(ref)).toBeNull();
++    threadAccessDraft.hold(ref, "approval-required");
++    expect(threadAccessDraft.held(ref)).toBe("approval-required");
++    expect(appAtomRegistry.get(heldAccessModesAtom)).toEqual([["mac:thread", "approval-required"]]);
++    threadAccessDraft.hold(ref, null);
++    expect(appAtomRegistry.get(composerDraftsAtom)).not.toHaveProperty("mac:thread");
++  });
++
+   it("restores file chips from visible legacy drafts", async () => {
+diff --git a/apps/web/src/appInit.tsx b/apps/web/src/appInit.tsx
+index fad0979a3b2cfac74fd88545c831cada130601f2..9e190663d12db09f9b7e1927a27d536bf8891b3a 100644
+--- a/apps/web/src/appInit.tsx
++++ b/apps/web/src/appInit.tsx
+@@ -78,2 +78,3 @@ import { environmentShell } from "./state/shell";
+ import { startWorkspaceFocus } from "./lib/workspaceFocus";
++import { followThreadAccessModes } from "./state/threadAccessMode";
+ import { startI18n, whenLocaleReady } from "./i18n/runtime";
+@@ -378,2 +379,3 @@ export function startAppServices(): AppRouter {
+   });
++  followThreadAccessModes();
+   subscribeMovedComposerDrafts({
+diff --git a/apps/web/src/components/chat/useComposerSelection.browser.test.tsx b/apps/web/src/components/chat/useComposerSelection.browser.test.tsx
+index 50afdbb01eda3b4102ad4f8a5d75a2911ede5733..cc8e4576442c64faac1547e827970c841b672caa 100644
+--- a/apps/web/src/components/chat/useComposerSelection.browser.test.tsx
++++ b/apps/web/src/components/chat/useComposerSelection.browser.test.tsx
+@@ -1,6 +1,8 @@
+-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
++import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+ import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
+ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+-import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import { CommandId, EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import { OrchestrationV2DispatchCommandError } from "@t3tools/contracts/orchestrationV2";
+ import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
++import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+ import type { ServerProvider } from "@t3tools/contracts/server";
+@@ -9,2 +11,3 @@ import { createModelSelection } from "@t3tools/shared/model";
+ import * as Cause from "effect/Cause";
++import * as Effect from "effect/Effect";
+ import * as AsyncResult from "effect/reactivity/AsyncResult";
+@@ -16,2 +19,3 @@ const mocks = vi.hoisted(() => ({
+   setModelSelection: null as ((value: unknown) => Promise<AtomCommandResult<void, unknown>>) | null,
++  setRuntimeMode: vi.fn(),
+ }));
+@@ -31,2 +35,9 @@ vi.mock(import("../../state/threads"), async (original) => {
+     },
++    threadEnvironment: {
++      ...actual.threadEnvironment,
++      setRuntimeMode: {
++        label: "mode",
++        run: (_registry: unknown, target: unknown) => mocks.setRuntimeMode(target),
++      } as never,
++    },
+   };
+@@ -37,2 +48,4 @@ import { queuedRunEditDraftId, useComposerDraftStore } from "../../composerDraft
+ import { AppAtomRegistryProvider, appAtomRegistry } from "../../rpc/atomRegistry";
++import { followThreadAccessModes } from "../../state/threadAccessMode";
++import { ToastProvider } from "../ui/toast";
+ import { useComposerSelection } from "./useComposerSelection";
+@@ -70,3 +83,9 @@ const providers: ReadonlyArray<ServerProvider> = [
+ function cursorThread(id: string) {
+-  return { environmentId, id: ThreadId.make(id), modelSelection: stored } as EnvironmentThreadShell;
++  return {
++    environmentId,
++    id: ThreadId.make(id),
++    modelSelection: stored,
++    pendingBackgroundTasks: [],
++    source: { activeRunId: null },
++  } as unknown as EnvironmentThreadShell;
+ }
+@@ -80,4 +99,7 @@ function Picker(props: {
+   draftTarget?: Parameters<typeof useComposerSelection>[0]["composerDraftTarget"];
++  runtimeMode?: RuntimeMode;
++  isLocalDraftThread?: boolean;
++  pickMode?: RuntimeMode;
+ }) {
+-  const { onProviderModelSelectStable } = useComposerSelection({
++  const { onProviderModelSelectStable, handleRuntimeModeChangeStable } = useComposerSelection({
+     environmentId,
+@@ -93,4 +115,4 @@ function Picker(props: {
+     multipleModelSelections: null,
+-    runtimeMode: "full-access",
+-    isLocalDraftThread: false,
++    runtimeMode: props.runtimeMode ?? "full-access",
++    isLocalDraftThread: props.isLocalDraftThread ?? false,
+     canOverrideServerThreadEnvMode: false,
+@@ -100,2 +122,6 @@ function Picker(props: {
+   });
++  const { pickMode } = props;
++  if (pickMode) {
++    return <button onClick={() => handleRuntimeModeChangeStable(pickMode)}>Pick the mode</button>;
++  }
+   return (
+@@ -205 +231,85 @@ it("keeps a started thread's hidden model when its checked row is picked again",
+ });
++
++const heldMode = (threadId: ThreadId) =>
++  useComposerDraftStore.getState().getComposerDraft(scopeThreadRef(environmentId, threadId))
++    ?.runtimeMode ?? null;
++
++it("saves the access mode on the thread at once, also while a queued message is edited", async () => {
++  mocks.setRuntimeMode.mockReset().mockReturnValue(Effect.succeed({ sequence: 1 }));
++  const thread = cursorThread("thread-mode");
++  appAtomRegistry.set(shellAtom(thread.id), { ...thread, runtimeMode: "full-access" });
++  const threadRef = scopeThreadRef(environmentId, thread.id);
++  await using _screen = await render(
++    <Picker
++      thread={thread}
++      runtime={null}
++      pickMode="approval-required"
++      draftTarget={queuedRunEditDraftId(threadRef, RunId.make("queued-run"))}
++    />,
++  );
++  await page.getByRole("button", { name: "Pick the mode" }).click();
++  await vi.waitFor(() =>
++    expect(mocks.setRuntimeMode).toHaveBeenCalledExactlyOnceWith({
++      environmentId,
++      input: { threadId: thread.id, runtimeMode: "approval-required" },
++    }),
++  );
++  await vi.waitFor(() => expect(heldMode(thread.id)).toBeNull(), { timeout: 5_000 });
++});
++
++it("says that a refused access mode is not saved, and keeps only a stricter one", async () => {
++  mocks.setRuntimeMode.mockReset().mockReturnValue(
++    Effect.fail(
++      new OrchestrationV2DispatchCommandError({
++        commandId: CommandId.make("mode"),
++        commandType: "thread.runtime-mode.set",
++        message: "Stop the current turn to change the runtime mode.",
++      }),
++    ),
++  );
++  const strict = cursorThread("thread-mode-refused");
++  const wide = cursorThread("thread-mode-refused-wide");
++  appAtomRegistry.set(shellAtom(strict.id), { ...strict, runtimeMode: "full-access" });
++  appAtomRegistry.set(shellAtom(wide.id), { ...wide, runtimeMode: "approval-required" });
++  await using _screen = await render(
++    <ToastProvider timeout={0}>
++      <Picker thread={strict} runtime={null} pickMode="approval-required" />
++      <Picker thread={wide} runtime={null} runtimeMode="approval-required" pickMode="full-access" />
++    </ToastProvider>,
++  );
++  for (const button of page.getByRole("button", { name: "Pick the mode" }).elements()) {
++    (button as HTMLButtonElement).click();
++  }
++  await expect.element(page.getByText("Setting not saved")).toBeVisible();
++  await expect.element(page.getByText(/Stop the current turn/)).toBeVisible();
++  expect(heldMode(strict.id)).toBe("approval-required");
++  expect(heldMode(wide.id)).toBeNull();
++});
++
++it("lets go of a wider mode an old draft of the thread holds, and leaves local drafts", async () => {
++  mocks.setRuntimeMode.mockReset();
++  const [old, local] = [cursorThread("thread-old-mode"), cursorThread("thread-local-mode")];
++  for (const thread of [old, local]) {
++    appAtomRegistry.set(shellAtom(thread.id), { ...thread, runtimeMode: "approval-required" });
++    useComposerDraftStore
++      .getState()
++      .setRuntimeMode(scopeThreadRef(environmentId, thread.id), "full-access");
++  }
++  const localKey = scopedThreadKey(scopeThreadRef(environmentId, local.id));
++  useComposerDraftStore.setState({ draftThreadsByThreadKey: { [localKey]: {} as never } });
++  const stop = followThreadAccessModes();
++  try {
++    await vi.waitFor(() => expect(heldMode(old.id)).toBeNull());
++    expect(heldMode(local.id)).toBe("full-access");
++  } finally {
++    stop();
++    useComposerDraftStore.setState({ draftThreadsByThreadKey: {} });
++  }
++  // A thread that is not started has nothing on the server to save the mode on.
++  await using _screen = await render(
++    <Picker thread={local} runtime={null} pickMode="auto" isLocalDraftThread />,
++  );
++  await page.getByRole("button", { name: "Pick the mode" }).click();
++  expect(heldMode(local.id)).toBe("auto");
++  expect(mocks.setRuntimeMode).not.toHaveBeenCalled();
++});
+diff --git a/apps/web/src/components/chat/useComposerSelection.ts b/apps/web/src/components/chat/useComposerSelection.ts
+index edf233bd2ac8e54fbb45e572666f38ad2d68565e..f5aa1e2280a64f795809daf14abb76a9464dfb13 100644
+--- a/apps/web/src/components/chat/useComposerSelection.ts
++++ b/apps/web/src/components/chat/useComposerSelection.ts
+@@ -13,2 +13,3 @@ import { useStableCallback } from "../../hooks/useStableCallback";
+ import { useApplyThreadModelPick } from "./useApplyThreadModelPick";
++import { pickThreadAccessMode } from "../../state/threadAccessMode";
+ import type { deriveThreadStructureRuntime } from "@t3tools/client-runtime/state/thread-execution";
+@@ -102,3 +103,7 @@ export function useComposerSelection(input: ComposerSelectionInput) {
+     cancelHeldComposerSend(composerTargetKey(composerDraftTarget));
+-    setComposerDraftRuntimeMode(composerDraftTarget, mode);
++    if (!isLocalDraftThread && activeThread) {
++      void pickThreadAccessMode({ environmentId, threadId: activeThread.id }, mode);
++    } else {
++      setComposerDraftRuntimeMode(composerDraftTarget, mode);
++    }
+     if (isLocalDraftThread) {
+diff --git a/apps/web/src/state/threadAccessMode.ts b/apps/web/src/state/threadAccessMode.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..7a8c2ac20f95ac105fbeb8c9a004f209dcdb1446
+--- /dev/null
++++ b/apps/web/src/state/threadAccessMode.ts
+@@ -0,0 +1,52 @@
++import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
++import { createAccessModePicks } from "@t3tools/client-runtime/state/threads";
++import * as Atom from "effect/reactivity/Atom";
++
++import { useComposerDraftStore } from "../composerDraftStore";
++import { appAtomRegistry } from "../rpc/atomRegistry";
++import { sayWhenSilent } from "./sayWhenSilent";
++import { environmentShell } from "./shell";
++import { environmentThreadShells, threadEnvironment } from "./threads";
++
++const LABEL = "save permission settings";
++
++const picks = createAccessModePicks({
++  registry: appAtomRegistry,
++  threadShellAtom: (ref) => environmentThreadShells.threadShellAtom(ref),
++  shellStateAtom: environmentShell.stateAtom,
++  held: (ref) => useComposerDraftStore.getState().getComposerDraft(ref)?.runtimeMode ?? null,
++  hold: (ref, mode) => useComposerDraftStore.getState().setRuntimeMode(ref, mode),
++  save: ({ environmentId, threadId }, runtimeMode) =>
++    runAtomCommand(
++      appAtomRegistry,
++      threadEnvironment.setRuntimeMode,
++      { environmentId, input: { threadId, runtimeMode } },
++      { label: LABEL },
++    ),
++  say: (failure) => sayWhenSilent(LABEL, failure, undefined),
++});
++
++/** Saves the mode on the started thread, or says why it does not hold yet. */
++export const pickThreadAccessMode = picks.pick;
++
++export function followThreadAccessModes(): () => void {
++  // A thread not started yet has its mode in the draft alone, whatever it is.
++  const heldModes = ({
++    draftsByThreadKey,
++    draftThreadsByThreadKey,
++  }: ReturnType<typeof useComposerDraftStore.getState>) =>
++    Object.entries(draftsByThreadKey).flatMap(([key, draft]) =>
++      draft.runtimeMode === null || draftThreadsByThreadKey[key]
++        ? []
++        : [[key, draft.runtimeMode] as const],
++    );
++  const heldAtom = Atom.make(heldModes(useComposerDraftStore.getState()));
++  const stopReading = useComposerDraftStore.subscribe((state) =>
++    appAtomRegistry.set(heldAtom, heldModes(state)),
++  );
++  const stopFollowing = picks.follow(heldAtom);
++  return () => {
++    stopReading();
++    stopFollowing();
++  };
++}
+diff --git a/packages/client-runtime/src/state/accessModePicks.test.ts b/packages/client-runtime/src/state/accessModePicks.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..75f2215d7c7b5093df29728ad731ed3d99d439e6
+--- /dev/null
++++ b/packages/client-runtime/src/state/accessModePicks.test.ts
+@@ -0,0 +1,331 @@
++import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
++import * as Cause from "effect/Cause";
++import * as Option from "effect/Option";
++import * as AsyncResult from "effect/reactivity/AsyncResult";
++import * as Atom from "effect/reactivity/Atom";
++import * as AtomRegistry from "effect/reactivity/AtomRegistry";
++import { expect, it } from "vite-plus/test";
++
++import { scopedThreadKey, scopeThreadRef } from "../environment/scoped.ts";
++import { createAccessModePicks } from "./accessModePicks.ts";
++import { EMPTY_SHELL_STATE, type EnvironmentShellState } from "./environmentShells.ts";
++import type { AtomCommandResult } from "./runtime.ts";
++import { EnvironmentRpcUnavailableError } from "../rpc/client.ts";
++
++type Reply = AtomCommandResult<{ readonly sequence: number }, Error>;
++
++const ref = scopeThreadRef(EnvironmentId.make("laptop"), ThreadId.make("thread"));
++const refused: Reply = AsyncResult.failure(Cause.fail(new Error("Stop the current turn.")));
++const notConnected: Reply = AsyncResult.failure(
++  Cause.fail(
++    new EnvironmentRpcUnavailableError({ environmentId: ref.environmentId, message: "No line." }),
++  ),
++);
++/** The line closed before the reply: the server may have the mode. */
++const lost: Reply = AsyncResult.failure(Cause.interrupt());
++/** Lets every step that waits for nothing but the one before it run. */
++const settled = async () => {
++  for (let step = 0; step < 20; step++) await Promise.resolve();
++};
++
++/** One device: its copy of the thread, the mode in its draft, and the saves it sent. */
++function device(thread: RuntimeMode, draft: RuntimeMode | null = null) {
++  const registry = AtomRegistry.make({
++    scheduleTask: (task) => {
++      task();
++      return () => {};
++    },
++  });
++  const row = (runtimeMode: RuntimeMode, activeRunId: string | null = null) => ({
++    runtimeMode,
++    pendingBackgroundTasks: [],
++    source: { activeRunId },
++  });
++  const threadAtom = Atom.make(row(thread)).pipe(Atom.keepAlive);
++  const draftAtom = Atom.make(draft).pipe(Atom.keepAlive);
++  const shell = (status: EnvironmentShellState["status"], session: object, sequence = 0) =>
++    AsyncResult.success<EnvironmentShellState>({
++      ...EMPTY_SHELL_STATE,
++      status,
++      snapshot: Option.some({ snapshotSequence: sequence } as never),
++      commandHistory: { synchronizedSession: session as never },
++    });
++  let session = { id: 1 };
++  const shellAtom = Atom.make(shell("live", session)).pipe(Atom.keepAlive);
++  const saves: Array<{ mode: RuntimeMode; reply: (result: Reply) => void }> = [];
++  const said: Reply[] = [];
++  const picks = createAccessModePicks<Error>({
++    registry,
++    threadShellAtom: () => threadAtom,
++    shellStateAtom: () => shellAtom,
++    held: () => registry.get(draftAtom),
++    hold: (_ref, mode) => registry.set(draftAtom, mode),
++    save: (_ref, mode) => new Promise<Reply>((reply) => saves.push({ mode, reply })),
++    say: (failure) => said.push(failure as Reply),
++  });
++  const heldAtom = Atom.make((get) => {
++    const held = get(draftAtom);
++    return held === null ? [] : [[scopedThreadKey(ref), held] as const];
++  });
++  return {
++    saves,
++    said,
++    /** The line closes: rows stay on the screen, as the device last had them. */
++    drop: () => registry.set(shellAtom, shell("cached", session)),
++    /** The thread's row alone: after a drop it can come before the device may send again. */
++    row: (mode: RuntimeMode) => registry.set(threadAtom, row(mode)),
++    connect: () => {
++      session = { id: session.id + 1 };
++      registry.set(shellAtom, shell("live", session));
++    },
++    pick: (mode: RuntimeMode) => picks.pick(ref, mode),
++    follow: () => picks.follow(heldAtom),
++    held: () => registry.get(draftAtom),
++    /** What the screen shows and the next message is sent with. */
++    mode: () => registry.get(draftAtom) ?? registry.get(threadAtom).runtimeMode,
++    turn: (activeRunId: string | null) =>
++      registry.update(threadAtom, ({ runtimeMode }) => row(runtimeMode, activeRunId)),
++    /** The server's row arrives: `mode` is what any device saved last. */
++    arrive: (mode: RuntimeMode, snapshotSequence = 1) => {
++      registry.set(threadAtom, row(mode));
++      registry.set(shellAtom, shell("live", session, snapshotSequence));
++    },
++  };
++}
++
++it("saves a pick at once, shows it throughout, and then follows the thread", async () => {
++  const phone = device("full-access");
++  phone.follow();
++  const picked = phone.pick("approval-required");
++  expect(phone.saves.map(({ mode }) => mode)).toEqual(["approval-required"]);
++  phone.saves[0]!.reply(AsyncResult.success({ sequence: 5 }));
++  await settled();
++  // The reply can come before the thread's row: the old mode must not flash.
++  expect(phone.mode()).toBe("approval-required");
++  phone.arrive("approval-required", 5);
++  await picked;
++  expect(phone.said).toEqual([]);
++  expect(phone.held()).toBeNull();
++
++  phone.arrive("full-access", 6);
++  expect(phone.mode()).toBe("full-access");
++});
++
++it.each(["full-access", "auto", "auto-accept-edits", "approval-required"] as const)(
++  "never widens a supervised thread with a draft's old %s",
++  (old) => {
++    const phone = device("approval-required", old);
++    phone.follow();
++    expect(phone.held()).toBeNull();
++    expect(phone.mode()).toBe("approval-required");
++  },
++);
++
++it("keeps an unsaved stricter pick until the thread is as strict, and no longer", () => {
++  const phone = device("full-access", "auto-accept-edits");
++  phone.follow();
++  expect(phone.mode()).toBe("auto-accept-edits");
++  phone.arrive("auto");
++  expect(phone.mode()).toBe("auto-accept-edits");
++  phone.arrive("auto-accept-edits");
++  phone.arrive("full-access");
++  expect(phone.mode()).toBe("full-access");
++  expect(phone.saves).toEqual([]);
++});
++
++it("goes back to the thread's mode when a wider pick is refused, and says so", async () => {
++  const phone = device("approval-required");
++  phone.follow();
++  const picked = phone.pick("full-access");
++  phone.saves[0]!.reply(refused);
++  await picked;
++  expect(phone.said).toEqual([refused]);
++  expect(phone.mode()).toBe("approval-required");
++});
++
++it("keeps a stricter pick for the next message when it is refused, and says so", async () => {
++  const phone = device("full-access");
++  phone.follow();
++  const picked = phone.pick("approval-required");
++  phone.saves[0]!.reply(refused);
++  await picked;
++  expect(phone.said).toEqual([refused]);
++  expect(phone.mode()).toBe("approval-required");
++});
++
++it("saves Supervised that a turn refused when that turn ends, without a new message", async () => {
++  const phone = device("full-access");
++  phone.follow();
++  phone.turn("run-1");
++  const picked = phone.pick("approval-required");
++  phone.saves[0]!.reply(refused);
++  await picked;
++  phone.turn("run-2");
++  expect(phone.saves).toHaveLength(1);
++  phone.turn(null);
++  expect(phone.saves.map(({ mode }) => mode)).toEqual(["approval-required", "approval-required"]);
++});
++
++it("saves it too when the turn ends before the refusal arrives, and only once", async () => {
++  const phone = device("full-access");
++  phone.follow();
++  phone.turn("run");
++  const picked = phone.pick("approval-required");
++  phone.turn(null);
++  phone.saves[0]!.reply(refused);
++  await picked;
++  expect(phone.saves).toHaveLength(2);
++});
++
++it.each(["full-access", "auto-accept-edits"] as const)(
++  "saves nothing by itself later when %s was refused, since that could widen the thread",
++  async (mode) => {
++    const phone = device("auto");
++    phone.follow();
++    phone.turn("run");
++    const picked = phone.pick(mode);
++    phone.saves[0]!.reply(refused);
++    await picked;
++    phone.turn(null);
++    expect(phone.saves).toHaveLength(1);
++  },
++);
++
++it("lets the newest of two quick picks decide, whatever the first one's reply is", async () => {
++  const phone = device("approval-required");
++  phone.follow();
++  const first = phone.pick("full-access");
++  // The thread still has this mode here, but the first pick is on its way to replace it.
++  const second = phone.pick("approval-required");
++  expect(phone.saves.map(({ mode }) => mode)).toEqual(["full-access", "approval-required"]);
++  phone.arrive("full-access", 1);
++  phone.saves[0]!.reply(AsyncResult.success({ sequence: 1 }));
++  await settled();
++  expect(phone.mode()).toBe("approval-required");
++  phone.arrive("approval-required", 2);
++  phone.saves[1]!.reply(AsyncResult.success({ sequence: 2 }));
++  await Promise.all([first, second]);
++  expect(phone.said).toEqual([]);
++  expect(phone.held()).toBeNull();
++});
++
++it("does not speak of a refused pick that a newer one has replaced", async () => {
++  const phone = device("auto");
++  const first = phone.pick("full-access");
++  const second = phone.pick("auto-accept-edits");
++  phone.saves[0]!.reply(refused);
++  await first;
++  expect(phone.said).toEqual([]);
++  phone.saves[1]!.reply(refused);
++  await second;
++  expect(phone.said).toEqual([refused]);
++});
++
++it("keeps Supervised while an earlier wider save is in doubt, and saves it on the next line", async () => {
++  const phone = device("approval-required");
++  phone.follow();
++  const wide = phone.pick("full-access");
++  const strict = phone.pick("approval-required");
++  phone.drop();
++  phone.saves[1]!.reply(notConnected);
++  await strict;
++  expect(phone.held()).toBe("approval-required");
++  phone.saves[0]!.reply(lost);
++  await wide;
++  // The row here is still the one from before both picks; the server has the first.
++  expect(phone.held()).toBe("approval-required");
++  phone.row("full-access");
++  phone.connect();
++  expect(phone.saves).toHaveLength(3);
++  expect(phone.saves[2]!.mode).toBe("approval-required");
++  expect(phone.said).toEqual([notConnected]);
++});
++
++it("lets go of that pick when the next line shows that the wider save never arrived", async () => {
++  const phone = device("approval-required");
++  phone.follow();
++  const picks = [phone.pick("full-access"), phone.pick("approval-required")];
++  // Sent while a new connection still synchronized, and lost with that one.
++  phone.connect();
++  phone.saves[0]!.reply(lost);
++  phone.saves[1]!.reply(lost);
++  await Promise.all(picks);
++  expect(phone.held()).toBe("approval-required");
++  phone.drop();
++  phone.connect();
++  expect(phone.held()).toBeNull();
++  expect(phone.saves).toHaveLength(2);
++});
++
++it("waits for the connection when the row of an ended turn comes first", async () => {
++  const phone = device("full-access");
++  phone.follow();
++  phone.turn("run");
++  const picked = phone.pick("approval-required");
++  phone.saves[0]!.reply(refused);
++  await picked;
++  phone.drop();
++  phone.row("full-access");
++  expect(phone.saves).toHaveLength(1);
++  phone.connect();
++  expect(phone.saves).toHaveLength(2);
++});
++
++it("saves Supervised that a draft holds from before a restart when the turn ends", () => {
++  const phone = device("full-access", "approval-required");
++  phone.turn("run");
++  phone.follow();
++  expect(phone.saves).toEqual([]);
++  phone.turn(null);
++  expect(phone.saves.map(({ mode }) => mode)).toEqual(["approval-required"]);
++});
++
++it("keeps Supervised at a start whose stored row is older than another device's choice", () => {
++  const phone = device("approval-required", "approval-required");
++  phone.drop();
++  phone.follow();
++  expect(phone.held()).toBe("approval-required");
++  phone.row("full-access");
++  phone.connect();
++  expect(phone.saves.map(({ mode }) => mode)).toEqual(["approval-required"]);
++});
++
++it("holds Supervised picked while only a stored row says that the thread has it", async () => {
++  const phone = device("approval-required");
++  phone.follow();
++  phone.drop();
++  const picked = phone.pick("approval-required");
++  phone.saves[0]!.reply(notConnected);
++  await picked;
++  expect(phone.held()).toBe("approval-required");
++  phone.connect();
++  expect(phone.held()).toBeNull();
++});
++
++it("tries a failing save once for each time the thread is ready, and says so once", async () => {
++  const phone = device("full-access", "approval-required");
++  phone.follow();
++  phone.saves[0]!.reply(refused);
++  await settled();
++  // News of the thread that leaves it as ready as it was.
++  phone.arrive("full-access", 2);
++  phone.arrive("auto", 3);
++  await settled();
++  expect(phone.saves).toHaveLength(1);
++  phone.drop();
++  phone.connect();
++  expect(phone.saves).toHaveLength(2);
++  phone.saves[1]!.reply(refused);
++  await settled();
++  expect(phone.saves).toHaveLength(2);
++  expect(phone.said).toEqual([refused]);
++  expect(phone.held()).toBe("approval-required");
++});
++
++it("sends nothing for the mode the thread has, which would end its idle session", async () => {
++  const phone = device("full-access", "approval-required");
++  await phone.pick("full-access");
++  expect(phone.saves).toEqual([]);
++  expect(phone.mode()).toBe("full-access");
++});
+diff --git a/packages/client-runtime/src/state/accessModePicks.ts b/packages/client-runtime/src/state/accessModePicks.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..34f33cf38111e4140084ac1212d17f8ee7947be8
+--- /dev/null
++++ b/packages/client-runtime/src/state/accessModePicks.ts
+@@ -0,0 +1,171 @@
++import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
++import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import { isRuntimeModeAbove, type RuntimeMode } from "@t3tools/contracts/providerPolicy";
++import * as AsyncResult from "effect/reactivity/AsyncResult";
++import * as Atom from "effect/reactivity/Atom";
++import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
++
++import { parseScopedThreadKey, scopedThreadKey } from "../environment/scoped.ts";
++import { isLostTransportCause } from "../rpc/client.ts";
++import { type EnvironmentShellState, shellSnapshotSequence } from "./environmentShells.ts";
++import type { AtomCommandResult } from "./runtime.ts";
++
++const SHOWN_WITHIN_MS = 3_000;
++
++interface ThreadAccess {
++  readonly runtimeMode: RuntimeMode;
++  readonly pendingBackgroundTasks: ReadonlyArray<unknown>;
++  readonly source: { readonly activeRunId: string | null };
++}
++
++/** What an app must be able to do; `held` and `hold` are the mode in its draft of the thread. */
++interface AccessModePicksInput<E> {
++  readonly registry: AtomRegistry.AtomRegistry;
++  readonly threadShellAtom: (ref: ScopedThreadRef) => Atom.Atom<ThreadAccess | null>;
++  readonly shellStateAtom: (
++    environmentId: EnvironmentId,
++  ) => Atom.Atom<AsyncResult.AsyncResult<EnvironmentShellState, unknown>>;
++  readonly held: (ref: ScopedThreadRef) => RuntimeMode | null;
++  readonly hold: (ref: ScopedThreadRef, mode: RuntimeMode | null) => void;
++  readonly save: (
++    ref: ScopedThreadRef,
++    mode: RuntimeMode,
++  ) => Promise<AtomCommandResult<{ readonly sequence: number }, E>>;
++  /** Tells the person that a save was refused or failed. */
++  readonly say: (failure: AtomCommandResult<unknown, E>) => unknown;
++}
++
++type Get = <A>(atom: Atom.Atom<A>) => A;
++
++/**
++ * Saves the access mode picked for a started thread on the thread at once, for every device. Until
++ * the server has it the pick stays in the draft, and from there it may only narrow the thread.
++ */
++export function createAccessModePicks<E>(input: AccessModePicksInput<E>) {
++  const { registry } = input;
++  const newest = new Map<string, object>();
++  /** How many saves of each thread have no answer yet, or none that its row here shows. */
++  const underWayAtom = Atom.make<ReadonlyMap<string, number>>(new Map()).pipe(Atom.keepAlive);
++  const countUnderWay = (key: string, by: 1 | -1) =>
++    registry.update(underWayAtom, (counts) =>
++      new Map(counts).set(key, (counts.get(key) ?? 0) + by),
++    );
++  // The session a save was lost in: the server may have it, and only a later session's rows tell.
++  const lostIn = new Map<string, unknown>();
++  // Threads with a save since they became ready for one; cleared when they are not ready.
++  const tried = new Set<string>();
++  const told = new Set<string>();
++
++  const look = (get: Get, ref: ScopedThreadRef, held: RuntimeMode) => {
++    const key = scopedThreadKey(ref);
++    const thread = get(input.threadShellAtom(ref));
++    const shell = AsyncResult.getOrElse(get(input.shellStateAtom(ref.environmentId)), () => null);
++    const session = shell?.commandHistory?.synchronizedSession;
++    const live = shell?.status === "live";
++    const inDoubt = lostIn.has(key) && lostIn.get(key) === session;
++    return {
++      session,
++      wider: thread !== null && isRuntimeModeAbove(held, thread.runtimeMode),
++      settled: thread?.runtimeMode === held && live && !inDoubt,
++      // Only the strictest mode: any other could widen what another device chose a moment before.
++      ready:
++        held === "approval-required" &&
++        thread !== null &&
++        isRuntimeModeAbove(thread.runtimeMode, held) &&
++        live &&
++        thread.source.activeRunId === null &&
++        thread.pendingBackgroundTasks.length === 0,
++    };
++  };
++  const lookNow = (ref: ScopedThreadRef, held: RuntimeMode) =>
++    look((atom) => registry.get(atom), ref, held);
++
++  /** Until this device's copy of the thread has the saved mode; else the old one would flash. */
++  const shown = (environmentId: EnvironmentId, sequence: number) =>
++    new Promise<void>((resolve) => {
++      let stop: (() => void) | undefined;
++      let done = false;
++      const finish = () => {
++        done = true;
++        clearTimeout(timer);
++        stop?.();
++        resolve();
++      };
++      // oxlint-disable-next-line effecttsgo/global-timers -- Both apps call this outside an Effect runtime.
++      const timer = setTimeout(finish, SHOWN_WITHIN_MS);
++      stop = registry.subscribe(
++        input.shellStateAtom(environmentId),
++        (result) => {
++          const state = AsyncResult.getOrElse(result, () => null);
++          if (!done && state !== null && (shellSnapshotSequence(state) ?? -1) >= sequence) finish();
++        },
++        { immediate: true },
++      );
++      if (done) stop();
++    });
++
++  const save = async (ref: ScopedThreadRef, mode: RuntimeMode) => {
++    const key = scopedThreadKey(ref);
++    const started = {};
++    newest.set(key, started);
++    tried.add(key);
++    countUnderWay(key, 1);
++    input.hold(ref, mode);
++    const result = await input.save(ref, mode);
++    if (result._tag === "Success") await shown(ref.environmentId, result.value.sequence);
++    else if (isLostTransportCause(result.cause)) lostIn.set(key, lookNow(ref, mode).session);
++    // A newer pick decides, and says so itself.
++    if (newest.get(key) === started) {
++      if (result._tag === "Success") {
++        if (input.held(ref) === mode) input.hold(ref, null);
++      } else {
++        if (input.held(ref) === mode && lookNow(ref, mode).wider) input.hold(ref, null);
++        if (!told.has(key)) input.say(result);
++        told.add(key);
++      }
++    }
++    countUnderWay(key, -1);
++  };
++
++  return {
++    pick: async (ref: ScopedThreadRef, mode: RuntimeMode): Promise<void> => {
++      const key = scopedThreadKey(ref);
++      told.delete(key);
++      const underWay = (registry.get(underWayAtom).get(key) ?? 0) > 0;
++      if (!underWay && lookNow(ref, mode).settled) {
++        input.hold(ref, null);
++        return;
++      }
++      await save(ref, mode);
++    },
++    /**
++     * Lets go of picks from before a restart, or that another device has overtaken since, and
++     * saves a held strictest mode each time its thread becomes ready for it.
++     */
++    follow: (
++      heldAtom: Atom.Atom<ReadonlyArray<readonly [threadKey: string, held: RuntimeMode]>>,
++    ): (() => void) => {
++      const heldNowAtom = Atom.make((get) =>
++        get(heldAtom).flatMap(([key, held]) => {
++          const ref = parseScopedThreadKey(key);
++          if (!ref) return [];
++          const { wider, settled, ready } = look(get, ref, held);
++          const underWay = (get(underWayAtom).get(key) ?? 0) > 0;
++          return [{ key, ref, held, over: wider || settled, ready, underWay }];
++        }),
++      );
++      return registry.subscribe(
++        heldNowAtom,
++        (all) => {
++          for (const { key, ref, held, over, ready, underWay } of all) {
++            if (!ready) tried.delete(key);
++            if (underWay || input.held(ref) !== held) continue;
++            if (over) input.hold(ref, null);
++            else if (ready && !tried.has(key)) void save(ref, held);
++          }
++        },
++        { immediate: true },
++      );
++    },
++  };
++}
+diff --git a/packages/client-runtime/src/state/threads.ts b/packages/client-runtime/src/state/threads.ts
+index fe42ca362c4f12bb771e7f8beb461816e6697600..9291d211f0bfd733fa1ccabaa08bdc7d61c28798 100644
+--- a/packages/client-runtime/src/state/threads.ts
++++ b/packages/client-runtime/src/state/threads.ts
+@@ -37,2 +37,3 @@ export * as ThreadCommandQueue from "./threadCommandQueue.ts";
+ export * as ThreadShellUpdates from "./threadShellUpdates.ts";
++export * from "./accessModePicks.ts";
+ export * from "./archivedThreads.ts";

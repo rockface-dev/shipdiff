@@ -1,0 +1,96 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 11:54:16 +0000
+Subject: [PATCH] server: a turn that waited for an approval goes on after a
+ restart, and asks again
+
+Intent: a restart of the server, as for an update, ended a turn that waited for an approval. The thread said that it was cancelled, its row lost the mark and there was no way to go on with it, while a turn that was simply running was taken up again. Now such a turn is taken up again in the same way, when 'Continue threads after restarts' is on: the old request is closed without a decision, the agent goes on with the thread's own access mode, and an action that needs an approval asks for it anew. An approval never counts as given. Only an approval that belongs to the very turn that was cut is meant, also when a subagent asked for it within that turn. A waiting question, a secret, and an approval asked for by background work outside the cut turn hold the thread as before, and so does a thread that was stopped, archived, settled or snoozed.
+
+Kind: temporary. Goes when upstream continues a turn that waited for an approval, or offers to.
+
+Check: apps/server/stories/RestartAsksAgain.story.ts.
+Fork-Patch: restart-asks-again.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/orchestration-v2/RestartBackgroundNote.ts b/apps/server/src/orchestration-v2/RestartBackgroundNote.ts
+index dc6e2b4a57c48d6e1fd14ea51474d98b7adefe1a..1e8b14faf39b8305553df6cefd0b0b830831c04b 100644
+--- a/apps/server/src/orchestration-v2/RestartBackgroundNote.ts
++++ b/apps/server/src/orchestration-v2/RestartBackgroundNote.ts
+@@ -23,2 +23,3 @@ import * as DateTime from "effect/DateTime";
+ import { latestRootProviderFailure, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
++import { asksAgainAfterRestart } from "./asksAgainAfterRestart.ts";
+ 
+@@ -814,2 +815,3 @@ export function restartContinuationBlockReason(
+       request.kind !== "auth_refresh" &&
++      !asksAgainAfterRestart(request, settled ? null : turn?.id) &&
+       request.responseCapability.type !== "message" &&
+diff --git a/apps/server/src/orchestration-v2/asksAgainAfterRestart.ts b/apps/server/src/orchestration-v2/asksAgainAfterRestart.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..f00bda762ea217d38f59216a480341f99a4b90da
+--- /dev/null
++++ b/apps/server/src/orchestration-v2/asksAgainAfterRestart.ts
+@@ -0,0 +1,10 @@
++import type { OrchestrationV2RuntimeRequest } from "@t3tools/contracts/orchestrationV2";
++
++/**
++ * An approval that the cut turn `turnId` waited for. The restart closed it without a decision, so
++ * the continued turn has to ask again. A question is left out: only its own answer continues it.
++ */
++export const asksAgainAfterRestart = (
++  request: Pick<OrchestrationV2RuntimeRequest, "kind" | "providerTurnId">,
++  turnId: OrchestrationV2RuntimeRequest["providerTurnId"] | undefined,
++): boolean => turnId != null && request.providerTurnId === turnId && request.kind !== "user_input";
+diff --git a/apps/server/stories/RestartAsksAgain.story.ts b/apps/server/stories/RestartAsksAgain.story.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..b35249512bb0cbc39f5210a0b895b36a0c18ff78
+--- /dev/null
++++ b/apps/server/stories/RestartAsksAgain.story.ts
+@@ -0,0 +1,48 @@
++import { assert, describe, it } from "@effect/vitest";
++import { Provider, Story, Thread } from "../testkit/story/Story.ts";
++
++describe("Spec: a restart while an approval waits", () => {
++  const story = Story.make({
++    name: "restart-asks-again",
++    continueThreadsAfterServerUpdate: true,
++  });
++
++  it.effect("takes the turn up again, and the approval has to be given anew", () => {
++    const t1 = Thread.ref("restart-approval");
++    return story(
++      Story.runningTurn(t1, "clean up the folder"),
++      Story.emit(Provider.approvalRequest(t1, { id: "before" })),
++
++      Story.reconcile("startup"),
++      // Closed without a decision before the agent runs again.
++      Story.projection(t1, (p) => {
++        const before = p.runtimeRequests.find((request) => request.id === "before");
++        assert.equal(before?.status, "expired");
++        assert.equal(before?.responseCapability.type, "not_resumable");
++        assert.isUndefined(before?.decision);
++      }),
++      Story.turnStarts(t1, /^Continue where you left off/),
++      Story.runs(t1, ["cancelled", "running"]),
++
++      Story.emit(Provider.approvalRequest(t1, { id: "after" })),
++      Story.shell(t1, (shell) => assert.equal(shell.pendingRuntimeRequest?.kind, "command")),
++      Story.projection(t1, (p) =>
++        assert.deepEqual(
++          Object.fromEntries(p.runtimeRequests.map(({ id, status }) => [id, status])),
++          { before: "expired", after: "pending" },
++        ),
++      ),
++    );
++  });
++
++  it.effect("still waits for the person when the turn had asked a question too", () => {
++    const t1 = Thread.ref("restart-approval-and-question");
++    return story(
++      Story.runningTurn(t1, "clean up the folder"),
++      Story.emit(Provider.approvalRequest(t1, { id: "approval" })),
++      Story.emit(Provider.userInputRequest(t1, { id: "question" })),
++      Story.reconcile("startup"),
++      Story.runs(t1, ["cancelled"]),
++    );
++  });
++});

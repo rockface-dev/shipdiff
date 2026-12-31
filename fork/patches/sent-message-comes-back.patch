@@ -1,0 +1,164 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 11:19:52 -0600
+Subject: [PATCH] web: a sent message comes back in three more cases
+
+Intent: a message on its way is kept in the browser's storage until the server answers, and given back after a reload. Three cases still lost it. When the storage refused the message, the saved draft was given up all the same, and after a reload the text stood nowhere; the saved draft now stays until the answer. When the page could not tell at first whether the message had arrived, because only the end of the thread was loaded, it offered the text in a notice and did not look again; when the older part then shows that the message is missing, it now goes back into its field and the notice closes. When the thread was gone, the notice offered to copy a text that it did not show; it now shows it. One thing to know: with a full storage nothing can remember that the message was sent, so after a reload its text stands in the field also when the server did get it, below the message in the thread. Nothing is sent by itself.
+
+Kind: temporary. Goes together with sent-message-survives-reload.patch, which it corrects; a patch of its own because later ones change the same lines.
+
+Check: apps/web/src/state/waitingMessages.browser.test.tsx, 'storage refuses', 'older part of its thread' and 'whose thread is gone'.
+Fork-Patch: sent-message-comes-back.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/state/waitingMessages.browser.test.tsx b/apps/web/src/state/waitingMessages.browser.test.tsx
+index 268c0b7f8283d5f737a8a285ada673c80c54bcdc..074b02e3a159d6e1f5d91888ae08824338edd505 100644
+--- a/apps/web/src/state/waitingMessages.browser.test.tsx
++++ b/apps/web/src/state/waitingMessages.browser.test.tsx
+@@ -398 +398,67 @@ it("gives the first message of a new thread back until the thread turns up", asy
+ });
++
++it("keeps the saved draft when storage refuses the sent message", async () => {
++  const thread = threadWithHistory("wait-full", 1);
++  using _environment = installFakeEnvironment([thread], hangingLine);
++  const setItem = Storage.prototype.setItem;
++  const storage = vi.spyOn(Storage.prototype, "setItem");
++  storage.mockImplementation(function (this: Storage, key, value) {
++    if (key.startsWith("t3code:waiting-message:")) {
++      throw new DOMException("Full.", "QuotaExceededError");
++    }
++    setItem.call(this, key, value);
++  });
++  await send(thread, "no room for this");
++  await reloadPage();
++  storage.mockRestore();
++  expect(waitingKeys()).toEqual([]);
++  await using _app = await openApp(pathOf(thread));
++  await expect.element(editor).toHaveTextContent("no room for this");
++});
++
++it("gives a message back once the older part of its thread shows that it is missing", async () => {
++  const thread = threadWithHistory("wait-late-history", 1);
++  using _environment = installFakeEnvironment([thread], hangingLine);
++  await send(thread, "was never there");
++  const state = appAtomRegistry.get(
++    environmentThreadDetails.stateAtom(scopeThreadRef(ENVIRONMENT_ID, thread.id)),
++  );
++  const loadedFrom = (ordinal: number) => ({
++    ...state,
++    history: {
++      ...state.history,
++      hasMoreHistory: true,
++      historyCursor: "older",
++      topSeam: { seamItemId: "seam", ordinal },
++    },
++  });
++  const lastBefore = thread.items.at(-1)!.ordinal;
++  const loading = Atom.make(loadedFrom(lastBefore + 1));
++  await reloadPage(() => loading);
++  await using _app = await openApp(pathOf(thread));
++  await expect.element(page.getByText("Message may not have been sent")).toBeVisible();
++  expect(fieldOf(thread)).toBe("");
++
++  appAtomRegistry.set(loading, loadedFrom(lastBefore));
++  await expect.element(editor).toHaveTextContent("was never there");
++  await expect.element(page.getByText("Message may not have been sent")).not.toBeInTheDocument();
++  expect(waitingKeys()).toEqual([]);
++});
++
++it("shows the text of a message whose thread is gone", async () => {
++  const thread = threadWithHistory("wait-gone", 1);
++  using _environment = installFakeEnvironment([thread], hangingLine);
++  await send(thread, "for a deleted one");
++  const state = appAtomRegistry.get(
++    environmentThreadDetails.stateAtom(scopeThreadRef(ENVIRONMENT_ID, thread.id)),
++  );
++  const gone = Atom.make({ ...state, status: "deleted" as const });
++  await reloadPage(() => gone);
++  await using _app = await openApp("/");
++  await expect
++    .element(page.getByText("This thread is no longer available: for a deleted one"))
++    .toBeVisible();
++  using _copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
++  await page.getByText("Copy message", { exact: true }).click();
++  await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
++});
+diff --git a/apps/web/src/state/waitingMessages.ts b/apps/web/src/state/waitingMessages.ts
+index cadc0f0d4f0087a56fa022c3fe104cf85142b817..bd12192ce7854f2ec33a4168ae273ce96a41943d 100644
+--- a/apps/web/src/state/waitingMessages.ts
++++ b/apps/web/src/state/waitingMessages.ts
+@@ -198,3 +198,3 @@ export function keepUntilAnswered<
+             onSent: () => {
+-              saveWaitingMessage(
++              const written = saveWaitingMessage(
+                 message.messageId,
+@@ -204,3 +204,4 @@ export function keepUntilAnswered<
+               void holdMessage(message.messageId, () => answered.given);
+-              onSent();
++              // Storage that refuses it leaves the message to the saved draft until the answer.
++              if (written) onSent();
+             },
+@@ -385,3 +386,6 @@ async function takeBackOnArrival(
+ 
+-/** Offers the text for copying until the person copied it, closed the notice, or it arrived. */
++/**
++ * Offers the text for copying until the person copied it, closed the notice, or it arrived. A notice
++ * that cannot tell also ends with the first answer that can, and returns it.
++ */
+ async function offerCopy(
+@@ -390,3 +394,3 @@ async function offerCopy(
+   answer: Answer,
+-): Promise<void> {
++): Promise<Answer | null> {
+   const text = waiting.draft.prompt;
+@@ -403,3 +407,3 @@ async function offerCopy(
+         answer === "no-thread"
+-          ? m(msg("This thread is no longer available"))
++          ? [m(msg("This thread is no longer available")), text.trim()].filter(Boolean).join(": ")
+           : answer === "missing"
+@@ -429,6 +433,6 @@ async function offerCopy(
+   const timer = answer === "no-thread" ? setTimeout(watched.give, LATE_ARRIVAL_MS) : undefined;
+-  const arrived = await nextAnswer(
++  const later = await nextAnswer(
+     waiting,
+     threadStateAtom,
+-    (next) => next === "arrived",
++    (next) => next === "arrived" || (answer === "unknown" && next !== "unknown"),
+     watched.given,
+@@ -436,4 +440,5 @@ async function offerCopy(
+   clearTimeout(timer);
+-  if (arrived !== null) toastManager.close(toastId);
++  if (later !== null) toastManager.close(toastId);
+   else await closed.given;
++  return later;
+ }
+@@ -443,15 +448,16 @@ async function giveBack(messageId: MessageId, threadStateAtom: ThreadStateAtom):
+   if (waiting === null) return;
+-  const answer = await nextAnswer(waiting, threadStateAtom, () => true);
+-  const isDraft = readDrafts().draftThreadsByThreadKey[waiting.draftKey] !== undefined;
+-  const target =
+-    answer === "missing" || answer === "archived" || (answer === "no-thread" && isDraft)
+-      ? putBack(waiting)
+-      : null;
+-  if (target !== null) {
+-    void takeBackOnArrival(waiting, threadStateAtom, target);
+-    // Its field keeps it from here on. A reload while the notice stands must not put it back again.
+-    forgetWaitingMessage(messageId);
+-  }
+-  if (answer === "archived" || (target === null && answer !== null && answer !== "arrived")) {
+-    await offerCopy(waiting, threadStateAtom, answer);
++  let answer = await nextAnswer(waiting, threadStateAtom, () => true);
++  while (answer !== null && answer !== "arrived") {
++    const isDraft = readDrafts().draftThreadsByThreadKey[waiting.draftKey] !== undefined;
++    const target =
++      answer === "missing" || answer === "archived" || (answer === "no-thread" && isDraft)
++        ? putBack(waiting)
++        : null;
++    if (target !== null) {
++      void takeBackOnArrival(waiting, threadStateAtom, target);
++      // Its field keeps it from here on. A reload while the notice stands must not put it back again.
++      forgetWaitingMessage(messageId);
++      if (answer !== "archived") return;
++    }
++    answer = await offerCopy(waiting, threadStateAtom, answer);
+   }

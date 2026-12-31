@@ -1,0 +1,502 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 03:42:58 +0000
+Subject: [PATCH] web: a rewind whose reply got lost still gives the message
+ back
+
+Intent: "Edit from here" promises that the prompt and its attachments return to the composer. When the connection dropped after the server had taken the rewind but before its reply arrived, the turn and the message went and the composer stayed empty: the text was lost. The page also said "All fibers interrupted without error". It now says that the connection dropped before this finished, which is true whether the rewind was done or not, frees the composer, and lets the thread decide once the connection is back, however long that takes. The server writes the id of each rewind it takes into the thread: with this rewind's id and its turns gone, text and attachments return to the draft of that thread, after anything typed since, without moving the cursor; with a failure noted, its reason shows; and when the thread goes on without that id, nothing changes. While the person is preparing another rewind the first one only waits; once the server has taken a newer one, that one takes over. An id that shows up before this rewind's own may be an older one the thread is still catching up with, and ends nothing. After a lost reply the text goes to the thread's own draft, never into a queued message that was open for editing. The same holds when the reply came but the connection then stayed away longer than the wait of two minutes. A page that is reloaded in that time still loses the text.
+
+Kind: temporary. Goes when upstream waits for the thread's state after a lost reply to a rewind.
+
+Check: lostRewind.test.ts and lostRewind.browser.test.tsx (apps/web/src/components/chat). By hand: press "Edit from here", cut the connection before the reply arrives, bring it back.
+Fork-Patch: lost-rewind-returns-text.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/components/chat/chatViewSend.ts b/apps/web/src/components/chat/chatViewSend.ts
+index 5f15804130d6200e6a2da86d3aa3cfb99c7b7041..df15c908f3b95be5afebd9a47607af3a80846152 100644
+--- a/apps/web/src/components/chat/chatViewSend.ts
++++ b/apps/web/src/components/chat/chatViewSend.ts
+@@ -5,2 +5,3 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+ import {
++  thrownErrorMessage,
+   wasBootstrapThreadDeleted,
+@@ -49,2 +50,3 @@ import { readPreparedConnection } from "../../state/session";
+ import { recallComposerMessage } from "./composerPromptHistory";
++import { awaitLostRewind } from "./lostRewind";
+ import { restoreDraftAttachments } from "./restoreDraftAttachments";
+@@ -208,2 +210,4 @@ export async function rewindToMessage(input: {
+   }) => Promise<AtomCommandResult<unknown, unknown>>;
++  /** Nobody knows yet whether the rewind was done. The result comes when the thread tells. */
++  readonly onReplyLost?: (error: string) => void;
+ }): Promise<
+@@ -213,3 +217,6 @@ export async function rewindToMessage(input: {
+   const m = await getMessages();
+-  const { message, environmentId, draftTarget } = input;
++  const { message, environmentId } = input;
++  let draftTarget = input.draftTarget;
++  const errorText = (error: unknown) =>
++    thrownErrorMessage(error, m) ?? m(msg("Failed to revert thread state."));
+   try {
+@@ -237,2 +244,12 @@ export async function rewindToMessage(input: {
+     const commandId = CommandId.make(randomUUID());
++    const lostRewind = awaitLostRewind({
++      threadRef: input.routeThreadRef,
++      turnCount: input.turnCount,
++      requestId: commandId,
++      onLost: (error) => {
++        // The composer is free from here on, so a queued message's edit may close meanwhile.
++        draftTarget = input.routeThreadRef;
++        input.onReplyLost?.(errorText(error));
++      },
++    });
+     const unrestored = await waitForRevertedMessage(
+@@ -256,3 +273,3 @@ export async function rewindToMessage(input: {
+       },
+-    );
++    ).catch(lostRewind);
+     if (unrestored.length > 0) {
+@@ -416,5 +433,3 @@ export async function rewindToMessage(input: {
+   } catch (error) {
+-    return {
+-      error: error instanceof Error ? error.message : m(msg("Failed to revert thread state.")),
+-    };
++    return { error: errorText(error) };
+   }
+diff --git a/apps/web/src/components/chat/lostRewind.browser.test.tsx b/apps/web/src/components/chat/lostRewind.browser.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..a189fc623254b160d7f33d519e9430ff4e7f1c21
+--- /dev/null
++++ b/apps/web/src/components/chat/lostRewind.browser.test.tsx
+@@ -0,0 +1,140 @@
++import { scopeThreadRef } from "@t3tools/client-runtime/environment";
++import { EventId, ProviderThreadId } from "@t3tools/contracts/baseSchemas";
++import {
++  ORCHESTRATION_V2_WS_METHODS,
++  type OrchestrationV2Command,
++  type OrchestrationV2ProviderThread,
++} from "@t3tools/contracts/orchestrationV2";
++import type * as Context from "effect/Context";
++import * as Effect from "effect/Effect";
++import * as Option from "effect/Option";
++import { expect, it, vi } from "vite-plus/test";
++import { cdp, page, userEvent } from "vite-plus/test/browser";
++
++// Loads the lazy chat route before the test's own time starts.
++import "~/components/ChatView";
++import { readComposerDraftPrompt } from "~/composerDraftStore";
++import "~/index.css";
++import { appAtomRegistry } from "~/rpc/atomRegistry";
++import { environmentThreadDetails } from "~/state/threads";
++import {
++  ENVIRONMENT_ID,
++  answerRpc,
++  installFakeEnvironment,
++  pushThreadEvent,
++  threadWithHistory,
++  type FakeDriver,
++} from "../../../test/fakeEnvironment";
++import { openApp } from "../../../test/openApp";
++
++// The socket is the only fake layer, as in upstream's own tests of the whole app.
++// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- the fake environment is reached only so.
++vi.mock(
++  "../../../../../packages/client-runtime/src/connection/driver.ts",
++  async (importOriginal) => {
++    const [actual, { fakeDriver }, Layer] = await Promise.all([
++      importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
++      import("../../../test/fakeEnvironment"),
++      import("effect/Layer"),
++    ]);
++    return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
++  },
++);
++
++const insertText = (text: string) => cdp().send("Input.insertText", { text });
++
++it("gives a message back when only the reply to its rewind got lost", async () => {
++  const history = threadWithHistory("lost-rewind", 1);
++  const run = history.runs[0]!;
++  const at = run.requestedAt;
++  const thread = {
++    ...history,
++    providerThreads: [
++      {
++        id: ProviderThreadId.make("lost-rewind-provider"),
++        driver: "codex",
++        providerInstanceId: run.providerInstanceId,
++        providerSessionId: "lost-rewind-session",
++        appThreadId: history.id,
++        ownerNodeId: null,
++        nativeThreadRef: null,
++        nativeConversationHeadRef: null,
++        status: "idle",
++        firstRunOrdinal: 1,
++        lastRunOrdinal: 1,
++        handoffIds: [],
++        forkedFrom: null,
++        createdAt: at,
++        updatedAt: at,
++      } as unknown as OrchestrationV2ProviderThread,
++    ],
++  };
++  const other = threadWithHistory("lost-rewind-other", 1);
++  using _environment = installFakeEnvironment([thread, other]);
++  const rewinds: OrchestrationV2Command[] = [];
++  using _dispatch = answerRpc(
++    ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
++    (command: OrchestrationV2Command) => {
++      if (command.type !== "checkpoint.rollback") return Effect.succeed({ sequence: 1 });
++      rewinds.push(command);
++      // A connection that drops interrupts the request.
++      return Effect.interrupt;
++    },
++  );
++  const push = (type: string, payload: unknown) =>
++    pushThreadEvent({
++      id: EventId.make(`lost-rewind-${type}`),
++      type,
++      threadId: thread.id,
++      occurredAt: at,
++      payload,
++    } as never);
++  await page.viewport(1400, 900);
++  await using app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
++  const editor = page.getByTestId("composer-editor");
++  await expect.element(page.getByText("lost-rewind: question 0").first()).toBeVisible();
++  const scope = { id: "lost-rewind-scope", threadId: thread.id, cwd: "/workspace/render" };
++  push("checkpoint-scope.created", { ...scope, runId: null, kind: "root_run", createdAt: at });
++  push("checkpoint.captured", {
++    id: "lost-rewind-start",
++    threadId: thread.id,
++    scopeId: scope.id,
++    runId: null,
++    ordinalWithinScope: 0,
++    appRunOrdinal: null,
++    status: "ready",
++    files: [],
++    capturedAt: at,
++  });
++
++  await page.getByRole("button", { name: "Edit from here" }).click();
++  await page.getByRole("button", { name: "Revert and keep changes" }).click();
++  await expect
++    .element(page.getByText("The connection dropped before this finished.").first())
++    .toBeVisible();
++  await userEvent.click(editor);
++  await insertText("typed meanwhile");
++  await expect.element(editor).toHaveTextContent("typed meanwhile");
++
++  // The thread tells while another one is on the screen.
++  await app.router.navigate({ to: `/${ENVIRONMENT_ID}/${other.id}` });
++  await expect.element(page.getByText("lost-rewind-other: question 0").first()).toBeVisible();
++  const threadRef = scopeThreadRef(ENVIRONMENT_ID, thread.id);
++  const { data } = appAtomRegistry.get(environmentThreadDetails.stateAtom(threadRef));
++  push("thread.metadata-updated", {
++    ...Option.getOrThrow(data).thread,
++    rollbackRequestId: rewinds[0]!.commandId,
++  });
++  expect(readComposerDraftPrompt(threadRef)).toBe("typed meanwhile");
++  push("run.updated", { ...run, status: "rolled_back" });
++  await vi.waitFor(() =>
++    expect(readComposerDraftPrompt(threadRef)).toBe("typed meanwhile\n\nlost-rewind: question 0"),
++  );
++  await expect.element(editor).not.toHaveTextContent("question 0");
++
++  await app.router.navigate({ to: `/${ENVIRONMENT_ID}/${thread.id}` });
++  await expect.element(editor).toMatchTextContent(/typed meanwhile.*lost-rewind: question 0/s);
++  await expect
++    .element(page.getByText("The connection dropped before this finished."))
++    .not.toBeInTheDocument();
++});
+diff --git a/apps/web/src/components/chat/lostRewind.test.ts b/apps/web/src/components/chat/lostRewind.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..b20ed1c4c845db00b2d803cb1b36022d487716e0
+--- /dev/null
++++ b/apps/web/src/components/chat/lostRewind.test.ts
+@@ -0,0 +1,149 @@
++import { EnvironmentRpcUnavailableError } from "@t3tools/client-runtime/rpc";
++import { scopedThreadKey } from "@t3tools/client-runtime/environment";
++import { CommandId, EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import * as Option from "effect/Option";
++import * as Atom from "effect/reactivity/Atom";
++import { afterEach, describe, expect, it, vi } from "vite-plus/test";
++
++import { useComposerDraftStore } from "../../composerDraftStore";
++import { appAtomRegistry } from "../../rpc/atomRegistry";
++import { environmentThreadDetails } from "../../state/threads";
++import { makeThreadProjectionFixture } from "../../test-fixtures";
++import { awaitLostRewind } from "./lostRewind";
++
++const threadRef = { environmentId: EnvironmentId.make("env-1"), threadId: ThreadId.make("t") };
++const requestId = CommandId.make("rewind");
++const lostReply = new EnvironmentRpcUnavailableError({
++  environmentId: "env-1",
++  message: "The connection dropped before this finished.",
++  outcomeUnknown: true,
++});
++
++/** A thread of three turns, rewound to after the first, whose rewind ended with `error`. */
++function rewind(error: unknown = lostReply, statusThen = "cached") {
++  const base = makeThreadProjectionFixture();
++  const turns = (status: string, count = 3) =>
++    Array.from({ length: count }, (_, index) => ({
++      id: RunId.make(`run-${index + 1}`),
++      ordinal: index + 1,
++      status: index === 1 || index === 2 ? status : "completed",
++    }));
++  const state = (status: string, thread: object, runs: ReadonlyArray<object>) => ({
++    status,
++    data: Option.some({ ...base, thread: { ...base.thread, ...thread }, runs }),
++  });
++  const atom = Atom.make(state("live", {}, turns("completed"))).pipe(Atom.keepAlive);
++  vi.spyOn(environmentThreadDetails, "stateAtom").mockReturnValue(atom as never);
++  const onLost = vi.fn();
++  const failed = awaitLostRewind({ threadRef, turnCount: 1, requestId, onLost });
++  appAtomRegistry.set(atom, state(statusThen, {}, turns("completed")));
++  let outcome: unknown = "waiting";
++  void failed(error).then(
++    (unrestored) => (outcome = unrestored),
++    (reason: Error) => (outcome = reason.message),
++  );
++  return {
++    onLost,
++    /** The thread's next state from the server; `runs` is the state of the turns to go. */
++    tell: async (thread: object, runs: string, count?: number) => {
++      appAtomRegistry.set(atom, state("live", thread, turns(runs, count)));
++      await Promise.resolve();
++    },
++    outcome: async () => {
++      // Everything here settles in microtasks.
++      for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
++      return outcome;
++    },
++  };
++}
++
++describe("a rewind whose reply got lost", () => {
++  afterEach(() => {
++    vi.restoreAllMocks();
++    useComposerDraftStore.setState({ rewindingThreadKeys: new Set() });
++  });
++
++  it("is done once the thread names it and its turns are gone", async () => {
++    const lost = rewind();
++    expect(await lost.outcome()).toBe("waiting");
++    expect(lost.onLost).toHaveBeenCalledExactlyOnceWith(lostReply);
++    await lost.tell({ rollbackRequestId: requestId }, "completed");
++    expect(await lost.outcome()).toBe("waiting");
++    await lost.tell(
++      {
++        rollbackRequestId: requestId,
++        rollbackUnrestored: { requestId, repositories: ["docs"] },
++      },
++      "rolled_back",
++    );
++    expect(await lost.outcome()).toEqual(["docs"]);
++  });
++
++  it("is done even when another device has sent a message since", async () => {
++    const lost = rewind();
++    await lost.tell({ rollbackRequestId: requestId }, "rolled_back", 4);
++    expect(await lost.outcome()).toEqual([]);
++  });
++
++  it("changes nothing when the server never took it", async () => {
++    const lost = rewind();
++    await lost.tell({}, "completed");
++    await lost.tell({}, "completed", 4);
++    // Somebody else's later rewind of the same turns is not this one.
++    await lost.tell({ rollbackRequestId: CommandId.make("other") }, "rolled_back");
++    expect(await lost.outcome()).toBe("waiting");
++    expect(lost.onLost).toHaveBeenCalledOnce();
++  });
++
++  it("holds still while another press is prepared, and looks again after it", async () => {
++    const lost = rewind();
++    const lock = (keys: ReadonlyArray<string>) =>
++      useComposerDraftStore.setState({ rewindingThreadKeys: new Set(keys) });
++    lock([scopedThreadKey(threadRef)]);
++    await lost.tell({ rollbackRequestId: requestId }, "rolled_back");
++    expect(await lost.outcome()).toBe("waiting");
++    lock([]);
++    expect(await lost.outcome()).toEqual([]);
++  });
++
++  it("gives way to a newer rewind of the thread", async () => {
++    const lost = rewind();
++    await lost.tell({ rollbackRequestId: requestId }, "completed");
++    await lost.tell({ rollbackRequestId: CommandId.make("newer") }, "completed");
++    await lost.tell({ rollbackRequestId: requestId }, "rolled_back");
++    expect(await lost.outcome()).toBe("waiting");
++  });
++
++  it("is done when the thread shows an older rewind first", async () => {
++    const lost = rewind();
++    await lost.tell({ rollbackRequestId: CommandId.make("older") }, "completed");
++    await lost.tell({ rollbackRequestId: requestId }, "rolled_back");
++    expect(await lost.outcome()).toEqual([]);
++  });
++
++  it("tells the server's reason when it was taken and failed", async () => {
++    const lost = rewind();
++    const rollbackFailure = { requestId, message: "The provider could not roll back." };
++    await lost.tell({ rollbackRequestId: requestId, rollbackFailure }, "completed");
++    expect(await lost.outcome()).toBe("The provider could not roll back.");
++  });
++
++  it("is waited for when the wait ran out while the connection was away", async () => {
++    const lost = rewind(new Error("Timed out waiting for the thread to rewind."));
++    await lost.tell({ rollbackRequestId: requestId }, "rolled_back");
++    expect(await lost.outcome()).toEqual([]);
++  });
++
++  it.each([
++    ["the server refused it", new Error("The thread is archived."), "live"],
++    [
++      "it was never sent",
++      new EnvironmentRpcUnavailableError({ environmentId: "env-1", message: "Reconnect." }),
++      "cached",
++    ],
++  ])("is an ordinary failure when %s", async (_name, error, status) => {
++    const answered = rewind(error, status);
++    expect(await answered.outcome()).toBe(error.message);
++    expect(answered.onLost).not.toHaveBeenCalled();
++  });
++});
+diff --git a/apps/web/src/components/chat/lostRewind.ts b/apps/web/src/components/chat/lostRewind.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..20a59d43f4713a5e43e29e35f01f22e6aefe2111
+--- /dev/null
++++ b/apps/web/src/components/chat/lostRewind.ts
+@@ -0,0 +1,85 @@
++import { scopedThreadKey } from "@t3tools/client-runtime/environment";
++import { isEnvironmentRpcUnavailable } from "@t3tools/client-runtime/state/runtime";
++import type { CommandId } from "@t3tools/contracts/baseSchemas";
++import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import * as Option from "effect/Option";
++
++import { useComposerDraftStore } from "../../composerDraftStore";
++import { appAtomRegistry } from "../../rpc/atomRegistry";
++import { environmentThreadDetails } from "../../state/threads";
++
++/**
++ * A rewind whose reply got lost may have been done: the server writes the id of each rewind it
++ * takes into the thread. Call this before the rewind is sent and hand its failure to the result.
++ * That rethrows an answer; without one it calls `onLost` and resolves once the turns are gone.
++ */
++export function awaitLostRewind(input: {
++  readonly threadRef: ScopedThreadRef;
++  readonly turnCount: number;
++  readonly requestId: CommandId;
++  readonly onLost: (error: unknown) => void;
++}): (error: unknown) => Promise<ReadonlyArray<string>> {
++  const { requestId, threadRef } = input;
++  const threadKey = scopedThreadKey(threadRef);
++  const threadAtom = environmentThreadDetails.stateAtom(threadRef);
++  const read = () => {
++    const state = appAtomRegistry.get(threadAtom);
++    return { status: state.status, projection: Option.getOrNull(state.data) };
++  };
++  const before = read().projection;
++  // The server rolls back every settled turn after the target in one commit.
++  const goingRunIds = new Set(
++    before?.runs
++      .filter(
++        (run) =>
++          run.ordinal > input.turnCount && run.status !== "queued" && run.status !== "rolled_back",
++      )
++      .map((run) => run.id),
++  );
++
++  return async (error) => {
++    const now = read();
++    const unanswered = isEnvironmentRpcUnavailable(error)
++      ? error.outcomeUnknown === true
++      : // The wait for a rewind that was taken ran out, for example because the connection is away.
++        now.status !== "live" || now.projection?.thread.rollbackRequestId === requestId;
++    if (!unanswered) throw error;
++    input.onLost(error);
++
++    return new Promise((resolve, reject) => {
++      let taken = false;
++      const unsubscribes: Array<() => void> = [];
++      const stop = () => unsubscribes.forEach((unsubscribe) => unsubscribe());
++      const inspect = () => {
++        const projection = read().projection;
++        if (projection === null) return;
++        const { rollbackFailure, rollbackRequestId, rollbackUnrestored } = projection.thread;
++        if (rollbackRequestId !== requestId) {
++          // A newer rewind took over. Before this one shows, another id may be an older one that
++          // the thread is still catching up with.
++          if (taken) stop();
++          return;
++        }
++        taken = true;
++        // Another press is being prepared. Its own rewind takes over once the server has it.
++        if (useComposerDraftStore.getState().rewindingThreadKeys.has(threadKey)) return;
++        if (rollbackFailure?.requestId === requestId) {
++          stop();
++          reject(new Error(rollbackFailure.message));
++        } else if (
++          !projection.runs.some((run) => goingRunIds.has(run.id) && run.status !== "rolled_back")
++        ) {
++          stop();
++          resolve(
++            rollbackUnrestored?.requestId === requestId ? rollbackUnrestored.repositories : [],
++          );
++        }
++      };
++      unsubscribes.push(
++        appAtomRegistry.subscribe(threadAtom, inspect),
++        useComposerDraftStore.subscribe(inspect),
++      );
++      inspect();
++    });
++  };
++}
+diff --git a/apps/web/src/components/chat/useTimelineRewind.ts b/apps/web/src/components/chat/useTimelineRewind.ts
+index 863b3d67e8f60772854424450915612a528a60c6..2d091ca5d9c01ea390fd7c6b4263fbb1da2ca0cd 100644
+--- a/apps/web/src/components/chat/useTimelineRewind.ts
++++ b/apps/web/src/components/chat/useTimelineRewind.ts
+@@ -144,2 +144,9 @@ export function useTimelineRewind(input: TimelineRewindInput) {
+     setThreadError(activeThread.id, null);
++    const unlockComposer = () =>
++      useComposerDraftStore.setState((store) => {
++        const remaining = new Set(store.rewindingThreadKeys);
++        remaining.delete(routeThreadKey);
++        return { rewindingThreadKeys: remaining };
++      });
++    let replyLost = false;
+     const rewind = await rewindToMessage({
+@@ -157,8 +164,10 @@ export function useTimelineRewind(input: TimelineRewindInput) {
+       revertThreadCheckpoint,
++      onReplyLost: (error) => {
++        replyLost = true;
++        unlockComposer();
++        setThreadError(activeThread.id, error);
++      },
+     });
+-    useComposerDraftStore.setState((store) => {
+-      const remaining = new Set(store.rewindingThreadKeys);
+-      remaining.delete(routeThreadKey);
+-      return { rewindingThreadKeys: remaining };
+-    });
++    // Unlocked since then; a lock now is that of another press.
++    if (!replyLost) unlockComposer();
+     if (rewind.error !== null) {
+@@ -167,2 +176,7 @@ export function useTimelineRewind(input: TimelineRewindInput) {
+     }
++    if (replyLost) {
++      // The text came back later: the person may be typing, so the cursor and the focus stay.
++      setThreadError(activeThread.id, null);
++      return;
++    }
+     if (currentRouteThreadKeyRef.current === routeThreadKey) {
+diff --git a/packages/client-runtime/src/state/threadCommands.ts b/packages/client-runtime/src/state/threadCommands.ts
+index 0e690633b7601d2a56ee8b2aad81f479dc0d32cc..c00bdcae47138a95c456bf8cf5360e547ffd481a 100644
+--- a/packages/client-runtime/src/state/threadCommands.ts
++++ b/packages/client-runtime/src/state/threadCommands.ts
+@@ -526,2 +526,3 @@ export function createThreadEnvironmentAtoms<R, E>(
+     cancelQueuedRun: toldWhenLost(commands.cancelQueuedRun),
++    revertCheckpoint: toldWhenLost(commands.revertCheckpoint),
+     regenerateTitle,

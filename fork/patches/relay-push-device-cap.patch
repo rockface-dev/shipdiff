@@ -1,0 +1,145 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 18:26:05 -0600
+Subject: [PATCH] relay: an account keeps at most 50 phones
+
+Intent: an account could register any number of phones, and every notification goes to each of them, so somebody signed in could make the relay send thousands of requests to Apple for one message. Now an account keeps 50, which nobody meets by using the app. The phone that registers always stays; over the limit those without notifications go first, then the ones that registered longest ago, through the relay's own way of removing a phone. If that fails, the registration still succeeds. A relay without push removes none.
+
+Kind: temporary. Goes when upstream's relay limits the devices of an account.
+
+Check: infra/relay/stories/PushDeviceCap.story.ts
+
+Fork-Patch: relay-push-device-cap.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/infra/relay/src/agentActivity/MobileRegistrations.ts b/infra/relay/src/agentActivity/MobileRegistrations.ts
+index a686be110ba29412771ec68a0ce11bd0aff75313..d9763b40d99f0d98339a609e4276593530f450fd 100644
+--- a/infra/relay/src/agentActivity/MobileRegistrations.ts
++++ b/infra/relay/src/agentActivity/MobileRegistrations.ts
+@@ -15,2 +15,3 @@ import { servedRegistration } from "./apnsTargets.ts";
+ import * as AgentActivityRows from "./AgentActivityRows.ts";
++import { forgetSurplusDevices } from "./deviceCap.ts";
+ import * as Devices from "./Devices.ts";
+@@ -66,2 +67,3 @@ const make = Effect.gen(function* () {
+       yield* devices.register({ userId: input.userId, registration });
++      yield* forgetSurplusDevices(config.apns, devices, { ...registration, userId: input.userId });
+       yield* publisher
+diff --git a/infra/relay/src/agentActivity/deviceCap.ts b/infra/relay/src/agentActivity/deviceCap.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..860ea5c991e214f8800d7fd1e80e0b12542c8ed0
+--- /dev/null
++++ b/infra/relay/src/agentActivity/deviceCap.ts
+@@ -0,0 +1,48 @@
++import * as Effect from "effect/Effect";
++import * as Order from "effect/Order";
++
++import type { ApnsCredentials } from "../Config.ts";
++import type { Devices } from "./Devices.ts";
++
++/**
++ * Every phone of an account gets a request to Apple for each notification. Nobody owns this many:
++ * the nearest is a tester who installs the app anew every day.
++ */
++export const MAX_DEVICES_PER_ACCOUNT = 50;
++
++/** Phones that ring stay longest, then those that registered last. */
++const byUse = Order.combine(
++  Order.mapInput(Order.Boolean, (device: Listed) => device.notifications.enabled),
++  Order.mapInput(Order.String, (device: Listed) => device.updatedAt),
++);
++interface Listed {
++  readonly deviceId: string;
++  readonly updatedAt: string;
++  readonly notifications: { readonly enabled: boolean };
++}
++
++/** The phone in the person's hand always stays. A failure here must not fail its registration. */
++export const forgetSurplusDevices = Effect.fn("relay.devices.forget_surplus")(
++  function* (
++    apns: ApnsCredentials | null,
++    devices: Devices["Service"],
++    current: { readonly userId: string; readonly deviceId: string },
++  ) {
++    if (apns === null) return;
++    const listed = yield* devices.listForUser({ userId: current.userId });
++    const surplus = listed
++      .filter((device) => device.deviceId !== current.deviceId)
++      .toSorted(Order.flip(byUse))
++      .slice(MAX_DEVICES_PER_ACCOUNT - 1);
++    if (surplus.length === 0) return;
++    yield* Effect.annotateCurrentSpan({ "relay.mobile.surplus_devices": surplus.length });
++    yield* Effect.forEach(
++      surplus,
++      (device) => devices.unregister({ userId: current.userId, deviceId: device.deviceId }),
++      { discard: true },
++    );
++  },
++  Effect.catch((error) =>
++    Effect.logWarning("surplus phones were not removed", { errorTag: error._tag }),
++  ),
++);
+diff --git a/infra/relay/stories/PushDeviceCap.story.ts b/infra/relay/stories/PushDeviceCap.story.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..195723861b7b9dd838a25c71ba38eb90d7e4c93e
+--- /dev/null
++++ b/infra/relay/stories/PushDeviceCap.story.ts
+@@ -0,0 +1,59 @@
++import { describe, expect, it } from "@effect/vitest";
++import * as Effect from "effect/Effect";
++
++import { MAX_DEVICES_PER_ACCOUNT } from "../src/agentActivity/deviceCap.ts";
++import * as RelaySchema from "../src/persistence/schema.ts";
++import * as Story from "../testkit/story/Story.ts";
++
++const alice = Story.User.ref("user_cap");
++const row = (userId: string, deviceId: string, minute: number, pushToken: string | null) => ({
++  userId,
++  deviceId,
++  platform: "ios" as const,
++  iosMajorVersion: 18,
++  pushToken,
++  preferencesJson: Story.ALL_ENABLED_PREFERENCES,
++  createdAt: "2026-01-01T00:00:00.000Z",
++  updatedAt: `2026-01-01T00:${String(minute).padStart(2, "0")}:00.000Z`,
++});
++// The account is full. The phone that rings is the oldest entry, the silent one the second oldest.
++const stored = [
++  row(alice.userId, "oldest-rings", 1, "token-oldest"),
++  row(alice.userId, "old-silent", 2, null),
++  ...Array.from({ length: MAX_DEVICES_PER_ACCOUNT - 2 }, (_, index) =>
++    row(alice.userId, `phone-${index}`, 3 + index, `token-${index}`),
++  ),
++  row("someone-else", "their-old-silent", 1, null),
++];
++
++const afterOneMore = (name: string, push: boolean, check: (ids: ReadonlyArray<string>) => void) =>
++  Story.make({ name, ...(push ? {} : { config: { apns: null } }) })(
++    Story.do("fill the account", ({ ctx }) =>
++      Effect.promise(() => ctx.db.insert(RelaySchema.relayMobileDevices).values(stored)),
++    ),
++    Story.User.registerDevice(alice, Story.Device.ios("new-phone")),
++    Story.ok(),
++    Story.expect("who is left", ({ ctx }) =>
++      Effect.promise(() => ctx.db.select().from(RelaySchema.relayMobileDevices)).pipe(
++        Effect.map((rows) => check(rows.map((device) => device.deviceId))),
++      ),
++    ),
++  );
++
++describe("Spec: how many phones one account can have", () => {
++  it.effect("over the limit the new phone stays, and the oldest silent one goes", () =>
++    afterOneMore("device-cap", true, (ids) => {
++      expect(ids).toHaveLength(MAX_DEVICES_PER_ACCOUNT + 1);
++      expect(ids).toEqual(
++        expect.arrayContaining(["new-phone", "oldest-rings", "their-old-silent"]),
++      );
++      expect(ids).not.toContain("old-silent");
++    }),
++  );
++
++  it.effect("a relay without push forgets no phone", () =>
++    afterOneMore("device-cap-off", false, (ids) => {
++      expect(ids).toHaveLength(MAX_DEVICES_PER_ACCOUNT + 2);
++    }),
++  );
++});

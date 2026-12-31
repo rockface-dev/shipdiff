@@ -1,0 +1,656 @@
+[
+  {
+    "patch": "archive-names-programs.patch",
+    "app": "web",
+    "after": "03bcadd5833c1ed3",
+    "key": "678bd679e574b5e8",
+    "texts": {
+      "en": "Still running in a terminal, will be stopped:",
+      "de": "Läuft noch in einem Terminal und wird beendet:",
+      "es": "Aún en ejecución en un terminal, se detendrá:",
+      "fr": "Encore en cours dans un terminal, sera arrêté :",
+      "ja": "ターミナルで実行中のため停止されます:",
+      "ko": "터미널에서 아직 실행 중이며 중지됩니다:",
+      "pl": "Nadal działa w terminalu i zostanie zatrzymane:",
+      "pt-BR": "Ainda em execução em um terminal, será interrompido:",
+      "ru": "Ещё выполняется в терминале и будет остановлено:",
+      "sv": "Körs fortfarande i en terminal och kommer att stoppas:",
+      "zh": "仍在终端中运行，将被停止："
+    }
+  },
+  {
+    "patch": "restore-says-reach.patch",
+    "app": "web",
+    "after": "7d2a93d7aab29b08",
+    "key": "c227aecb2c9876ea",
+    "texts": {
+      "en": "Reset on the connected computers too, for all your devices:",
+      "de": "Auch auf den verbundenen Computern zurückgesetzt, für alle deine Geräte:",
+      "es": "Se restablece también en los equipos conectados, para todos tus dispositivos:",
+      "fr": "Réinitialisé aussi sur les ordinateurs connectés, pour tous vos appareils :",
+      "ja": "接続中のコンピューターでも、すべてのデバイスに対してリセットされます:",
+      "ko": "연결된 컴퓨터에서도 모든 기기에 대해 재설정됩니다:",
+      "pl": "Zostanie zresetowane także na połączonych komputerach, dla wszystkich Twoich urządzeń:",
+      "pt-BR": "Redefinido também nos computadores conectados, para todos os seus dispositivos:",
+      "ru": "Будет сброшено и на подключённых компьютерах, для всех ваших устройств:",
+      "sv": "Återställs även på de anslutna datorerna, för alla dina enheter:",
+      "zh": "已连接的计算机上也会重置，影响你的所有设备："
+    }
+  },
+  {
+    "patch": "restore-says-reach.patch",
+    "app": "web",
+    "after": "c227aecb2c9876ea",
+    "key": "cea576fe47fa622c",
+    "texts": {
+      "en": "Your text in “Thread title instructions” will be deleted.",
+      "de": "Dein Text in „Anweisungen für Thread-Titel“ wird gelöscht.",
+      "es": "Se eliminará tu texto de «Instrucciones para los títulos de hilos».",
+      "fr": "Votre texte dans « Instructions pour le titre des fils » sera supprimé.",
+      "ja": "「スレッドタイトルの指示」に入力したテキストは削除されます。",
+      "ko": "“스레드 제목 지침”에 입력한 텍스트가 삭제됩니다.",
+      "pl": "Twój tekst w polu „Instrukcje tytułów wątków” zostanie usunięty.",
+      "pt-BR": "Seu texto em “Instruções para o título das threads” será excluído.",
+      "ru": "Ваш текст в поле «Инструкции для заголовков тредов» будет удалён.",
+      "sv": "Din text i ”Instruktioner för trådtitlar” tas bort.",
+      "zh": "“会话标题生成说明”中的文本将被删除。"
+    }
+  },
+  {
+    "patch": "large-file-says-read-only.patch",
+    "app": "web",
+    "after": "0b1e6f5608826387",
+    "key": "90ddef2ac7d8e26d",
+    "texts": {
+      "en": "Files over 1 MB are read-only here.",
+      "de": "Dateien über 1 MB sind hier schreibgeschützt.",
+      "es": "Los archivos de más de 1 MB son de solo lectura aquí.",
+      "fr": "Les fichiers de plus de 1 Mo sont ici en lecture seule.",
+      "ja": "1 MB を超えるファイルは、ここでは読み取り専用です。",
+      "ko": "1MB가 넘는 파일은 여기서 읽기 전용입니다.",
+      "pl": "Pliki powyżej 1 MB są tutaj tylko do odczytu.",
+      "pt-BR": "Arquivos com mais de 1 MB são somente leitura aqui.",
+      "ru": "Файлы больше 1 МБ здесь доступны только для чтения.",
+      "sv": "Filer över 1 MB är skrivskyddade här.",
+      "zh": "超过 1 MB 的文件在此处为只读。"
+    }
+  },
+  {
+    "patch": "bulk-delete-names-threads.patch",
+    "app": "web",
+    "after": "f938bb483eb3d189",
+    "key": "c922dc56c925843d",
+    "texts": {
+      "en": "Deleted {deleted} of {count} threads",
+      "de": "{deleted} von {count} Threads gelöscht",
+      "es": "Hilos eliminados: {deleted} de {count}",
+      "fr": "Fils supprimés : {deleted} sur {count}",
+      "ja": "{count} 件中 {deleted} 件のスレッドを削除しました",
+      "ko": "스레드 {count}개 중 {deleted}개를 삭제했습니다",
+      "pl": "Usunięte wątki: {deleted} z {count}",
+      "pt-BR": "Threads excluídas: {deleted} de {count}",
+      "ru": "Удалено тредов: {deleted} из {count}",
+      "sv": "{deleted} av {count} trådar har tagits bort",
+      "zh": "已删除 {deleted} 个线程，共 {count} 个"
+    }
+  },
+  {
+    "patch": "archive-names-programs.patch",
+    "app": "mobile",
+    "after": "864ca44018ff0359",
+    "key": "4bc62b1c19ddcfc8",
+    "texts": {
+      "en": "Archive thread \"{title}\"?",
+      "de": "Thread „{title}“ archivieren?",
+      "es": "¿Archivar el hilo \"{title}\"?",
+      "fr": "Archiver le fil « {title} » ?",
+      "ja": "スレッド「{title}」をアーカイブしますか？",
+      "ko": "스레드 \"{title}\"을(를) 보관할까요?",
+      "pl": "Zarchiwizować wątek \\\"{title}\\\"?",
+      "pt-BR": "Arquivar a thread \"{title}\"?",
+      "ru": "Архивировать тред «{title}»?",
+      "sv": "Arkivera tråden ”{title}”?",
+      "zh": "归档会话“{title}”？"
+    }
+  },
+  {
+    "patch": "archive-names-programs.patch",
+    "app": "mobile",
+    "after": "4bc62b1c19ddcfc8",
+    "key": "678bd679e574b5e8",
+    "texts": {
+      "en": "Still running in a terminal, will be stopped:",
+      "de": "Läuft noch in einem Terminal und wird beendet:",
+      "es": "Aún en ejecución en un terminal, se detendrá:",
+      "fr": "Encore en cours dans un terminal, sera arrêté :",
+      "ja": "ターミナルで実行中のため停止されます:",
+      "ko": "터미널에서 아직 실행 중이며 중지됩니다:",
+      "pl": "Nadal działa w terminalu i zostanie zatrzymane:",
+      "pt-BR": "Ainda em execução em um terminal, será interrompido:",
+      "ru": "Ещё выполняется в терминале и будет остановлено:",
+      "sv": "Körs fortfarande i en terminal och kommer att stoppas:",
+      "zh": "仍在终端中运行，将被停止："
+    }
+  },
+  {
+    "patch": "plan-save-asks.patch",
+    "app": "mobile",
+    "after": "be8d454af1a073e6",
+    "key": "83431ee5464845ad",
+    "texts": {
+      "en": "A file already exists at this path.",
+      "de": "Unter diesem Pfad existiert bereits eine Datei.",
+      "es": "Ya existe un archivo en esta ruta.",
+      "fr": "Un fichier existe déjà à cet emplacement.",
+      "ja": "このパスにはすでにファイルが存在します。",
+      "ko": "이 경로에 이미 파일이 있습니다.",
+      "pl": "Pod tą ścieżką istnieje już plik.",
+      "pt-BR": "Já existe um arquivo neste caminho.",
+      "ru": "По этому пути уже есть файл.",
+      "sv": "Det finns redan en fil på den här sökvägen.",
+      "zh": "此路径下已存在文件。"
+    }
+  },
+  {
+    "patch": "plan-save-asks.patch",
+    "app": "mobile",
+    "after": "83431ee5464845ad",
+    "key": "80d941b1f52c7312",
+    "texts": {
+      "en": "Replace file",
+      "de": "Datei ersetzen",
+      "es": "Reemplazar archivo",
+      "fr": "Remplacer le fichier",
+      "ja": "ファイルを置き換え",
+      "ko": "파일 바꾸기",
+      "pl": "Zastąp plik",
+      "pt-BR": "Substituir arquivo",
+      "ru": "Заменить файл",
+      "sv": "Ersätt filen",
+      "zh": "替换文件"
+    }
+  },
+  {
+    "patch": "plan-save-asks.patch",
+    "app": "mobile",
+    "after": "24072b0c95f5549b",
+    "key": "71f5875b21018fce",
+    "texts": {
+      "en": "Enter a path relative to the thread's workspace.",
+      "de": "Gib einen Pfad relativ zum Arbeitsbereich des Threads ein.",
+      "es": "Introduce una ruta relativa al espacio de trabajo del hilo.",
+      "fr": "Saisissez un chemin relatif à l’espace de travail du fil.",
+      "ja": "スレッドのワークスペースからの相対パスを入力してください。",
+      "ko": "스레드 작업 영역 기준의 상대 경로를 입력하세요.",
+      "pl": "Podaj ścieżkę względną względem obszaru roboczego wątku.",
+      "pt-BR": "Informe um caminho relativo ao workspace da thread.",
+      "ru": "Введите путь относительно рабочей области треда.",
+      "sv": "Ange en sökväg relativt trådens arbetsyta.",
+      "zh": "输入相对于会话工作区的路径。"
+    }
+  },
+  {
+    "patch": "plan-save-asks.patch",
+    "app": "mobile",
+    "gone": "5775e5e751d0b204"
+  },
+  {
+    "patch": "waiting-message-says-so.patch",
+    "app": "web",
+    "after": "573cc24c455d486e",
+    "key": "8e97197aba83f527",
+    "texts": {
+      "en": "Waiting for connection…",
+      "de": "Warte auf Verbindung…",
+      "es": "Esperando la conexión…",
+      "fr": "En attente de connexion…",
+      "ja": "接続を待っています…",
+      "ko": "연결 대기 중…",
+      "pl": "Oczekiwanie na połączenie…",
+      "pt-BR": "Aguardando conexão…",
+      "ru": "Ожидание подключения…",
+      "sv": "Väntar på anslutning…",
+      "zh": "正在等待连接…"
+    }
+  },
+  {
+    "patch": "approval-shows-change.patch",
+    "app": "web",
+    "after": "e64a058cde21bcdc",
+    "key": "c49feec88fcf977b",
+    "texts": {
+      "en": "This card cannot show what would change.",
+      "de": "Diese Karte kann nicht zeigen, was sich ändern würde.",
+      "es": "Esta tarjeta no puede mostrar qué cambiaría.",
+      "fr": "Cette carte ne peut pas montrer ce qui changerait.",
+      "ja": "このカードには、変更される内容を表示できません。",
+      "ko": "이 카드에는 변경될 내용을 표시할 수 없습니다.",
+      "pl": "Ta karta nie może pokazać, co by się zmieniło.",
+      "pt-BR": "Este cartão não pode mostrar o que mudaria.",
+      "ru": "На этой карточке нельзя показать, что изменится.",
+      "sv": "Det här kortet kan inte visa vad som skulle ändras.",
+      "zh": "此卡片无法显示将要更改的内容。"
+    }
+  },
+  {
+    "patch": "approval-shows-change.patch",
+    "app": "web",
+    "after": "c49feec88fcf977b",
+    "key": "2cc4be4deea670c8",
+    "texts": {
+      "en": "The change is too long to show here.",
+      "de": "Die Änderung ist zu lang, um sie hier anzuzeigen.",
+      "es": "El cambio es demasiado largo para mostrarlo aquí.",
+      "fr": "La modification est trop longue pour être affichée ici.",
+      "ja": "変更が長すぎてここには表示できません。",
+      "ko": "변경 사항이 너무 길어서 여기에 표시할 수 없습니다.",
+      "pl": "Zmiana jest za długa, aby ją tutaj pokazać.",
+      "pt-BR": "A alteração é longa demais para ser mostrada aqui.",
+      "ru": "Изменение слишком длинное, чтобы показать его здесь.",
+      "sv": "Ändringen är för lång för att visas här.",
+      "zh": "更改过长，无法在此显示。"
+    }
+  },
+  {
+    "patch": "approval-shows-change.patch",
+    "app": "web",
+    "after": "2cc4be4deea670c8",
+    "key": "78682ed394492e53",
+    "texts": {
+      "en": "The agent sent this change earlier. It may not be all of it.",
+      "de": "Der Agent hat diese Änderung schon vorher gesendet. Sie ist vielleicht nicht vollständig.",
+      "es": "El agente envió este cambio antes. Puede que no esté completo.",
+      "fr": "L’agent a envoyé cette modification plus tôt. Elle est peut-être incomplète.",
+      "ja": "エージェントはこの変更を先に送信しました。これがすべてではない可能性があります。",
+      "ko": "에이전트가 이 변경 사항을 이전에 보냈습니다. 전체가 아닐 수 있습니다.",
+      "pl": "Agent wysłał tę zmianę wcześniej. Może nie być kompletna.",
+      "pt-BR": "O agente enviou esta alteração antes. Ela pode não estar completa.",
+      "ru": "Агент отправил это изменение раньше. Возможно, оно неполное.",
+      "sv": "Agenten skickade den här ändringen tidigare. Den kanske inte är fullständig.",
+      "zh": "智能体先前发送了此更改。它可能不完整。"
+    }
+  },
+  {
+    "patch": "approval-shows-change.patch",
+    "app": "mobile",
+    "after": "e64a058cde21bcdc",
+    "key": "c49feec88fcf977b",
+    "texts": {
+      "en": "This card cannot show what would change.",
+      "de": "Diese Karte kann nicht zeigen, was sich ändern würde.",
+      "es": "Esta tarjeta no puede mostrar qué cambiaría.",
+      "fr": "Cette carte ne peut pas montrer ce qui changerait.",
+      "ja": "このカードには、変更される内容を表示できません。",
+      "ko": "이 카드에는 변경될 내용을 표시할 수 없습니다.",
+      "pl": "Ta karta nie może pokazać, co by się zmieniło.",
+      "pt-BR": "Este cartão não pode mostrar o que mudaria.",
+      "ru": "На этой карточке нельзя показать, что изменится.",
+      "sv": "Det här kortet kan inte visa vad som skulle ändras.",
+      "zh": "此卡片无法显示将要更改的内容。"
+    }
+  },
+  {
+    "patch": "approval-shows-change.patch",
+    "app": "mobile",
+    "after": "c49feec88fcf977b",
+    "key": "2cc4be4deea670c8",
+    "texts": {
+      "en": "The change is too long to show here.",
+      "de": "Die Änderung ist zu lang, um sie hier anzuzeigen.",
+      "es": "El cambio es demasiado largo para mostrarlo aquí.",
+      "fr": "La modification est trop longue pour être affichée ici.",
+      "ja": "変更が長すぎてここには表示できません。",
+      "ko": "변경 사항이 너무 길어서 여기에 표시할 수 없습니다.",
+      "pl": "Zmiana jest za długa, aby ją tutaj pokazać.",
+      "pt-BR": "A alteração é longa demais para ser mostrada aqui.",
+      "ru": "Изменение слишком длинное, чтобы показать его здесь.",
+      "sv": "Ändringen är för lång för att visas här.",
+      "zh": "更改过长，无法在此显示。"
+    }
+  },
+  {
+    "patch": "approval-shows-change.patch",
+    "app": "mobile",
+    "after": "2cc4be4deea670c8",
+    "key": "78682ed394492e53",
+    "texts": {
+      "en": "The agent sent this change earlier. It may not be all of it.",
+      "de": "Der Agent hat diese Änderung schon vorher gesendet. Sie ist vielleicht nicht vollständig.",
+      "es": "El agente envió este cambio antes. Puede que no esté completo.",
+      "fr": "L’agent a envoyé cette modification plus tôt. Elle est peut-être incomplète.",
+      "ja": "エージェントはこの変更を先に送信しました。これがすべてではない可能性があります。",
+      "ko": "에이전트가 이 변경 사항을 이전에 보냈습니다. 전체가 아닐 수 있습니다.",
+      "pl": "Agent wysłał tę zmianę wcześniej. Może nie być kompletna.",
+      "pt-BR": "O agente enviou esta alteração antes. Ela pode não estar completa.",
+      "ru": "Агент отправил это изменение раньше. Возможно, оно неполное.",
+      "sv": "Agenten skickade den här ändringen tidigare. Den kanske inte är fullständig.",
+      "zh": "智能体先前发送了此更改。它可能不完整。"
+    }
+  },
+  {
+    "patch": "stricter-choice-holds.patch",
+    "app": "web",
+    "after": "0fc9b152837bf7de",
+    "key": "908cc7ba63199762",
+    "texts": {
+      "en": "{mode}, not saved yet",
+      "de": "{mode}, noch nicht gespeichert",
+      "es": "{mode}, aún sin guardar",
+      "fr": "{mode}, pas encore enregistré",
+      "ja": "{mode}（未保存）",
+      "ko": "{mode}, 아직 저장되지 않음",
+      "pl": "{mode}, jeszcze nie zapisano",
+      "pt-BR": "{mode}, ainda não salvo",
+      "ru": "{mode}, ещё не сохранено",
+      "sv": "{mode}, inte sparat än",
+      "zh": "{mode}，尚未保存"
+    }
+  },
+  {
+    "patch": "stricter-choice-holds.patch",
+    "app": "mobile",
+    "after": "0fc9b152837bf7de",
+    "key": "908cc7ba63199762",
+    "texts": {
+      "en": "{mode}, not saved yet",
+      "de": "{mode}, noch nicht gespeichert",
+      "es": "{mode}, aún sin guardar",
+      "fr": "{mode}, pas encore enregistré",
+      "ja": "{mode}（未保存）",
+      "ko": "{mode}, 아직 저장되지 않음",
+      "pl": "{mode}, jeszcze nie zapisano",
+      "pt-BR": "{mode}, ainda não salvo",
+      "ru": "{mode}, ещё не сохранено",
+      "sv": "{mode}, inte sparat än",
+      "zh": "{mode}，尚未保存"
+    }
+  },
+  {
+    "patch": "new-thread-names-other-branch.patch",
+    "app": "web",
+    "after": "e72703927086da32",
+    "key": "2707522601f259a9",
+    "texts": {
+      "en": ["This thread will start on ", ["current"], ", not on ", ["named"], "."],
+      "de": ["Dieser Thread startet auf ", ["current"], ", nicht auf ", ["named"], "."],
+      "es": ["Este hilo empezará en ", ["current"], ", no en ", ["named"], "."],
+      "fr": ["Ce fil démarrera sur ", ["current"], ", et non sur ", ["named"], "."],
+      "ja": ["このスレッドは ", ["named"], " ではなく ", ["current"], " で開始されます。"],
+      "ko": ["이 스레드는 ", ["named"], "이(가) 아니라 ", ["current"], "에서 시작됩니다."],
+      "pl": ["Ten wątek rozpocznie się na ", ["current"], ", a nie na ", ["named"], "."],
+      "pt-BR": ["Esta thread começará em ", ["current"], ", não em ", ["named"], "."],
+      "ru": ["Этот тред начнётся на ", ["current"], ", а не на ", ["named"], "."],
+      "sv": ["Den här tråden startar på ", ["current"], ", inte på ", ["named"], "."],
+      "zh": ["此会话将在 ", ["current"], " 上开始，而不是 ", ["named"], "。"]
+    }
+  },
+  {
+    "patch": "archive-names-programs.patch",
+    "app": "web",
+    "after": "678bd679e574b5e8",
+    "key": "4c8e3f1e6aaa226a",
+    "texts": {
+      "en": "Still running in the background, may be stopped:",
+      "de": "Läuft noch im Hintergrund und wird möglicherweise beendet:",
+      "es": "Aún en ejecución en segundo plano, puede que se detenga:",
+      "fr": "Encore en cours en arrière-plan, sera peut-être arrêté :",
+      "ja": "バックグラウンドで実行中です。停止される場合があります:",
+      "ko": "백그라운드에서 아직 실행 중이며 중지될 수 있습니다:",
+      "pl": "Nadal działa w tle i może zostać zatrzymane:",
+      "pt-BR": "Ainda em execução em segundo plano, pode ser interrompido:",
+      "ru": "Ещё выполняется в фоне и может быть остановлено:",
+      "sv": "Körs fortfarande i bakgrunden och kan komma att stoppas:",
+      "zh": "仍在后台运行，可能会被停止："
+    }
+  },
+  {
+    "patch": "archive-names-programs.patch",
+    "app": "mobile",
+    "after": "678bd679e574b5e8",
+    "key": "4c8e3f1e6aaa226a",
+    "texts": {
+      "en": "Still running in the background, may be stopped:",
+      "de": "Läuft noch im Hintergrund und wird möglicherweise beendet:",
+      "es": "Aún en ejecución en segundo plano, puede que se detenga:",
+      "fr": "Encore en cours en arrière-plan, sera peut-être arrêté :",
+      "ja": "バックグラウンドで実行中です。停止される場合があります:",
+      "ko": "백그라운드에서 아직 실행 중이며 중지될 수 있습니다:",
+      "pl": "Nadal działa w tle i może zostać zatrzymane:",
+      "pt-BR": "Ainda em execução em segundo plano, pode ser interrompido:",
+      "ru": "Ещё выполняется в фоне и может быть остановлено:",
+      "sv": "Körs fortfarande i bakgrunden och kan komma att stoppas:",
+      "zh": "仍在后台运行，可能会被停止："
+    }
+  },
+  {
+    "patch": "approval-shows-change.patch",
+    "app": "web",
+    "after": "78682ed394492e53",
+    "key": "0a28a7370f073f0c",
+    "texts": {
+      "en": "The whole file is written. If it exists already, its old text goes.",
+      "de": "Die ganze Datei wird geschrieben. Gibt es sie schon, geht ihr alter Text verloren.",
+      "es": "Se escribe el archivo completo. Si ya existe, su texto anterior se pierde.",
+      "fr": "Le fichier entier est écrit. S’il existe déjà, son ancien texte est perdu.",
+      "ja": "ファイル全体が書き込まれます。すでに存在する場合、元の内容は失われます。",
+      "ko": "파일 전체를 씁니다. 이미 있는 파일이면 이전 내용은 사라집니다.",
+      "pl": "Zapisywany jest cały plik. Jeśli już istnieje, jego dotychczasowa treść przepadnie.",
+      "pt-BR": "O arquivo inteiro é gravado. Se ele já existir, o texto antigo será perdido.",
+      "ru": "Файл записывается целиком. Если он уже существует, его прежний текст будет потерян.",
+      "sv": "Hela filen skrivs. Om den redan finns försvinner den gamla texten.",
+      "zh": "将写入整个文件。如果文件已存在，原有内容会丢失。"
+    }
+  },
+  {
+    "patch": "approval-shows-change.patch",
+    "app": "mobile",
+    "after": "78682ed394492e53",
+    "key": "0a28a7370f073f0c",
+    "texts": {
+      "en": "The whole file is written. If it exists already, its old text goes.",
+      "de": "Die ganze Datei wird geschrieben. Gibt es sie schon, geht ihr alter Text verloren.",
+      "es": "Se escribe el archivo completo. Si ya existe, su texto anterior se pierde.",
+      "fr": "Le fichier entier est écrit. S’il existe déjà, son ancien texte est perdu.",
+      "ja": "ファイル全体が書き込まれます。すでに存在する場合、元の内容は失われます。",
+      "ko": "파일 전체를 씁니다. 이미 있는 파일이면 이전 내용은 사라집니다.",
+      "pl": "Zapisywany jest cały plik. Jeśli już istnieje, jego dotychczasowa treść przepadnie.",
+      "pt-BR": "O arquivo inteiro é gravado. Se ele já existir, o texto antigo será perdido.",
+      "ru": "Файл записывается целиком. Если он уже существует, его прежний текст будет потерян.",
+      "sv": "Hela filen skrivs. Om den redan finns försvinner den gamla texten.",
+      "zh": "将写入整个文件。如果文件已存在，原有内容会丢失。"
+    }
+  },
+  {
+    "patch": "restore-before-message.patch",
+    "app": "web",
+    "after": "987f9aa263ef7cfd",
+    "key": "13eebfcfb505b132",
+    "texts": {
+      "en": "Rewind chat to before this message. Your prompt and attachments return to the composer. “Revert files too” also undoes your own edits since this message. Earlier ones usually stay.",
+      "de": "Chat auf den Stand vor dieser Nachricht zurückspulen. Dein Prompt und deine Anhänge kehren ins Eingabefeld zurück. „Auch Dateien zurücksetzen“ macht auch deine eigenen Änderungen seit dieser Nachricht rückgängig. Frühere bleiben meist erhalten.",
+      "es": "Vuelve atrás en el chat hasta antes de este mensaje. Tu prompt y tus adjuntos vuelven al cuadro de mensaje. «Revertir también los archivos» también deshace tus propias ediciones hechas desde este mensaje. Las anteriores normalmente se conservan.",
+      "fr": "Ramène la discussion avant ce message. Votre prompt et vos pièces jointes reviennent dans la zone de saisie. « Annuler aussi les fichiers » annule également vos propres modifications faites depuis ce message. Les précédentes sont généralement conservées.",
+      "ja": "このメッセージの前までチャットを巻き戻します。プロンプトと添付ファイルは入力欄に戻ります。「ファイルも元に戻す」を選ぶと、このメッセージ以降に自分で行った編集も元に戻ります。それ以前の編集は通常そのまま残ります。",
+      "ko": "이 메시지 이전으로 채팅을 되감습니다. 프롬프트와 첨부 파일은 입력창으로 돌아갑니다. “파일도 되돌리기”를 선택하면 이 메시지 이후 직접 수정한 내용도 취소됩니다. 그 이전에 수정한 내용은 보통 그대로 남습니다.",
+      "pl": "Przewiń czat do miejsca przed tą wiadomością. Twój prompt i załączniki wracają do kompozytora. Opcja “Przywróć też pliki” cofa również Twoje własne edycje wprowadzone od tej wiadomości. Wcześniejsze zwykle pozostają.",
+      "pt-BR": "Volta o chat para antes desta mensagem. Seu prompt e seus anexos voltam para o editor de mensagens. “Reverter arquivos também” desfaz também suas próprias edições feitas desde esta mensagem. As anteriores normalmente permanecem.",
+      "ru": "Чат откатится к моменту перед этим сообщением. Ваш промпт и вложения вернутся в поле ввода. «Откатить и файлы» также отменяет ваши собственные правки, сделанные после этого сообщения. Более ранние обычно сохраняются.",
+      "sv": "Spola tillbaka chatten till före det här meddelandet. Din prompt och dina bilagor kommer tillbaka till inmatningsfältet. ”Återställ även filer” ångrar också dina egna ändringar sedan det här meddelandet. Tidigare ändringar finns oftast kvar.",
+      "zh": "聊天将回退到这条消息之前，你的提示词和附件会回到输入框。选择“同时还原文件”还会撤销你在这条消息之后自己做的修改。更早的修改通常会保留。"
+    }
+  },
+  {
+    "patch": "restore-before-message.patch",
+    "app": "web",
+    "gone": "2028c02df18f2ccd"
+  },
+  {
+    "patch": "restart-one-by-one.patch",
+    "app": "web",
+    "after": "6d29eb163aa86dc7",
+    "key": "9a7e14fd197f7cb5",
+    "texts": {
+      "en": "The server restarted while this thread was working. The thread goes on by itself. When there are many, they go on one after another, as soon as enough memory is free. Send a message to start it now.",
+      "de": "Der Server wurde neu gestartet, während dieser Thread arbeitete. Der Thread macht von selbst weiter. Sind es viele, machen sie nacheinander weiter, sobald genug Arbeitsspeicher frei ist. Sende eine Nachricht, um ihn jetzt zu starten.",
+      "es": "El servidor se reinició mientras este hilo trabajaba. El hilo continúa por sí solo. Cuando hay muchos, continúan uno tras otro, en cuanto haya suficiente memoria libre. Envía un mensaje para iniciarlo ahora.",
+      "fr": "Le serveur a redémarré pendant que ce fil travaillait. Le fil reprend tout seul. S’il y en a beaucoup, ils reprennent l’un après l’autre, dès qu’il y a assez de mémoire libre. Envoyez un message pour le démarrer maintenant.",
+      "ja": "このスレッドの作業中にサーバーが再起動しました。スレッドは自動的に再開します。数が多い場合は、十分なメモリが空き次第、順番に再開します。今すぐ開始するにはメッセージを送信してください。",
+      "ko": "이 스레드가 작업하는 동안 서버가 다시 시작되었습니다. 스레드는 자동으로 계속됩니다. 스레드가 많으면 메모리가 충분히 확보되는 대로 하나씩 계속됩니다. 지금 시작하려면 메시지를 보내세요.",
+      "pl": "Serwer uruchomił się ponownie, gdy ten wątek pracował. Wątek sam wznowi pracę. Gdy jest ich wiele, wznawiają pracę jeden po drugim, gdy tylko jest dość wolnej pamięci. Wyślij wiadomość, aby uruchomić go teraz.",
+      "pt-BR": "O servidor reiniciou enquanto esta thread trabalhava. A thread continua sozinha. Quando há muitas, elas continuam uma após a outra, assim que houver memória livre suficiente. Envie uma mensagem para iniciá-la agora.",
+      "ru": "Сервер перезапустился, пока этот тред работал. Тред продолжит работу сам. Если их много, они продолжают по очереди, как только хватает свободной памяти. Отправьте сообщение, чтобы запустить его сейчас.",
+      "sv": "Servern startades om medan den här tråden arbetade. Tråden fortsätter av sig själv. Är de många fortsätter de en i taget, så snart det finns tillräckligt med ledigt minne. Skicka ett meddelande för att starta den nu.",
+      "zh": "此会话工作时服务器重新启动了。会话会自动继续。如果会话很多，它们会在有足够可用内存时依次继续。发送消息可立即启动。"
+    }
+  },
+  {
+    "patch": "restart-one-by-one.patch",
+    "app": "web",
+    "after": "9a7e14fd197f7cb5",
+    "key": "66e1efc995ab0497",
+    "texts": {
+      "en": "The server restarted several times in a row while this thread was working, so the thread no longer goes on by itself. Send a message to go on.",
+      "de": "Der Server wurde mehrmals hintereinander neu gestartet, während dieser Thread arbeitete. Deshalb macht der Thread nicht mehr von selbst weiter. Sende eine Nachricht, um weiterzumachen.",
+      "es": "El servidor se reinició varias veces seguidas mientras este hilo trabajaba, así que el hilo ya no continúa por sí solo. Envía un mensaje para continuar.",
+      "fr": "Le serveur a redémarré plusieurs fois de suite pendant que ce fil travaillait. Le fil ne reprend donc plus tout seul. Envoyez un message pour continuer.",
+      "ja": "このスレッドの作業中にサーバーが続けて何度も再起動したため、スレッドは自動的には再開しません。続けるにはメッセージを送信してください。",
+      "ko": "이 스레드가 작업하는 동안 서버가 연달아 여러 번 다시 시작되어 스레드가 더 이상 자동으로 계속되지 않습니다. 계속하려면 메시지를 보내세요.",
+      "pl": "Serwer uruchomił się ponownie kilka razy z rzędu, gdy ten wątek pracował, więc wątek nie wznawia już pracy sam. Wyślij wiadomość, aby kontynuować.",
+      "pt-BR": "O servidor reiniciou várias vezes seguidas enquanto esta thread trabalhava, por isso a thread não continua mais sozinha. Envie uma mensagem para continuar.",
+      "ru": "Сервер несколько раз подряд перезапустился, пока этот тред работал, поэтому тред больше не продолжает работу сам. Отправьте сообщение, чтобы продолжить.",
+      "sv": "Servern startades om flera gånger i rad medan den här tråden arbetade, så tråden fortsätter inte längre av sig själv. Skicka ett meddelande för att fortsätta.",
+      "zh": "此会话工作时服务器连续多次重新启动，因此会话不再自动继续。发送消息即可继续。"
+    }
+  },
+  {
+    "patch": "restart-one-by-one.patch",
+    "app": "mobile",
+    "after": "6d29eb163aa86dc7",
+    "key": "9a7e14fd197f7cb5",
+    "texts": {
+      "en": "The server restarted while this thread was working. The thread goes on by itself. When there are many, they go on one after another, as soon as enough memory is free. Send a message to start it now.",
+      "de": "Der Server wurde neu gestartet, während dieser Thread arbeitete. Der Thread macht von selbst weiter. Sind es viele, machen sie nacheinander weiter, sobald genug Arbeitsspeicher frei ist. Sende eine Nachricht, um ihn jetzt zu starten.",
+      "es": "El servidor se reinició mientras este hilo trabajaba. El hilo continúa por sí solo. Cuando hay muchos, continúan uno tras otro, en cuanto haya suficiente memoria libre. Envía un mensaje para iniciarlo ahora.",
+      "fr": "Le serveur a redémarré pendant que ce fil travaillait. Le fil reprend tout seul. S’il y en a beaucoup, ils reprennent l’un après l’autre, dès qu’il y a assez de mémoire libre. Envoyez un message pour le démarrer maintenant.",
+      "ja": "このスレッドの作業中にサーバーが再起動しました。スレッドは自動的に再開します。数が多い場合は、十分なメモリが空き次第、順番に再開します。今すぐ開始するにはメッセージを送信してください。",
+      "ko": "이 스레드가 작업하는 동안 서버가 다시 시작되었습니다. 스레드는 자동으로 계속됩니다. 스레드가 많으면 메모리가 충분히 확보되는 대로 하나씩 계속됩니다. 지금 시작하려면 메시지를 보내세요.",
+      "pl": "Serwer uruchomił się ponownie, gdy ten wątek pracował. Wątek sam wznowi pracę. Gdy jest ich wiele, wznawiają pracę jeden po drugim, gdy tylko jest dość wolnej pamięci. Wyślij wiadomość, aby uruchomić go teraz.",
+      "pt-BR": "O servidor reiniciou enquanto esta thread trabalhava. A thread continua sozinha. Quando há muitas, elas continuam uma após a outra, assim que houver memória livre suficiente. Envie uma mensagem para iniciá-la agora.",
+      "ru": "Сервер перезапустился, пока этот тред работал. Тред продолжит работу сам. Если их много, они продолжают по очереди, как только хватает свободной памяти. Отправьте сообщение, чтобы запустить его сейчас.",
+      "sv": "Servern startades om medan den här tråden arbetade. Tråden fortsätter av sig själv. Är de många fortsätter de en i taget, så snart det finns tillräckligt med ledigt minne. Skicka ett meddelande för att starta den nu.",
+      "zh": "此会话工作时服务器重新启动了。会话会自动继续。如果会话很多，它们会在有足够可用内存时依次继续。发送消息可立即启动。"
+    }
+  },
+  {
+    "patch": "restart-one-by-one.patch",
+    "app": "mobile",
+    "after": "9a7e14fd197f7cb5",
+    "key": "66e1efc995ab0497",
+    "texts": {
+      "en": "The server restarted several times in a row while this thread was working, so the thread no longer goes on by itself. Send a message to go on.",
+      "de": "Der Server wurde mehrmals hintereinander neu gestartet, während dieser Thread arbeitete. Deshalb macht der Thread nicht mehr von selbst weiter. Sende eine Nachricht, um weiterzumachen.",
+      "es": "El servidor se reinició varias veces seguidas mientras este hilo trabajaba, así que el hilo ya no continúa por sí solo. Envía un mensaje para continuar.",
+      "fr": "Le serveur a redémarré plusieurs fois de suite pendant que ce fil travaillait. Le fil ne reprend donc plus tout seul. Envoyez un message pour continuer.",
+      "ja": "このスレッドの作業中にサーバーが続けて何度も再起動したため、スレッドは自動的には再開しません。続けるにはメッセージを送信してください。",
+      "ko": "이 스레드가 작업하는 동안 서버가 연달아 여러 번 다시 시작되어 스레드가 더 이상 자동으로 계속되지 않습니다. 계속하려면 메시지를 보내세요.",
+      "pl": "Serwer uruchomił się ponownie kilka razy z rzędu, gdy ten wątek pracował, więc wątek nie wznawia już pracy sam. Wyślij wiadomość, aby kontynuować.",
+      "pt-BR": "O servidor reiniciou várias vezes seguidas enquanto esta thread trabalhava, por isso a thread não continua mais sozinha. Envie uma mensagem para continuar.",
+      "ru": "Сервер несколько раз подряд перезапустился, пока этот тред работал, поэтому тред больше не продолжает работу сам. Отправьте сообщение, чтобы продолжить.",
+      "sv": "Servern startades om flera gånger i rad medan den här tråden arbetade, så tråden fortsätter inte längre av sig själv. Skicka ett meddelande för att fortsätta.",
+      "zh": "此会话工作时服务器连续多次重新启动，因此会话不再自动继续。发送消息即可继续。"
+    }
+  },
+  {
+    "patch": "gone-thread-says-so.patch",
+    "app": "web",
+    "after": "7675677d0e0f3d4d",
+    "key": "2ad2772c31bbed70",
+    "texts": {
+      "en": ["Your unsent message stays in “", ["title"], "”. Unarchive the thread to go on."],
+      "de": [
+        "Deine nicht gesendete Nachricht bleibt in „",
+        ["title"],
+        "“. Hol den Thread aus dem Archiv, um weiterzumachen."
+      ],
+      "es": [
+        "Tu mensaje sin enviar se queda en «",
+        ["title"],
+        "». Desarchiva el hilo para continuar."
+      ],
+      "fr": [
+        "Votre message non envoyé reste dans « ",
+        ["title"],
+        " ». Désarchivez le fil pour continuer."
+      ],
+      "ja": [
+        "未送信のメッセージは「",
+        ["title"],
+        "」に残っています。続けるにはスレッドのアーカイブを解除してください。"
+      ],
+      "ko": [
+        "보내지 않은 메시지는 “",
+        ["title"],
+        "”에 남아 있습니다. 계속하려면 스레드의 보관을 해제하세요."
+      ],
+      "pl": [
+        "Twoja niewysłana wiadomość pozostaje w „",
+        ["title"],
+        "”. Przywróć wątek z archiwum, aby kontynuować."
+      ],
+      "pt-BR": [
+        "Sua mensagem não enviada continua em “",
+        ["title"],
+        "”. Desarquive a thread para continuar."
+      ],
+      "ru": [
+        "Неотправленное сообщение остаётся в «",
+        ["title"],
+        "». Разархивируйте тред, чтобы продолжить."
+      ],
+      "sv": [
+        "Ditt oskickade meddelande finns kvar i ”",
+        ["title"],
+        "”. Avarkivera tråden för att fortsätta."
+      ],
+      "zh": ["你未发送的消息仍保留在“", ["title"], "”中。取消归档该会话即可继续。"]
+    }
+  },
+  {
+    "patch": "lost-commit-says-so.patch",
+    "app": "web",
+    "after": "908cc7ba63199762",
+    "key": "2e03088615b0dd17",
+    "texts": {
+      "en": "The connection dropped before the answer came. Check whether it was done.",
+      "de": "Die Verbindung brach ab, bevor die Antwort kam. Prüfe, ob es ausgeführt wurde.",
+      "es": "La conexión se cortó antes de que llegara la respuesta. Comprueba si se completó.",
+      "fr": "La connexion a été interrompue avant l’arrivée de la réponse. Vérifiez si l’opération a été effectuée.",
+      "ja": "応答が届く前に接続が切断されました。実行されたかどうかを確認してください。",
+      "ko": "응답이 오기 전에 연결이 끊어졌습니다. 작업이 완료되었는지 확인하세요.",
+      "pl": "Połączenie zerwało się, zanim nadeszła odpowiedź. Sprawdź, czy operacja została wykonana.",
+      "pt-BR": "A conexão caiu antes de a resposta chegar. Verifique se a operação foi concluída.",
+      "ru": "Соединение прервалось до получения ответа. Проверьте, выполнена ли операция.",
+      "sv": "Anslutningen bröts innan svaret kom. Kontrollera om det blev gjort.",
+      "zh": "收到回复前连接已断开。请检查操作是否已完成。"
+    }
+  },
+  {
+    "patch": "lost-commit-says-so.patch",
+    "app": "mobile",
+    "after": "908cc7ba63199762",
+    "key": "2e03088615b0dd17",
+    "texts": {
+      "en": "The connection dropped before the answer came. Check whether it was done.",
+      "de": "Die Verbindung brach ab, bevor die Antwort kam. Prüfe, ob es ausgeführt wurde.",
+      "es": "La conexión se cortó antes de que llegara la respuesta. Comprueba si se completó.",
+      "fr": "La connexion a été interrompue avant l’arrivée de la réponse. Vérifiez si l’opération a été effectuée.",
+      "ja": "応答が届く前に接続が切断されました。実行されたかどうかを確認してください。",
+      "ko": "응답이 오기 전에 연결이 끊어졌습니다. 작업이 완료되었는지 확인하세요.",
+      "pl": "Połączenie zerwało się, zanim nadeszła odpowiedź. Sprawdź, czy operacja została wykonana.",
+      "pt-BR": "A conexão caiu antes de a resposta chegar. Verifique se a operação foi concluída.",
+      "ru": "Соединение прервалось до получения ответа. Проверьте, выполнена ли операция.",
+      "sv": "Anslutningen bröts innan svaret kom. Kontrollera om det blev gjort.",
+      "zh": "收到回复前连接已断开。请检查操作是否已完成。"
+    }
+  }
+]

@@ -1,0 +1,142 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 12:33:28 -0600
+Subject: [PATCH] web: a text pasted with a file keeps the words before the
+ file
+
+Intent: a text with a file in it, copied or cut in the message field and pasted there again, lost every word before the file and showed the file twice, although the clipboard held the whole text. The bytes of a copied file are still in memory, so the paste added the file to the draft at once and wrote the file's chip into the message, and only then inserted the text, which brings that chip itself. The paste now adds the file alone, as it does with every other kind of chip.
+
+Kind: temporary. Goes when upstream's paste no longer writes the chip of a copied file a second time.
+
+Check: apps/web/src/components/chat/pastedFileKeepsWords.browser.test.tsx
+Fork-Patch: pasted-file-keeps-words.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/components/chat/ChatComposer.tsx b/apps/web/src/components/chat/ChatComposer.tsx
+index 7d8f0a068f2aeda3f696d68e2c67d29c0471b6fc..c00e7c5af8d751e344b959fe33fca18fffb8ae33 100644
+--- a/apps/web/src/components/chat/ChatComposer.tsx
++++ b/apps/web/src/components/chat/ChatComposer.tsx
+@@ -1799,7 +1799,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+     files: ComposerFileAttachment[],
+-    options?: { readonly allowDuplicates?: boolean; readonly addition?: AttachmentAddition },
++    options?: {
++      readonly allowDuplicates?: boolean;
++      readonly appendReference?: false;
++      readonly addition?: AttachmentAddition;
++    },
+   ) =>
+     addComposerDraftFiles(attachmentDraftTarget, files, {
+-      ...options,
+       appendReference: questionAttachmentTarget === null,
++      ...options,
+     });
+diff --git a/apps/web/src/components/chat/pastedFileKeepsWords.browser.test.tsx b/apps/web/src/components/chat/pastedFileKeepsWords.browser.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..360846be8ecc22d6f843e32acc87907833533030
+--- /dev/null
++++ b/apps/web/src/components/chat/pastedFileKeepsWords.browser.test.tsx
+@@ -0,0 +1,85 @@
++import { scopeThreadRef } from "@t3tools/client-runtime/environment";
++import { formatInlineContextReference } from "@t3tools/client-runtime/composer-editor/inline-context-references";
++import { toKindScopedComposerContextId } from "@t3tools/shared/composerContextReferences";
++import type * as Context from "effect/Context";
++import { expect, it, vi } from "vite-plus/test";
++import { page, userEvent } from "vite-plus/test/browser";
++
++// Loads the lazy chat route before the test's own time starts.
++import "~/components/ChatView";
++import "~/index.css";
++import { useComposerDraftStore } from "~/composerDraftStore";
++import {
++  ENVIRONMENT_ID,
++  installFakeEnvironment,
++  threadWithHistory,
++  type FakeDriver,
++} from "../../../test/fakeEnvironment";
++import { openApp } from "../../../test/openApp";
++
++// The socket is the only fake layer, as in upstream's own tests of the whole app.
++// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- the fake environment is reached only so.
++vi.mock(
++  "../../../../../packages/client-runtime/src/connection/driver.ts",
++  async (importOriginal) => {
++    const [actual, { fakeDriver }, Layer] = await Promise.all([
++      importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
++      import("../../../test/fakeEnvironment"),
++      import("effect/Layer"),
++    ]);
++    return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
++  },
++);
++
++it.each(["copy", "cut"] as const)(
++  "a text around a file comes back whole after %s",
++  async (take) => {
++    await page.viewport(1400, 900);
++    const thread = threadWithHistory(`file-words-${take}`, 1);
++    using _environment = installFakeEnvironment([thread]);
++    const ref = scopeThreadRef(ENVIRONMENT_ID, thread.id);
++    const store = useComposerDraftStore.getState();
++    const file = new File(["some notes"], "notes.txt", { type: "text/plain" });
++    store.addFiles(ref, [
++      {
++        type: "file",
++        id: "notes",
++        name: file.name,
++        mimeType: file.type,
++        sizeBytes: file.size,
++        file,
++      },
++    ]);
++    const chip = formatInlineContextReference({
++      kind: "file",
++      contextId: toKindScopedComposerContextId("file", "notes"),
++      label: file.name,
++    });
++    store.setPrompt(ref, `alpha ${chip} omega`);
++    const draft = () => useComposerDraftStore.getState().getComposerDraft(ref);
++
++    await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
++    await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
++    const editor = page.getByTestId("composer-editor");
++    await expect.poll(() => editor.element().textContent).toMatch(/alpha.*notes\.txt.*omega/);
++    await userEvent.click(editor);
++    await userEvent.keyboard("{ControlOrMeta>}a{/ControlOrMeta}");
++    const clipboardData = new DataTransfer();
++    const clipboard = (type: string) =>
++      editor
++        .element()
++        .dispatchEvent(
++          new ClipboardEvent(type, { clipboardData, bubbles: true, cancelable: true }),
++        );
++    clipboard(take);
++    expect(clipboardData.getData("text/plain")).toBe(`alpha ${chip} omega`);
++    if (take === "copy") await userEvent.keyboard("{Delete}");
++    await vi.waitFor(() => expect(draft()?.prompt ?? "").toBe(""));
++
++    clipboard("paste");
++    await vi.waitFor(() => expect(draft()?.files).toHaveLength(1));
++    await expect.poll(() => editor.element().textContent).toContain("omega");
++    await expect.poll(() => draft()?.prompt).toMatch(/^alpha \[notes\.txt\]\([^)]+\) omega$/);
++    expect(await draft()?.files[0]?.file?.text()).toBe("some notes");
++  },
++);
+diff --git a/apps/web/src/components/chat/useComposerContextImport.ts b/apps/web/src/components/chat/useComposerContextImport.ts
+index 9bf3f9e7f595baa4e4b9c93fccce69016e9dead0..3b412c055a8feae6a71bd2ffc70ca05ecf090aa6 100644
+--- a/apps/web/src/components/chat/useComposerContextImport.ts
++++ b/apps/web/src/components/chat/useComposerContextImport.ts
+@@ -123,3 +123,7 @@ export function useComposerContextImport(input: {
+     files: ComposerFileAttachment[],
+-    options?: { readonly allowDuplicates?: boolean; readonly addition?: AttachmentAddition },
++    options?: {
++      readonly allowDuplicates?: boolean;
++      readonly appendReference?: false;
++      readonly addition?: AttachmentAddition;
++    },
+   ) => {
+@@ -357,3 +361,4 @@ export function useComposerContextImport(input: {
+         [{ type: "file", id: localId, ...metadata, file }],
+-        { allowDuplicates: heldDifferentBytes, addition },
++        // The pasted text brings the chip: one written here first would push out the words before it.
++        { allowDuplicates: heldDifferentBytes, appendReference: false, addition },
+       );

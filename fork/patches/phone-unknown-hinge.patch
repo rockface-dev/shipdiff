@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 12:44:16 +0000
+Subject: [PATCH] mobile: an iPhone that does not fold keeps its own Home
+ layout
+
+Intent: iOS 27 hands an ordinary iPhone a hinge too, one whose status is unknown, when a full-screen page such as the welcome page leaves. The app took any hinge as "this phone folds" and kept that until its next start, so an ordinary iPhone got the folding phone's Home layout for good. When the change came just after the set-up sheet had opened, the sheet fell and came up again without its close button. From then on the phone could also turn the app to landscape, which only a folding phone or a tablet is meant to do. A hinge of unknown status no longer counts. An ordinary iPhone keeps its own Home layout and stays upright. A phone that folds is still known from its first update on.
+
+Kind: temporary. Goes when upstream tells a hinge of unknown status from a real one.
+
+Check: no unit test, the code is Swift; it needs an iOS 27.1 or newer simulator. Seen with iOS 27.3, from a fresh install through the welcome page to the set-up sheet, each start read from a log of the hinge updates and the sheet's mounts. Upstream's own layout around the navigator in the cases of the ordinary iPhone. Without this change: a hinge of status unknown when the welcome page leaves, and the sheet mounted twice in 3 of 5 starts. With it: never counted as folding, the sheet mounted once in 4 of 4. An iPhone Duo with it: status closed in the first update, then partiallyOpen and fullyOpen while it opens, never unknown, and the folding layout in 3 of 3 starts.
+
+Fork-Patch: phone-unknown-hinge.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/mobile/modules/t3-native-controls/ios/T3LayoutMetricsView.swift b/apps/mobile/modules/t3-native-controls/ios/T3LayoutMetricsView.swift
+index b970936b1fe8f815a560bc4e60c23be5b5cbd4c2..b8eded196d9cce45ff918ae5cb4c978e70452b19 100644
+--- a/apps/mobile/modules/t3-native-controls/ios/T3LayoutMetricsView.swift
++++ b/apps/mobile/modules/t3-native-controls/ios/T3LayoutMetricsView.swift
+@@ -24,3 +24,5 @@ final class T3LayoutMetricsView: ExpoView {
+         // Capability survives temporary detachment and does not follow the hinge angle.
+-        let hasHinge = self.hasHinge == true || update.hinge != nil
++        // An iPhone that does not fold is handed a hinge too, one of unknown status.
++        let folds = update.hinge.map { $0.status != .unknown } ?? false
++        let hasHinge = self.hasHinge == true || folds
+         guard self.hasHinge != hasHinge else { return }

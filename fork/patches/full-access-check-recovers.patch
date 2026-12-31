@@ -1,0 +1,174 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 00:00:52 +0000
+Subject: [PATCH] server: Full access keeps taking messages while a background
+ command runs
+
+Intent: before each message to Claude in Full access the server checks that Claude may run without asking. When that check failed once, as it can while several Claude programs start, Claude ran with approval checks. At the next message the check worked again, so a wider mode was wanted than the running program had, and while a background command ran every message was refused, with a "model or setting change" blamed that nobody had made. The program now keeps asking until its background work is done, and messages and model changes reach it; the first message after that starts Claude with Full access. This never gives more rights than the person chose: it holds only when Full access is asked for now and was asked for when the program started, and the answer it gives is the stricter one. Supervised, a change from Auto to Full access, and an administrator's ban found by the check are handled as before.
+
+Kind: temporary. Goes when upstream merges #68858 or repairs #68807 in another way.
+
+Check: apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts, "Full access whose bypass check failed once, during background work"
+Fork-Patch: full-access-check-recovers.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts
+index 44d7744ea08ce6921dbb15e6f98a69d500cc3985..a5383931215a5a89a147c54b785b07a619ea949d 100644
+--- a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts
++++ b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts
+@@ -5656,2 +5656,94 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
+ 
++  describe("Full access whose bypass check failed once, during background work", () => {
++    const setup = Effect.fnUntraced(function* (recovered: Record<string, unknown> = {}) {
++      let checks = 0;
++      const h = yield* makeClaudeHarness({
++        resolveSettings: async () => {
++          checks += 1;
++          if (checks === 1) throw new Error("Cannot resolve managed settings");
++          return {
++            effective: recovered,
++            provenance: {},
++            sources: [{ source: "project", settings: recovered }],
++          };
++        },
++      });
++      const opus: ModelSelection = {
++        instanceId: ClaudeAdapter.CLAUDE_DEFAULT_INSTANCE_ID,
++        model: "claude-opus-5-5",
++      };
++      yield* h.startTurn("Request 1", { modelSelection: opus });
++      const lowered = h.claude.latestOptions();
++      assert.equal(lowered?.permissionMode, "auto");
++      yield* h.claude.emitAndWait(wakeTaskStarted);
++      yield* h.finishTurn();
++      assert.isTrue(yield* h.hasPendingBackgroundWork);
++      return { h, opus, lowered };
++    });
++    const assertRefused = (error: { readonly cause?: unknown }) =>
++      assert.instanceOf(error.cause, ClaudeAdapter.ClaudeBackgroundWorkBlocksQueryReplacementError);
++
++    it.effect("takes messages and a model change, and gets Full access after the work", () =>
++      Effect.gen(function* () {
++        const { h, opus, lowered } = yield* setup();
++        yield* h.startTurn("Request 2", { modelSelection: opus });
++        yield* h.finishTurn();
++        yield* h.startTurn("Request 3", {
++          modelSelection: { ...opus, model: "claude-sonnet-4-6" },
++        });
++        yield* h.finishTurn();
++        assert.strictEqual(h.claude.latestOptions(), lowered);
++        assert.lengthOf(h.claude.offers(), 3);
++        assert.deepInclude(h.claude.selectionWrites(), { model: "claude-sonnet-4-6" });
++
++        for (const frame of [wakeNotification, wakeTurnInit, wakeAssistant, wakeResult]) {
++          yield* h.claude.emitAndWait(frame);
++        }
++        yield* h.awaitContinuation(1);
++        yield* h.startWakeTurn();
++        yield* h.awaitTerminal(4);
++        yield* h.startTurn("Request 4");
++        assert.equal(h.claude.latestOptions()?.permissionMode, "bypassPermissions");
++      }).pipe(Effect.provide(layerAdapterTest)),
++    );
++
++    it.effect("still refuses Supervised, which the running process is too wide for", () =>
++      Effect.gen(function* () {
++        const { h, opus, lowered } = yield* setup();
++        assertRefused(
++          yield* h
++            .startTurn("Request 2", {
++              modelSelection: opus,
++              runtimePolicy: { runtimeMode: "approval-required" },
++            })
++            .pipe(Effect.flip),
++        );
++        assert.strictEqual(h.claude.latestOptions(), lowered);
++        assert.lengthOf(h.claude.offers(), 1);
++      }).pipe(Effect.provide(layerAdapterTest)),
++    );
++
++    it.effect("still refuses when the check now says that bypass and Auto are forbidden", () =>
++      Effect.gen(function* () {
++        const { h, opus } = yield* setup({
++          permissions: { disableBypassPermissionsMode: "disable" },
++          disableAutoMode: "disable",
++        });
++        assertRefused(yield* h.startTurn("Request 2", { modelSelection: opus }).pipe(Effect.flip));
++        assert.lengthOf(h.claude.offers(), 1);
++      }).pipe(Effect.provide(layerAdapterTest)),
++    );
++
++    it.effect("still refuses Full access for a process that was started in Auto", () =>
++      Effect.gen(function* () {
++        const h = yield* makeClaudeHarness();
++        yield* h.startTurn("Request 1", { runtimePolicy: { runtimeMode: "auto" } });
++        yield* h.claude.emitAndWait(wakeTaskStarted);
++        yield* h.finishTurn();
++        assertRefused(yield* h.startTurn("Request 2").pipe(Effect.flip));
++        assert.lengthOf(h.claude.offers(), 1);
++      }).pipe(Effect.provide(layerAdapterTest)),
++    );
++  });
++
+   describe("reverting a refused message during background work", () => {
+diff --git a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts
+index 0d4bd87328ae6df12d9ae9966ab804ab1f1dd03a..fba11c7e17ebdae746a90c11fc1be899846227c9 100644
+--- a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts
++++ b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts
+@@ -4601,2 +4601,4 @@ export interface ClaudeRuntimeQueryPolicy {
+   readonly installPermissionCallback: boolean;
++  /** Full access was asked for, but the check that allows bypass failed. */
++  readonly bypassUnconfirmed?: true;
+ }
+@@ -7866,3 +7868,4 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
+           turnInput: ProviderAdapter.ProviderAdapterTurnInput,
+-        ) {
++          nativeThreadId: string,
++        ): Effect.fn.Return<ClaudeRuntimeQueryPolicy> {
+           if (
+@@ -7872,2 +7875,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
+           }
++          const unconfirmed: ClaudeRuntimeQueryPolicy = {
++            ...claudeRuntimeQueryPolicyForRuntimePolicy(turnInput.runtimePolicy, {
++              bypassDisabled: true,
++              autoDisabled: false,
++            }),
++            bypassUnconfirmed: true,
++          };
+           const cwd = turnInput.runtimePolicy.cwd;
+@@ -7875,10 +7885,19 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
+             const resolved = yield* resolveBypassAvailability(cwd).pipe(Effect.option);
+-            if (Option.isNone(resolved)) {
+-              return claudeRuntimeQueryPolicyForRuntimePolicy(turnInput.runtimePolicy, {
+-                bypassDisabled: true,
+-                autoDisabled: false,
+-              });
+-            }
++            if (Option.isNone(resolved)) return unconfirmed;
+             bypassCache = { cwd, availability: resolved.value };
+           }
++          // A check that works again must not end the work of a process it once lowered:
++          // that process keeps asking until its work is done.
++          const live = yield* Ref.get(queryContext);
++          if (
++            !bypassCache.availability.bypassDisabled &&
++            live?.queryPolicy.bypassUnconfirmed === true &&
++            live.nativeThreadId === nativeThreadId &&
++            !hasClaudeQueryEnded(live) &&
++            ((yield* liveProcessRunsBackgroundWork(live)) ||
++              openAppToolCalls.size > 0 ||
++              (yield* owedWakeTasksForNativeThread(nativeThreadId)).length > 0)
++          ) {
++            return unconfirmed;
++          }
+           return claudeRuntimeQueryPolicyForRuntimePolicy(
+@@ -17295,3 +17314,3 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
+           nativeThreadId: string,
+-          queryPolicy: Effect.Success<ReturnType<typeof queryPolicyForTurn>>,
++          queryPolicy: ClaudeRuntimeQueryPolicy,
+         ) {
+@@ -18190,3 +18209,3 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
+                 needsSkillsBeforeMessage ? loadTurnSkills : Effect.undefined,
+-                queryPolicyForTurn(turnInput),
++                queryPolicyForTurn(turnInput, nativeThreadId),
+               ],
