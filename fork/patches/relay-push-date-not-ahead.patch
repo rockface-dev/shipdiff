@@ -1,0 +1,143 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 07:36:09 -0600
+Subject: [PATCH] relay: a computer's wrong date keeps no thread on a phone for
+ years
+
+Intent: the date of a thread's last change comes from the computer, as any text. One far ahead made the relay show the thread as waiting until then, on every new card, and one that is no date kept the thread's title in the database for good. Now a date more than five minutes ahead, or one that cannot be read, becomes the relay's time. A smaller lead and any date in the past stay.
+
+Kind: temporary. Goes when upstream checks the date of every published state, a waiting one too.
+
+Upstream: #67029 (open) does the same for working threads only, not for one that waits, which stays longest.
+
+Check: infra/relay/stories/PublishedDate.story.ts
+
+Fork-Patch: relay-push-date-not-ahead.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/infra/relay/src/agentActivity/AgentActivityPublisher.ts b/infra/relay/src/agentActivity/AgentActivityPublisher.ts
+index 8a870813f50639bffaab45ac516dce31d74bf868..1a4a34dab9b97ad58d9cbd894094ae1e0c9ac435 100644
+--- a/infra/relay/src/agentActivity/AgentActivityPublisher.ts
++++ b/infra/relay/src/agentActivity/AgentActivityPublisher.ts
+@@ -24,2 +24,3 @@ import * as ApnsDeliveries from "./ApnsDeliveries.ts";
+ import * as FcmDeliveries from "./FcmDeliveries.ts";
++import { withPlausibleDate } from "./publishedDate.ts";
+ 
+@@ -236,3 +237,4 @@ const make = Effect.gen(function* () {
+       // Retain terminal rows until cron pruning so completed threads remain visible alongside active ones.
+-      const applied = yield* rows.write(input);
++      const state = withPlausibleDate(input.state, yield* DateTime.now);
++      const applied = yield* rows.write({ ...input, state });
+       if (!applied) {
+@@ -256,3 +258,3 @@ const make = Effect.gen(function* () {
+             targets,
+-            state: input.state,
++            state,
+             nowMs: now.epochMilliseconds,
+diff --git a/infra/relay/src/agentActivity/publishedDate.ts b/infra/relay/src/agentActivity/publishedDate.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..433bb42105bd5d6d098f435ddd60afd4e7015a2e
+--- /dev/null
++++ b/infra/relay/src/agentActivity/publishedDate.ts
+@@ -0,0 +1,28 @@
++import type { RelayAgentActivityState } from "@t3tools/contracts/relay";
++import * as DateTime from "effect/DateTime";
++import * as Option from "effect/Option";
++
++/**
++ * A computer whose clock is right enough to sign a publish is less than this ahead. Its date stays:
++ * a phone knows a state by its date, and is not alerted twice. A state further ahead gets a new date
++ * each time it is sent, so for that one a phone may ring again.
++ */
++const AHEAD_AT_MOST = { minutes: 5 } as const;
++
++/**
++ * The date of a thread's last change is any text the computer sends. A card's `stale-date`, the end
++ * of the row and its clean-up all follow it, so a date far ahead would show the thread as waiting
++ * for years, and one that is no date would keep the row for good. Both become the relay's time.
++ * A date in the past stays, in the one form that the clean-up can compare.
++ */
++export const withPlausibleDate = (
++  state: RelayAgentActivityState | null,
++  now: DateTime.Utc,
++): RelayAgentActivityState | null => {
++  if (state === null) return null;
++  const date = DateTime.make(state.updatedAt).pipe(
++    Option.filter((said) => DateTime.isLessThanOrEqualTo(said, DateTime.add(now, AHEAD_AT_MOST))),
++    Option.getOrElse(() => now),
++  );
++  return { ...state, updatedAt: DateTime.formatIso(date) };
++};
+diff --git a/infra/relay/stories/PublishedDate.story.ts b/infra/relay/stories/PublishedDate.story.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..a9f47fdc5acf1b61ecc68904087d9ed9e363dbf1
+--- /dev/null
++++ b/infra/relay/stories/PublishedDate.story.ts
+@@ -0,0 +1,67 @@
++import { describe, expect, it } from "@effect/vitest";
++import * as Effect from "effect/Effect";
++
++import * as RelaySchema from "../src/persistence/schema.ts";
++import * as Story from "../testkit/story/Story.ts";
++
++const START = "2026-07-01T12:00:00.000Z";
++const DAY_SECONDS = 24 * 60 * 60;
++
++const expectDates = (label: string, expected: ReadonlyArray<string>) =>
++  Story.expect(label, ({ ctx }) =>
++    Effect.promise(() => ctx.db.select().from(RelaySchema.relayAgentActivityRows)).pipe(
++      Effect.map((rows) => {
++        expect(rows.map((row) => row.updatedAt)).toEqual(expected);
++      }),
++    ),
++  );
++
++describe("Spec: the date a computer gives its thread", () => {
++  const alice = Story.User.ref("user_dates");
++  const box = Story.Host.ref("env-dates");
++  const phone = Story.Device.ios("phone");
++
++  for (const [what, updatedAt] of [
++    ["a date years ahead", "2031-07-01T12:00:00.000Z"],
++    ["a text that is no date", "soon"],
++  ] as const) {
++    it.effect(`${what} keeps neither the card nor the row beyond a day`, () =>
++      Story.make({ name: "published-date" })(
++        Story.User.link(alice, box, { managedTunnelsEnabled: false }),
++        Story.User.registerDevice(alice, phone),
++        Story.ok(),
++        Story.User.registerLiveActivity(alice, phone, "card"),
++        Story.ok(),
++        Story.drainApns(),
++        Story.External.clearRecorded("apns"),
++        Story.Host.publishActivity(box, "thread-1", { phase: "waiting_for_input", updatedAt }),
++        Story.ok(),
++        Story.drainApns(),
++        Story.expect("the card is out of date after a day", ({ ctx }) => {
++          const cards = ctx.http.apnsRequests.map(
++            (request) =>
++              (JSON.parse(request.bodyText) as { aps: { "stale-date"?: number } }).aps[
++                "stale-date"
++              ],
++          );
++          expect(cards).toEqual([Date.parse(START) / 1_000 + DAY_SECONDS]);
++        }),
++        expectDates("the row has the relay's time", [START]),
++        Story.advance("25 hours"),
++        Story.cron(),
++        expectDates("the clean-up takes the row", []),
++      ),
++    );
++  }
++
++  it.effect("a clock a little ahead and any past date stay as they are", () =>
++    Story.make({ name: "published-date-kept" })(
++      Story.User.link(alice, box, { managedTunnelsEnabled: false }),
++      ...["2026-07-01T12:04:00.000Z", "2026-07-01T11:00:00.000Z"].flatMap((updatedAt) => [
++        Story.Host.publishActivity(box, "thread-1", { updatedAt }),
++        Story.ok(),
++        expectDates(updatedAt, [updatedAt]),
++      ]),
++    ),
++  );
++});

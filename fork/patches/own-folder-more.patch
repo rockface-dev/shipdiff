@@ -1,0 +1,925 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 15:18:42 +0000
+Subject: [PATCH] server, web: a thread that lacks its worktree does not start
+ in the project's own checkout
+
+Intent: A thread made for a new worktree ran its message in the project's own checkout, beside the person's uncommitted files, in three cases. (1) It was launched without a message and its setup was cancelled. (2) It was archived during its setup and taken back out. (3) The server stopped during the setup of a launch without a message, or restarted after that worktree could not be created: only memory knew. Now archive ends such a run as interrupted, as Stop does, so later messages are held and Retry is offered. A launch without a message has no run to carry this, so the command receipts keep one row for its thread, "launch-worktree:<thread>", from before the thread is made until the worktree is there; the first message is refused with upstream's words, also after a restart. Every message is checked against it under the thread's lock, whatever its mode, so neither a cancel in the same instant nor a steer without a running turn gets past; a repaired project folder does not count as choosing that folder. A worktree that was bound after all, and that no setup holds any more, is the thread's own: whoever then picks the project folder for it gets it (a refused pick changes nothing), while the unbinding of a cancelled setup still refuses. No migration, and builds without this patch never look the row up. Whoever wants the project's own checkout gets it: "Current checkout", picked for a thread that has not started, now reaches the server as a launch in the project folder, as "New worktree" does; before, it could not be told from no choice at all.
+
+Kind: temporary. Goes when upstream closes the same gaps.
+
+Upstream: none known.
+
+Check: apps/server/src/orchestration-v2/ThreadLaunchService.test.ts, the last nine tests ("refuses the first message of an empty worktree launch, also after a restart, when ...", "the project folder chosen for a thread without its worktree takes every message", "a thread archived during worktree setup holds the next message until Retry", "refuses a message to a thread whose worktree launch died before its setup", "a message sent as its worktree setup is cancelled does not start in the checkout", "a steer or automatic send never starts a thread without its worktree", "only a workspace chosen for the thread forgets its missing worktree, not a repair", "a thread takes messages in the project folder chosen for it ...", "a setup cancelled after it bound its worktree still refuses the next message"); packages/client-runtime/src/operations/commands.test.ts; apps/web/src/components/ChatView.browser.test.tsx: "Current checkout picked for an empty thread launches it in the project folder". Each fails without the patch.
+Fork-Patch: own-folder-more.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/orchestration-v2/Orchestrator.ts b/apps/server/src/orchestration-v2/Orchestrator.ts
+index 3b8dd8c57975ece15c2114390007b49c32065c31..bc139eac16f7a802e74585de7972d472b65cbe1a 100644
+--- a/apps/server/src/orchestration-v2/Orchestrator.ts
++++ b/apps/server/src/orchestration-v2/Orchestrator.ts
+@@ -209,2 +209,3 @@ import { CommandReceiptStoreV2, type CommandReceiptV2 } from "./CommandReceiptSt
+ import { idleCompactionWindow, isStaleReturnCompaction } from "./IdleCompaction.ts";
++import { forgetLaunchWorktree, missingLaunchWorktree } from "./launchWorktree.ts";
+ import {
+@@ -4667,2 +4668,3 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+ 
++  // Under the thread lock, as a setup cancelled during the send unbinds its worktree there.
+   const ensureLaunchWorktree = Effect.fn("Orchestrator.ensureLaunchWorktree")(function* (
+@@ -4670,13 +4672,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+   ) {
+-    yield* awaitLaunchWorktree(command.threadId);
+-    const failure = yield* worktreeSetupTracker.workspaceFailure(command.threadId);
++    const projectionError = (cause: unknown) =>
++      new OrchestratorProjectionError({ threadId: command.threadId, cause });
++    const failure =
++      (yield* worktreeSetupTracker.workspaceFailure(command.threadId)) ??
++      (yield* missingLaunchWorktree(commandReceipts, command.threadId).pipe(
++        Effect.mapError(projectionError),
++      ));
+     if (failure === null) return;
+-    const { thread } = yield* projectionStore
+-      .getThreadRecords(command.threadId, [])
+-      .pipe(
+-        Effect.mapError(
+-          (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+-        ),
+-      );
++    const { thread, runs } = yield* projectionStore
++      .getThreadRecords(command.threadId, ["runs"])
++      .pipe(Effect.mapError(projectionError));
+     if (thread.worktreePath !== null) return;
++    // A later launch chose the workspace itself, the project's own checkout included.
++    if (runs.some((run) => run.workspacePreparation !== undefined)) {
++      yield* worktreeSetupTracker.clearWorkspaceFailure(command.threadId);
++      return yield* forgetLaunchWorktree(commandReceipts, command.threadId);
++    }
+     return yield* new OrchestratorCommandRejectedError({
+@@ -4715,2 +4723,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+ 
++  // A cancelled setup unbinds its worktree while it still holds the workspace. Without a hold the
++  // worktree is the thread's own, and whoever unbinds it chooses the project folder.
++  const ownsWorktree = Effect.fn("Orchestrator.ownsWorktree")(
++    function* (threadId: ThreadId) {
++      if (yield* worktreeSetupTracker.workspaceIsHeld(threadId)) return false;
++      const { thread } = yield* projectionStore.getThreadRecords(threadId, []);
++      return thread.worktreePath !== null;
++    },
++    (effect) => Effect.orElseSucceed(effect, () => false),
++  );
++
+   const requeueUnreadSteers = Effect.fn("Orchestrator.requeueUnreadSteers")(function* (
+@@ -7509,5 +7528,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+       const interruptedTasks = new Map<NodeId, OrchestrationV2Subagent>();
+-      const liveRun = archive.runs.findLast(
+-        (run) => run.status === "starting" || run.status === "running",
+-      );
++      // A cancelled worktree setup offers no Retry, and the next message would start in the
++      // project checkout once the thread is taken back out.
++      const liveRun =
++        archive.runs.findLast((run) => run.status === "starting" || run.status === "running") ??
++        archive.runs.findLast(
++          (run) => run.status === "preparing" && run.workspacePreparation?.type === "worktree",
++        );
+       if (liveRun !== undefined) {
+@@ -7551,3 +7574,4 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+       const runsToCancel = archive.runs.filter(
+-        (run) => run.status === "queued" || run.status === "preparing",
++        (run) =>
++          run.status === "queued" || (run.status === "preparing" && !interruptedRuns.has(run.id)),
+       );
+@@ -21043,2 +21067,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+ 
++    // Any mode but a launch's own can start a run: a steer does when it finds no active one.
++    if (command.type === "message.dispatch" && command.dispatchMode.type !== "defer_start") {
++      yield* ensureLaunchWorktree(command);
++    }
++
+     // Recheck under the lock; the user may have raised modes since sender preflight.
+@@ -21434,3 +21463,3 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+   // Before releasing the thread lock, an accepted Stop must invalidate waiting retries, and a
+-  // committed move must drop the launch failure of the workspace it left.
++  // committed move or unbind must drop the launch failure of the workspace it left.
+   const dispatchWithReceiptEffect: typeof dispatchCommandWithReceipt = (...args) => {
+@@ -21438,2 +21467,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+     const dispatch = dispatchCommandWithReceipt(...args);
++    if (
++      command.type === "thread.project.adopt-folder" ||
++      (command.type === "thread.metadata.update" && command.worktreePath === null)
++    ) {
++      const { threadId } = command;
++      return Effect.flatMap(ownsWorktree(threadId), (owned) =>
++        Effect.tap(dispatch, (result) =>
++          Effect.gen(function* () {
++            if (!owned || result.replayed) return;
++            if (yield* worktreeSetupTracker.workspaceIsHeld(threadId)) return;
++            yield* worktreeSetupTracker.clearWorkspaceFailure(threadId);
++            yield* forgetLaunchWorktree(commandReceipts, threadId);
++          }),
++        ),
++      ).pipe(Effect.uninterruptible);
++    }
+     if (command.type !== "thread.stop" && command.type !== "thread.workspace.move") return dispatch;
+@@ -21443,3 +21488,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+         if (command.type === "thread.workspace.move") {
+-          return worktreeSetupTracker.clearWorkspaceFailure(command.threadId);
++          // A repaired project folder moves its threads to where they are; nobody chose that.
++          const chosen =
++            command.projectId !== command.expectedProjectId ||
++            command.worktreePath !== command.expectedWorktreePath;
++          return Effect.andThen(
++            worktreeSetupTracker.clearWorkspaceFailure(command.threadId),
++            chosen ? forgetLaunchWorktree(commandReceipts, command.threadId) : Effect.void,
++          );
+         }
+@@ -21549,8 +21601,4 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+     }
+-    if (
+-      command.type === "message.dispatch" &&
+-      (command.dispatchMode.type === "start_immediately" ||
+-        command.dispatchMode.type === "queue_after_active")
+-    ) {
+-      yield* ensureLaunchWorktree(command);
++    if (command.type === "message.dispatch" && command.dispatchMode.type !== "defer_start") {
++      yield* awaitLaunchWorktree(command.threadId);
+     }
+diff --git a/apps/server/src/orchestration-v2/ThreadLaunchService.test.ts b/apps/server/src/orchestration-v2/ThreadLaunchService.test.ts
+index 2e4d5ec5212ada5379da629dd2d941c6b13ade05..e715017af14090fae7cca5eb68c8e5ef424d910e 100644
+--- a/apps/server/src/orchestration-v2/ThreadLaunchService.test.ts
++++ b/apps/server/src/orchestration-v2/ThreadLaunchService.test.ts
+@@ -2,3 +2,4 @@ import { assert, it } from "@effect/vitest";
+ import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+-import { CommandId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import { CommandId, MessageId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import type { OrchestrationV2ServerCommand } from "@t3tools/contracts/orchestrationV2";
+ import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+@@ -18,2 +19,3 @@ import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
+ import * as ServerConfig from "../config.ts";
++import * as SqlitePersistence from "../persistence/Sqlite.ts";
+ import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
+@@ -21,2 +23,3 @@ import * as ProjectService from "../project/ProjectService.ts";
+ import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
++import * as ThreadWorkspaceService from "../project/ThreadWorkspaceService.ts";
+ import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
+@@ -32,4 +35,7 @@ import {
+ import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
++import * as CommandReceiptStore from "./CommandReceiptStore.ts";
+ import * as EffectOutbox from "./EffectOutbox.ts";
++import { missingLaunchWorktree } from "./launchWorktree.ts";
+ import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
++import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
+ import * as ThreadLaunch from "./ThreadLaunchService.ts";
+@@ -38,2 +44,3 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+ import * as NodeServices from "@effect/platform-node/NodeServices";
++import { vi } from "vite-plus/test";
+ 
+@@ -59,2 +66,4 @@ interface LaunchFixtureOptions {
+   readonly serverSettings?: Parameters<typeof ServerSettings.layerTest>[0];
++  /** A file two fixtures share, as a server and its restart do. */
++  readonly databasePath?: string;
+ }
+@@ -86,2 +95,9 @@ const makeLaunchFixture = (options: LaunchFixtureOptions) => {
+     ...(options.serverSettings === undefined ? {} : { settings: options.serverSettings }),
++    ...(options.databasePath === undefined
++      ? {}
++      : {
++          databaseLayer: SqlitePersistence.layerFromPath(options.databasePath).pipe(
++            Layer.provide(NodeServices.layer),
++          ),
++        }),
+   });
+@@ -1252 +1268,490 @@ it.live(
+ );
++
++// Git keeps its worktree records in this folder, so a file in its place refuses every worktree.
++const setWorktreesBlocked = Effect.fnUntraced(function* (repo: string, blocked: boolean) {
++  const fs = yield* FileSystem.FileSystem;
++  const records = (yield* Path.Path).join(repo, ".git", "worktrees");
++  yield* blocked ? fs.writeFileString(records, "") : fs.remove(records);
++});
++
++const sendMessage = (
++  threadId: ThreadId,
++  command: string,
++  delivery: Pick<
++    Extract<OrchestrationV2ServerCommand, { readonly type: "message.dispatch" }>,
++    "dispatchMode" | "deliveryIntent"
++  > = { dispatchMode: { type: "start_immediately" } },
++) =>
++  Effect.flatMap(ThreadManagement.ThreadManagementService, (threads) =>
++    threads.dispatch({
++      type: "message.dispatch",
++      commandId: CommandId.make(command),
++      threadId,
++      messageId: MessageId.make(`${command}:message`),
++      text: "Work in the worktree",
++      attachments: [],
++      modelSelection,
++      ...delivery,
++      createdBy: "user",
++      creationSource: "web",
++    }),
++  );
++
++const assertMessageRefused = Effect.fnUntraced(function* (
++  threadId: ThreadId,
++  command: string,
++  reason: string,
++  delivery?: Parameters<typeof sendMessage>[2],
++) {
++  const threads = yield* ThreadManagement.ThreadManagementService;
++  const error = yield* Effect.flip(sendMessage(threadId, command, delivery));
++  assert(error._tag === "OrchestratorCommandRejectedError");
++  assert.include(
++    String(error.cause),
++    `This thread's worktree could not be created, so it will not run in the project's own checkout. Launch a new thread to try again. ${reason}`,
++  );
++  const projection = yield* threads.getThreadProjection(threadId);
++  assert.isNull(projection.thread.worktreePath);
++  assert.isEmpty(projection.runs);
++});
++
++it.live.each([
++  {
++    name: "its setup was cancelled",
++    ends: "cancel",
++    reason: "Workspace preparation interrupted.",
++  },
++  {
++    name: "the server stopped during its setup",
++    ends: "stop",
++    reason: "Workspace preparation interrupted.",
++  },
++  {
++    name: "its worktree could not be created",
++    ends: "failure",
++    reason: "Workspace preparation failed",
++  },
++])(
++  "refuses the first message of an empty worktree launch, also after a restart, when $name",
++  ({ ends, reason }) =>
++    withGitRepo("launch-empty-worktree-", ({ tmp, repo }) =>
++      Effect.gen(function* () {
++        const databasePath = (yield* Path.Path).join(tmp, "state.sqlite");
++        const setupEntered = yield* Deferred.make<void>();
++        if (ends === "failure") yield* setWorktreesBlocked(repo, true);
++        const thread = "thread:empty-worktree";
++        const threadId = ThreadId.make(thread);
++        const server = makeLaunchFixture({
++          workspaceRoot: repo,
++          databasePath,
++          runSetup: () =>
++            Deferred.succeed(setupEntered, undefined).pipe(Effect.andThen(Effect.never)),
++        });
++        yield* Effect.gen(function* () {
++          const launches = yield* ThreadLaunch.ThreadLaunchService;
++          const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
++          yield* launches.launch(
++            launchInput({
++              command: "launch:empty",
++              thread,
++              workspace: { type: "worktree", baseRef: "main" },
++            }),
++          );
++          if (ends !== "failure") yield* Deferred.await(setupEntered);
++          if (ends === "stop") return;
++          if (ends === "cancel") assert.isTrue(yield* tracker.cancel(threadId));
++          yield* assertMessageRefused(threadId, "message:before-restart", reason);
++        }).pipe(Effect.provide(server.layer));
++
++        const restarted = makeLaunchFixture({ workspaceRoot: repo, databasePath });
++        yield* Effect.gen(function* () {
++          const launches = yield* ThreadLaunch.ThreadLaunchService;
++          yield* assertMessageRefused(threadId, "message:after-restart", reason);
++          if (ends === "failure") yield* setWorktreesBlocked(repo, false);
++          yield* launches.launch({
++            ...launchInput({
++              command: "launch:new-worktree",
++              thread,
++              message: "Start",
++              workspace: { type: "worktree", baseRef: "main" },
++            }),
++            reuseExistingThread: true,
++          });
++          const settled = yield* preparationSettled(threadId);
++          assert.equal(settled.runs[0]?.status, "starting");
++          assert.isNotNull(settled.thread.worktreePath);
++        }).pipe(Effect.provide(restarted.layer));
++      }),
++    ),
++);
++
++it.live("the project folder chosen for a thread without its worktree takes every message", () =>
++  withGitRepo("launch-chosen-checkout-", ({ repo }) => {
++    const fixture = makeLaunchFixture({ workspaceRoot: repo });
++    return Effect.gen(function* () {
++      const launches = yield* ThreadLaunch.ThreadLaunchService;
++      const threads = yield* ThreadManagement.ThreadManagementService;
++      yield* setWorktreesBlocked(repo, true);
++      const thread = "thread:chosen-checkout";
++      const { threadId } = yield* launches.launch(
++        launchInput({
++          command: "launch:no-worktree",
++          thread,
++          workspace: { type: "worktree", baseRef: "main" },
++        }),
++      );
++      yield* assertMessageRefused(threadId, "message:unchosen", "Workspace preparation failed");
++
++      yield* launches.launch({
++        ...launchInput({ command: "launch:chosen", thread, message: "Work here" }),
++        reuseExistingThread: true,
++      });
++      const settled = yield* preparationSettled(threadId);
++      assert.equal(settled.runs[0]?.status, "starting");
++      assert.isNull(settled.thread.worktreePath);
++
++      yield* sendMessage(threadId, "message:chosen");
++      assert.lengthOf((yield* threads.getThreadProjection(threadId)).runs, 2);
++    }).pipe(Effect.provide(fixture.layer));
++  }),
++);
++
++it.live("a thread archived during worktree setup holds the next message until Retry", () =>
++  withGitRepo("launch-archive-setup-", ({ repo }) =>
++    Effect.gen(function* () {
++      const setupEntered = yield* Deferred.make<void>();
++      const fixture = makeLaunchFixture({
++        workspaceRoot: repo,
++        runSetup: () =>
++          Deferred.succeed(setupEntered, undefined).pipe(
++            Effect.flatMap((first) =>
++              first ? Effect.never : Effect.succeed({ status: "no-script" as const }),
++            ),
++          ),
++      });
++      yield* Effect.gen(function* () {
++        const launches = yield* ThreadLaunch.ThreadLaunchService;
++        const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
++        const threads = yield* ThreadManagement.ThreadManagementService;
++        const { threadId, projection } = yield* launches.launch(
++          launchInput({
++            command: "launch:archived",
++            thread: "thread:archived",
++            message: "Start",
++            workspace: { type: "worktree", baseRef: "main" },
++          }),
++        );
++        const runId = projection.runs[0]!.id;
++        yield* Deferred.await(setupEntered);
++        for (const type of ["thread.archive", "thread.unarchive"] as const) {
++          yield* threads.dispatch({ type, commandId: CommandId.make(type), threadId });
++        }
++        yield* tracker.awaitWorkspaceRelease(threadId);
++
++        yield* sendMessage(threadId, "message:unarchived");
++        const held = yield* threads.getThreadProjection(threadId);
++        assert.isNull(held.thread.worktreePath);
++        assert.deepEqual(
++          held.runs.map((run) => [run.status, run.queueHeld === true]),
++          [
++            ["interrupted", false],
++            ["queued", true],
++          ],
++        );
++        assert.isTrue(
++          held.turnItems.some(
++            (item) => item.type === "run_interrupt_result" && item.runId === runId,
++          ),
++        );
++
++        yield* launches.retryPreparation({
++          commandId: CommandId.make("retry:archived"),
++          threadId,
++          runId,
++        });
++        const settled = yield* preparationSettled(threadId);
++        assert.equal(settled.runs[0]?.status, "starting");
++        assert.isNotNull(settled.thread.worktreePath);
++      }).pipe(Effect.provide(fixture.layer));
++    }),
++  ),
++);
++
++it.live("refuses a message to a thread whose worktree launch died before its setup", () =>
++  withGitRepo("launch-died-", ({ repo }) => {
++    const fixture = makeLaunchFixture({ workspaceRoot: repo });
++    return Effect.gen(function* () {
++      const launches = yield* ThreadLaunch.ThreadLaunchService;
++      const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
++      const threadId = ThreadId.make("thread:launch-died");
++      // Holding the workspace is the first step after the thread is committed.
++      vi.spyOn(tracker, "holdWorkspace").mockImplementationOnce(() => Effect.die("killed"));
++      const died = yield* launches
++        .launch(
++          launchInput({
++            command: "launch:died",
++            thread: threadId,
++            workspace: { type: "worktree", baseRef: "main" },
++          }),
++        )
++        .pipe(Effect.exit);
++      assert.isTrue(Exit.isFailure(died));
++      yield* assertMessageRefused(threadId, "message:died", "Workspace preparation interrupted.");
++    }).pipe(Effect.provide(fixture.layer));
++  }),
++);
++
++it.live("a message sent as its worktree setup is cancelled does not start in the checkout", () =>
++  withGitRepo("launch-cancel-send-", ({ repo }) =>
++    Effect.gen(function* () {
++      const setupEntered = yield* Deferred.make<void>();
++      const fixture = makeLaunchFixture({
++        workspaceRoot: repo,
++        runSetup: () =>
++          Deferred.succeed(setupEntered, undefined).pipe(Effect.andThen(Effect.never)),
++      });
++      yield* Effect.gen(function* () {
++        const launches = yield* ThreadLaunch.ThreadLaunchService;
++        const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
++        const threads = yield* ThreadManagement.ThreadManagementService;
++        const executor = yield* ThreadCommandExecutor.ThreadCommandExecutor;
++        const { threadId } = yield* launches.launch(
++          launchInput({
++            command: "launch:cancel-send",
++            thread: "thread:cancel-send",
++            workspace: { type: "worktree", baseRef: "main" },
++          }),
++        );
++        yield* Deferred.await(setupEntered);
++        assert.isNotNull((yield* threads.getThreadProjection(threadId)).thread.worktreePath);
++
++        const { withLock } = executor;
++        let cancelled = false;
++        // The send saw the bound worktree; the cancel removes it before the send has the lock.
++        const cancelFirst: typeof withLock = (key, effect) => {
++          if (cancelled) return withLock(key, effect);
++          cancelled = true;
++          return tracker
++            .cancel(threadId)
++            .pipe(
++              Effect.andThen(tracker.awaitWorkspaceRelease(threadId)),
++              Effect.andThen(withLock(key, effect)),
++            );
++        };
++        const lockSpy = vi.spyOn(executor, "withLock").mockImplementation(cancelFirst);
++        yield* assertMessageRefused(
++          threadId,
++          "message:cancel-send",
++          "Workspace preparation interrupted.",
++        ).pipe(Effect.ensuring(Effect.sync(() => lockSpy.mockRestore())));
++        assert.isTrue(cancelled);
++      }).pipe(Effect.provide(fixture.layer));
++    }),
++  ),
++);
++
++it.live("a steer or automatic send never starts a thread without its worktree", () =>
++  withGitRepo("launch-steer-idle-", ({ repo }) => {
++    const fixture = makeLaunchFixture({ workspaceRoot: repo });
++    return Effect.gen(function* () {
++      const launches = yield* ThreadLaunch.ThreadLaunchService;
++      const threads = yield* ThreadManagement.ThreadManagementService;
++      const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
++      yield* setWorktreesBlocked(repo, true);
++      const { threadId } = yield* launches.launch(
++        launchInput({
++          command: "launch:steer-idle",
++          thread: "thread:steer-idle",
++          workspace: { type: "worktree", baseRef: "main" },
++        }),
++      );
++      yield* tracker.awaitWorkspaceRelease(threadId);
++      for (const mode of ["auto", "queue", "steer"] as const) {
++        const error = yield* threads
++          .sendToThread({
++            projectId,
++            commandId: CommandId.make(`send:${mode}`),
++            threadId,
++            messageId: MessageId.make(`send:${mode}`),
++            text: "Work in the worktree",
++            attachments: [],
++            mode,
++            createdBy: "agent",
++            creationSource: "mcp",
++          })
++          .pipe(Effect.flip);
++        assert.equal(error._tag, "OrchestratorCommandRejectedError", mode);
++      }
++      for (const deliveryIntent of ["auto", "steer"] as const) {
++        yield* assertMessageRefused(
++          threadId,
++          `message:${deliveryIntent}`,
++          "Workspace preparation failed",
++          {
++            dispatchMode: { type: "steer_active", targetRunId: RunId.make("run:ended") },
++            deliveryIntent,
++          },
++        );
++      }
++    }).pipe(Effect.provide(fixture.layer));
++  }),
++);
++
++it.live("only a workspace chosen for the thread forgets its missing worktree, not a repair", () =>
++  withGitRepo("launch-repair-project-", ({ tmp, repo }) => {
++    const fixture = makeLaunchFixture({ workspaceRoot: repo });
++    return Effect.gen(function* () {
++      const fs = yield* FileSystem.FileSystem;
++      const path = yield* Path.Path;
++      const launches = yield* ThreadLaunch.ThreadLaunchService;
++      const threads = yield* ThreadManagement.ThreadManagementService;
++      const projects = yield* ProjectService.ProjectService;
++      const workspaces = yield* ThreadWorkspaceService.ThreadWorkspaceService;
++      const other = {
++        projectId: ProjectId.make("project:other"),
++        workspaceRoot: path.join(tmp, "other"),
++      };
++      yield* fs.makeDirectory(other.workspaceRoot);
++      for (const created of [{ projectId, workspaceRoot: repo }, other]) {
++        yield* projects.create({
++          ...created,
++          commandId: CommandId.make(`create:${created.projectId}`),
++          title: "Project",
++        });
++      }
++      yield* setWorktreesBlocked(repo, true);
++      const { threadId } = yield* launches.launch(
++        launchInput({
++          command: "launch:repair",
++          thread: "thread:repair",
++          workspace: { type: "worktree", baseRef: "main" },
++        }),
++      );
++      yield* assertMessageRefused(threadId, "message:unrepaired", "Workspace preparation failed");
++
++      const moved = path.join(tmp, "moved");
++      yield* fs.rename(repo, moved);
++      yield* workspaces.moveWorkspace({
++        threadId,
++        target: { type: "project-directory", path: moved },
++      });
++      yield* assertMessageRefused(threadId, "message:repaired", "Workspace preparation failed");
++
++      yield* threads.dispatch({
++        type: "thread.workspace.move",
++        commandId: CommandId.make("move:chosen"),
++        threadId,
++        projectId: other.projectId,
++        worktreePath: null,
++        expectedProjectId: projectId,
++        expectedWorktreePath: null,
++      });
++      yield* sendMessage(threadId, "message:moved");
++      assert.lengthOf((yield* threads.getThreadProjection(threadId)).runs, 1);
++    }).pipe(Effect.provide(ThreadWorkspaceService.layer.pipe(Layer.provideMerge(fixture.layer))));
++  }),
++);
++
++it.live.each([
++  { name: "after a cancel that kept its worktree", ends: "cancel" },
++  { name: "after a restart during its setup", ends: "stop" },
++])("a thread takes messages in the project folder chosen for it $name", ({ ends }) =>
++  withGitRepo("launch-unbind-", ({ tmp, repo }) =>
++    Effect.gen(function* () {
++      const fs = yield* FileSystem.FileSystem;
++      const path = yield* Path.Path;
++      const databasePath = path.join(tmp, "state.sqlite");
++      const setupEntered = yield* Deferred.make<void>();
++      const threadId = ThreadId.make("thread:unbind");
++      const chooseProjectFolder = Effect.gen(function* () {
++        const threads = yield* ThreadManagement.ThreadManagementService;
++        const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
++        const pick = (expectedBranch: string | null) =>
++          threads.dispatch({
++            type: "thread.metadata.update",
++            commandId: CommandId.make(`pick:${expectedBranch}`),
++            threadId,
++            branch: "main",
++            worktreePath: null,
++            expectedBranch,
++          });
++        const bound = (yield* threads.getThreadProjection(threadId)).thread;
++        assert.isNotNull(bound.worktreePath);
++        // A refused pick chose nothing.
++        yield* Effect.flip(pick("another-branch"));
++        assert.isNotNull(yield* missingLaunchWorktree(receipts, threadId));
++        yield* pick(bound.branch);
++        assert.isNull(yield* missingLaunchWorktree(receipts, threadId));
++        yield* sendMessage(threadId, "message:chosen-folder");
++        const { thread, runs } = yield* threads.getThreadProjection(threadId);
++        assert.isNull(thread.worktreePath);
++        assert.lengthOf(runs, 1);
++      });
++      const server = makeLaunchFixture({
++        workspaceRoot: repo,
++        databasePath,
++        runSetup: () =>
++          Deferred.succeed(setupEntered, undefined).pipe(Effect.andThen(Effect.never)),
++      });
++      yield* Effect.gen(function* () {
++        const launches = yield* ThreadLaunch.ThreadLaunchService;
++        const threads = yield* ThreadManagement.ThreadManagementService;
++        const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
++        yield* launches.launch(
++          launchInput({
++            command: "launch:unbind",
++            thread: threadId,
++            workspace: { type: "worktree", baseRef: "main" },
++          }),
++        );
++        yield* Deferred.await(setupEntered);
++        // Work in the worktree keeps it, and its binding, when the setup ends early.
++        const { worktreePath } = (yield* threads.getThreadProjection(threadId)).thread;
++        yield* fs.writeFileString(path.join(worktreePath!, "work.txt"), "work");
++        if (ends === "stop") return;
++        assert.isTrue(yield* tracker.cancel(threadId));
++        yield* tracker.awaitWorkspaceRelease(threadId);
++        yield* chooseProjectFolder;
++      }).pipe(Effect.provide(server.layer));
++      if (ends === "cancel") return;
++      const restarted = makeLaunchFixture({ workspaceRoot: repo, databasePath });
++      yield* chooseProjectFolder.pipe(Effect.provide(restarted.layer));
++    }),
++  ),
++);
++
++it.live("a setup cancelled after it bound its worktree still refuses the next message", () =>
++  withGitRepo("launch-cancel-bound-", ({ repo }) =>
++    Effect.gen(function* () {
++      const setupEntered = yield* Deferred.make<void>();
++      const fixture = makeLaunchFixture({
++        workspaceRoot: repo,
++        runSetup: () =>
++          Deferred.succeed(setupEntered, undefined).pipe(Effect.andThen(Effect.never)),
++      });
++      yield* Effect.gen(function* () {
++        const launches = yield* ThreadLaunch.ThreadLaunchService;
++        const threads = yield* ThreadManagement.ThreadManagementService;
++        const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
++        const { threadId } = yield* launches.launch(
++          launchInput({
++            command: "launch:cancel-bound",
++            thread: "thread:cancel-bound",
++            workspace: { type: "worktree", baseRef: "main" },
++          }),
++        );
++        yield* Deferred.await(setupEntered);
++        assert.isNotNull((yield* threads.getThreadProjection(threadId)).thread.worktreePath);
++        // A message during the setup sees the bound worktree and must not settle it.
++        yield* Effect.flip(sendMessage(threadId, "message:during-setup"));
++        assert.isTrue(yield* tracker.cancel(threadId));
++        yield* tracker.awaitWorkspaceRelease(threadId);
++        yield* assertMessageRefused(
++          threadId,
++          "message:cancel-bound",
++          "Workspace preparation interrupted.",
++        );
++      }).pipe(Effect.provide(fixture.layer));
++    }),
++  ),
++);
+diff --git a/apps/server/src/orchestration-v2/ThreadLaunchService.ts b/apps/server/src/orchestration-v2/ThreadLaunchService.ts
+index 27329346cecb5d8925754dc6377e55be1ddd2639..971b61c4666d6d373844df58388537de7174daa6 100644
+--- a/apps/server/src/orchestration-v2/ThreadLaunchService.ts
++++ b/apps/server/src/orchestration-v2/ThreadLaunchService.ts
+@@ -82,2 +82,3 @@ import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
+ import { DispatchModeLimit } from "./DispatchModeLimit.ts";
++import { expectLaunchWorktree, rememberLaunchWorktree } from "./launchWorktree.ts";
+ import * as ThreadManagement from "./ThreadManagementService.ts";
+@@ -1610,3 +1611,7 @@ const make = Effect.gen(function* () {
+     });
+-    yield* preparation.pipe(
++    const recorded =
++      runId === null && holdsWorkspace
++        ? rememberLaunchWorktree(receipts, threadId, failureDetail)(preparation)
++        : preparation;
++    yield* recorded.pipe(
+       Effect.onError((cause) =>
+@@ -1789,2 +1794,16 @@ const make = Effect.gen(function* () {
+             });
++      // Ahead of the thread, so no moment shows it as one made for the project folder. An id
++      // that is taken already belongs to a thread this launch did not make.
++      if (
++        initialMessage === undefined &&
++        workspaceStrategy.type === "worktree" &&
++        input.reuseExistingThread !== true
++      ) {
++        yield* threads.getThreadShell(candidateThreadId).pipe(
++          Effect.flatMap((taken) =>
++            taken === null ? expectLaunchWorktree(receipts, candidateThreadId) : Effect.void,
++          ),
++          Effect.mapError(mapError(input, "create-thread", candidateThreadId)),
++        );
++      }
+       const claimed = yield* claimDispatch.pipe(
+diff --git a/apps/server/src/orchestration-v2/launchWorktree.ts b/apps/server/src/orchestration-v2/launchWorktree.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..40f477cf579ad0cbc6012a23c228da8930261081
+--- /dev/null
++++ b/apps/server/src/orchestration-v2/launchWorktree.ts
+@@ -0,0 +1,84 @@
++import { CommandId, type ThreadId } from "@t3tools/contracts/baseSchemas";
++import * as Cause from "effect/Cause";
++import * as DateTime from "effect/DateTime";
++import * as Effect from "effect/Effect";
++import * as Option from "effect/Option";
++
++import type { CommandReceiptStoreV2Shape } from "./CommandReceiptStore.ts";
++
++const COMMAND_TYPE = "launch-worktree";
++const INTERRUPTED = "Workspace preparation interrupted.";
++
++const receiptId = (threadId: ThreadId) => CommandId.make(`${COMMAND_TYPE}:${threadId}`);
++
++// A receipt outlives event pruning, and builds without this module never look it up.
++const record = Effect.fnUntraced(function* (
++  receipts: CommandReceiptStoreV2Shape,
++  threadId: ThreadId,
++  missing: string | null,
++) {
++  yield* receipts.upsert({
++    commandId: receiptId(threadId),
++    threadId,
++    commandType: COMMAND_TYPE,
++    acceptedAt: yield* DateTime.now,
++    resultSequence: 0,
++    status: missing === null ? "accepted" : "rejected",
++    error: missing,
++  });
++});
++
++/** Counts the worktree of a launch without a message as missing until its setup succeeds. */
++export const expectLaunchWorktree = (receipts: CommandReceiptStoreV2Shape, threadId: ThreadId) =>
++  record(receipts, threadId, INTERRUPTED);
++
++/** Why the worktree of a launch without a message is missing; null when none is. */
++export const missingLaunchWorktree = (receipts: CommandReceiptStoreV2Shape, threadId: ThreadId) =>
++  receipts
++    .getByCommandId(receiptId(threadId))
++    .pipe(
++      Effect.map((receipt) =>
++        Option.isSome(receipt) && receipt.value.status === "rejected"
++          ? (receipt.value.error ?? INTERRUPTED)
++          : null,
++      ),
++    );
++
++/** The thread has its worktree, or somebody chose another workspace for it. */
++export const forgetLaunchWorktree = (receipts: CommandReceiptStoreV2Shape, threadId: ThreadId) =>
++  missingLaunchWorktree(receipts, threadId).pipe(
++    Effect.flatMap((missing) =>
++      missing === null ? Effect.void : record(receipts, threadId, null),
++    ),
++    Effect.catchCause((cause) =>
++      Effect.logWarning("Failed to forget a missing launch worktree", { threadId, cause }),
++    ),
++  );
++
++/**
++ * No run carries the outcome of a launch without a message. The worktree counts as missing from
++ * before the setup starts, so a server that dies during it still refuses the first message.
++ */
++export const rememberLaunchWorktree =
++  (
++    receipts: CommandReceiptStoreV2Shape,
++    threadId: ThreadId,
++    failureDetail: (error: unknown) => string,
++  ) =>
++  <A, E, R>(prepare: Effect.Effect<A, E, R>) =>
++    expectLaunchWorktree(receipts, threadId).pipe(
++      Effect.andThen(prepare),
++      Effect.onError((cause) =>
++        Cause.hasInterruptsOnly(cause)
++          ? Effect.void
++          : record(receipts, threadId, failureDetail(Cause.squash(cause))).pipe(
++              Effect.catchCause((writeCause) =>
++                Effect.logWarning("Failed to record why a launch worktree is missing", {
++                  threadId,
++                  cause: writeCause,
++                }),
++              ),
++            ),
++      ),
++      Effect.tap(() => forgetLaunchWorktree(receipts, threadId)),
++    );
+diff --git a/apps/web/src/components/ChatView.browser.test.tsx b/apps/web/src/components/ChatView.browser.test.tsx
+index 4bcd4cdb4172ab4abe32d2e1887af0195311576b..2589f7bbc8e3699c62870ee70dfeb8abfdcedbf1 100644
+--- a/apps/web/src/components/ChatView.browser.test.tsx
++++ b/apps/web/src/components/ChatView.browser.test.tsx
+@@ -1864,2 +1864,33 @@ it("the empty thread the server made on Codex uses the agent that is set up", as
+ 
++it("Current checkout picked for an empty thread launches it in the project folder", async () => {
++  using _refs = answerRpc(WS_METHODS.vcsListRefs, () =>
++    Effect.succeed({
++      refs: [],
++      isRepo: true,
++      hasPrimaryRemote: false,
++      nextCursor: null,
++      totalCount: 0,
++    }),
++  );
++  using launch = holdRpc<OrchestrationV2ThreadLaunchInput>(
++    ORCHESTRATION_V2_WS_METHODS.launchThread,
++    Effect.fail(new LaunchRefused()),
++  );
++  await page.viewport(1400, 900);
++  await using _app = await openBootstrapThread(CODEX_PROVIDER);
++  await expect.element(page.getByText("render", { exact: true }).first()).toBeVisible();
++  await page.getByRole("button", { name: "Toggle thread details panel" }).click();
++  await page.getByRole("button", { name: "Run context: Current checkout" }).click();
++  await page.getByRole("menuitemradio", { name: "Current checkout" }).click();
++  await userEvent.click(page.getByTestId("composer-editor"));
++  await insertText("Work in my own folder");
++  await userEvent.keyboard("{Enter}");
++  await vi.waitFor(() => expect(launch.calls).toHaveLength(1));
++  expect(launch.calls[0]).toMatchObject({
++    reuseExistingThread: true,
++    workspaceStrategy: { type: "root" },
++  });
++  launch.release();
++});
++
+ it("keeps Codex while it is still being checked", async () => {
+diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
+index 6c00c9a317c4eef0d0844b0e5c7fd4ce25a587b0..31abdf3564dd5851baf56d9640827ae466deb246 100644
+--- a/apps/web/src/components/ChatView.tsx
++++ b/apps/web/src/components/ChatView.tsx
+@@ -3708,2 +3708,3 @@ export default function ChatView(props: ChatViewProps) {
+     sendEnvMode,
++    projectFolderChosen: pendingServerThreadEnvMode === "local",
+     worktreeRepositories,
+diff --git a/apps/web/src/components/chat/useComposerSend.ts b/apps/web/src/components/chat/useComposerSend.ts
+index 4cd9e30398e501693e2d79cca36c4d2473b1399c..85f8cfe5c0c9bba4f3b087e9a415e4410a39cf98 100644
+--- a/apps/web/src/components/chat/useComposerSend.ts
++++ b/apps/web/src/components/chat/useComposerSend.ts
+@@ -259,2 +259,4 @@ interface ComposerSendInput {
+   readonly sendEnvMode: DraftThreadEnvMode;
++  /** The user picked "Current checkout" for a thread that has not started. */
++  readonly projectFolderChosen: boolean;
+   /** Tracked repositories a new worktree takes; undefined leaves the choice to the server. */
+@@ -365,2 +367,3 @@ export function useComposerSend(input: ComposerSendInput) {
+     sendEnvMode,
++    projectFolderChosen,
+     worktreeRepositories,
+@@ -1695,3 +1698,3 @@ export function useComposerSend(input: ComposerSendInput) {
+       const bootstrap =
+-        isLocalDraftThread || prepareWorktree
++        isLocalDraftThread || prepareWorktree || projectFolderChosen
+           ? {
+@@ -1729,3 +1732,5 @@ export function useComposerSend(input: ComposerSendInput) {
+                   }
+-                : {}),
++                : projectFolderChosen
++                  ? { projectFolder: true }
++                  : {}),
+             }
+diff --git a/packages/client-runtime/src/operations/commands.test.ts b/packages/client-runtime/src/operations/commands.test.ts
+index e9aa3b608343443f4b7b8ca0de2878ab86428a17..cd934ad67d445bb7391d3587e827e938736702a3 100644
+--- a/packages/client-runtime/src/operations/commands.test.ts
++++ b/packages/client-runtime/src/operations/commands.test.ts
+@@ -1498,5 +1498,28 @@ describe("V2 environment commands", () => {
+         );
+-        expect(launches).toHaveLength(2);
++        yield* startThreadTurn({
++          commandId: CommandId.make("launch-project-folder"),
++          threadId: v2ThreadId,
++          message: {
++            messageId: MessageId.make("msg-project-folder"),
++            role: "user",
++            text: "Start in the project folder",
++            attachments: [],
++          },
++          modelSelection: v2Projection.thread.modelSelection,
++          runtimeMode: "full-access",
++          interactionMode: "default",
++          bootstrap: {
++            existingThread: {
++              projectId: v2Projection.thread.projectId,
++              title: v2Projection.thread.title,
++            },
++            projectFolder: true,
++          },
++        }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
++
++        expect(launches).toHaveLength(3);
+         expect(launches[0]?.reuseExistingThread).toBe(true);
+         expect(launches[1]?.reuseExistingThread).toBe(true);
++        expect(launches[2]?.reuseExistingThread).toBe(true);
++        expect(launches[2]?.workspaceStrategy).toEqual({ type: "root" });
+       }).pipe(Effect.provide(layerTestRandom)),
+diff --git a/packages/client-runtime/src/operations/commands.ts b/packages/client-runtime/src/operations/commands.ts
+index fd7d1963252bda6c17068ce2b5be6ca7d036c833..16d5b1394e47456be56635ce1054b172cd5958c4 100644
+--- a/packages/client-runtime/src/operations/commands.ts
++++ b/packages/client-runtime/src/operations/commands.ts
+@@ -222,2 +222,4 @@ interface StartThreadBootstrap {
+   };
++  /** The user chose the project's own folder, also for a thread that still lacks its worktree. */
++  readonly projectFolder?: boolean;
+   readonly runSetupScript?: boolean;
+@@ -1007,3 +1009,4 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
+   const prepareWorktree = input.bootstrap?.prepareWorktree;
+-  if (bootstrap !== undefined || prepareWorktree !== undefined) {
++  const projectFolder = input.bootstrap?.projectFolder === true;
++  if (bootstrap !== undefined || prepareWorktree !== undefined || projectFolder) {
+     const thread =

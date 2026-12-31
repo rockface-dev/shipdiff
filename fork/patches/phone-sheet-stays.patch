@@ -1,0 +1,162 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 05:57:47 +0000
+Subject: [PATCH] mobile: an open sheet survives the moment an iPhone learns
+ whether it folds
+
+Intent: iOS tells the app a moment after a screen shows whether the phone has a hinge, and that turns the native workspace on. The layout around the navigator then took another form, so React built every screen anew, also the one in a sheet that was open. That is the likely reason why the set-up sheet went down and came up again by itself in the first seconds after a sign-in. An iPhone now has the same form around its navigator before and after, so an open sheet stays. On a phone that folds, the page under the sheet is still built anew. Nothing else in it changes, because the form left out only draws columns, which an iPhone has from UIKit or not at all. iPad and Android keep theirs.
+
+Kind: temporary. Goes when upstream keeps the navigator mounted when the native workspace turns on.
+
+Upstream: none known.
+
+Check: apps/mobile/src/features/layout/AdaptiveWorkspaceLayout.test.tsx. By hand: open a sheet within the first moment after the welcome page leaves.
+
+Fork-Patch: phone-sheet-stays.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/mobile/src/features/layout/AdaptiveWorkspaceLayout.test.tsx b/apps/mobile/src/features/layout/AdaptiveWorkspaceLayout.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..ab505d805cbf2aa7484a87d8bf99ea88b01f24e0
+--- /dev/null
++++ b/apps/mobile/src/features/layout/AdaptiveWorkspaceLayout.test.tsx
+@@ -0,0 +1,120 @@
++// oxlint-disable t3code/no-mock-soup-in-tests -- the native views and the connection exist only in the app.
++import { act, useEffect, type ReactNode } from "react";
++import { createRoot } from "react-dom/client";
++import { expect, it, vi } from "vite-plus/test";
++
++const Children = vi.hoisted(
++  () =>
++    ({ children }: { children?: ReactNode }) =>
++      children,
++);
++const nothing = vi.hoisted(() => () => null);
++
++vi.mock("react-native", () => ({
++  BackHandler: { addEventListener: () => ({ remove: () => {} }) },
++  Platform: { OS: "ios", isPad: false },
++  Pressable: nothing,
++  View: Children,
++  useWindowDimensions: () => ({ width: 428, height: 926 }),
++}));
++vi.mock("react-native-reanimated", () => {
++  return {
++    default: { View: Children },
++    Easing: { inOut: () => undefined, cubic: undefined },
++    ReduceMotion: { System: "system" },
++    runOnJS: (run: unknown) => run,
++    useAnimatedStyle: () => ({}),
++    useDerivedValue: (read: () => unknown) => ({ value: read() }),
++    useSharedValue: (value: unknown) => ({ value, set: () => {} }),
++    withTiming: (value: unknown) => value,
++  };
++});
++vi.mock("react-native-safe-area-context", async () => {
++  const { createContext } = await import("react");
++  const insets = { top: 0, right: 0, bottom: 0, left: 0 };
++  return { SafeAreaInsetsContext: createContext(insets), useSafeAreaInsets: () => insets };
++});
++vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({}) }));
++vi.mock("@effect/atom-react", async () => {
++  const { success } = await import("effect/reactivity/AsyncResult");
++  return { useAtomValue: () => success({}) };
++});
++vi.mock("../../native/native-layout-metrics", () => ({ useNativeLayoutMetrics: () => null }));
++vi.mock("../../native/AndroidHingeObserver", () => ({ AndroidHingeObserver: nothing }));
++vi.mock("../../components/RenderErrorBoundary", () => ({ RenderErrorBoundary: Children }));
++vi.mock("../../components/ui/useAndroidControlSizing", () => ({
++  useAndroidControlSizing: () => ({ scale: 1, fabSize: 56 }),
++}));
++vi.mock("../../lib/root-stack-reset", () => ({}));
++vi.mock("../../lib/uuid", () => ({}));
++vi.mock("../../state/atom-registry", () => ({}));
++vi.mock("../../state/entities", () => ({ useProjects: () => [] }));
++vi.mock("../../state/new-thread-project", () => ({}));
++vi.mock("../../state/preferences", () => ({ mobilePreferencesAtom: {} }));
++vi.mock("../../state/project-grouping", () => ({
++  resolveMobileProjectGroupingSettings: () => ({ sidebarProjectGroupingMode: "repository" }),
++}));
++vi.mock("../../state/threads", () => ({}));
++vi.mock("../../state/use-thread-pr", () => ({}));
++vi.mock("../../state/workspace", () => ({}));
++vi.mock("../home/AndroidHomeFab", () => ({ AndroidHomeFabLayout: Children }));
++vi.mock("../home/home-list-options", () => ({ HomeListOptionsProvider: Children }));
++vi.mock("../home/homeThreadList", () => ({}));
++vi.mock("../keyboard/hardwareKeyboardCommands", () => ({ useHardwareKeyboardCommand: () => {} }));
++vi.mock("../settings/SettingsWorkspaceLayout", () => ({ SettingsWorkspaceLayout: Children }));
++vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
++  useAndroidFloatingTabs: () => false,
++}));
++vi.mock("../threads/new-task-project-selection", () => ({}));
++vi.mock("./workspace-inspector-pane", () => ({ WorkspaceInspectorPane: nothing }));
++vi.mock("./workspace-inspector-sheet", () => ({ WorkspaceInspectorSheet: nothing }));
++vi.mock("./workspace/AndroidWorkspaceNavigation", () => ({ ANDROID_WORKSPACE_RAIL_WIDTH: 80 }));
++vi.mock("./workspace/AndroidWorkspaceTabsProvider", () => ({
++  useAndroidWorkspaceRoot: () => null,
++}));
++vi.mock("./workspace/WorkspaceTabsContext", () => ({
++  useWorkspaceTabControls: () => null,
++  useWorkspaceTabsSelector: () => undefined,
++}));
++vi.mock("./workspace/WorkspaceThreadSidebar", () => ({ WorkspaceThreadSidebar: nothing }));
++vi.mock("./workspace/floating-workspace-tabs", () => ({ floatingTabsMetrics: () => ({ row: 0 }) }));
++vi.mock("./workspace/navigation-tabs", () => ({ useEnabledNavigationTabs: () => [] }));
++vi.mock("./workspace/useSelectWorkspaceDetail", () => ({}));
++vi.mock("./workspace/workspace-detail-selection", () => ({}));
++vi.mock("./workspace/workspace-selection-store", () => ({}));
++vi.mock("./workspace/workspace-tab-navigation", () => ({}));
++
++import { NativeWorkspaceModeContext } from "../../native/v5-workspace-context";
++import { AdaptiveWorkspaceLayout } from "./AdaptiveWorkspaceLayout";
++
++it("keeps an iPhone's navigator, and a sheet open in it, when the native workspace turns on", () => {
++  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
++  const events: string[] = [];
++  function Navigator() {
++    useEffect(() => {
++      events.push("mounted");
++      return () => void events.push("unmounted");
++    }, []);
++    return <p>sheet</p>;
++  }
++  const container = document.createElement("div");
++  const root = createRoot(container);
++  const render = (nativeWorkspace: boolean) =>
++    act(() =>
++      root.render(
++        <NativeWorkspaceModeContext value={nativeWorkspace}>
++          <AdaptiveWorkspaceLayout pathname="/" workspaceRouteKey="home" workspaceRouteName="Home">
++            <Navigator />
++          </AdaptiveWorkspaceLayout>
++        </NativeWorkspaceModeContext>,
++      ),
++    );
++
++  render(false);
++  render(true);
++  expect(container.textContent).toBe("sheet");
++  expect(events).toEqual(["mounted"]);
++
++  act(() => root.unmount());
++  vi.unstubAllGlobals();
++});
+diff --git a/apps/mobile/src/features/layout/AdaptiveWorkspaceLayout.tsx b/apps/mobile/src/features/layout/AdaptiveWorkspaceLayout.tsx
+index 9cc5c73df20db28a05a9d2d4f9422e17e1915b7b..9433c5e5306018fb24ea4c875f5b40fef7ced27f 100644
+--- a/apps/mobile/src/features/layout/AdaptiveWorkspaceLayout.tsx
++++ b/apps/mobile/src/features/layout/AdaptiveWorkspaceLayout.tsx
+@@ -1006,3 +1006,5 @@ function AdaptiveWorkspaceLayoutContent(
+   );
+-  if (nativeWorkspace) {
++  // An iPhone learns whether it folds a moment after a screen shows, which turns the native
++  // workspace on. Another tree there would rebuild the navigator and take down an open sheet.
++  if (nativeWorkspace || (Platform.OS === "ios" && !Platform.isPad)) {
+     return (
+diff --git a/apps/mobile/vite.config.ts b/apps/mobile/vite.config.ts
+index fbbdac916ac38862808f452baaa992cd11322665..27d90154fce590ba18467b6a670554d64fa9dc23 100644
+--- a/apps/mobile/vite.config.ts
++++ b/apps/mobile/vite.config.ts
+@@ -25,2 +25,3 @@ const reactTests = [
+   "src/features/threads/new-task-flow-provider.test.tsx",
++  "src/features/layout/AdaptiveWorkspaceLayout.test.tsx",
+   "src/features/layout/workspace/workspace-tabs-state.test.ts",

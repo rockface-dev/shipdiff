@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 02:10:20 -0600
+Subject: [PATCH] web tests: the reopened diff waits for the viewer's own
+ heights
+
+Intent: the test "reopens a sheet at the line it was left on in a file past the first batch" failed now and then on a busy machine, on GitHub too ("expected 40 to be less than 20"). It scrolls to a line and closes the sheet as soon as that line stands in its place. The viewer may still count with estimated heights then, and the sheet keeps line 971 for line 1000. The test now closes the sheet when the layout has stayed the same over four looks, and its waits have 10 seconds: finding the line in six long files takes more than the usual second when the machine has other work. What it checks is unchanged.
+
+A person would have to close the sheet within a moment of scrolling to meet the same; the product code stays as it is.
+
+Kind: temporary. Goes when upstream's test waits for the measured heights.
+
+Upstream: none known.
+
+Check: apps/web/src/components/DiffPanel.browser.test.tsx
+
+Fork-Patch: diff-reopen-test-waits.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/components/DiffPanel.browser.test.tsx b/apps/web/src/components/DiffPanel.browser.test.tsx
+index fb6601c32641777d3c21253f273f7e5c8033c6ec..81f4f814c5acd764f0b73e34c73e62725c4ea4bb 100644
+--- a/apps/web/src/components/DiffPanel.browser.test.tsx
++++ b/apps/web/src/components/DiffPanel.browser.test.tsx
+@@ -1164,2 +1164,4 @@ it("reopens a sheet at the line it was left on in a file past the first batch",
+   const scroller = () => document.querySelector<HTMLElement>(".diff-render-surface")!;
++  // Finding the line in six long files takes more than a second on a busy machine.
++  const slow = { timeout: 10_000 };
+   const savedLine = () => {
+@@ -1179,2 +1181,4 @@ it("reopens a sheet at the line it was left on in a file past the first batch",
+     await using _screen = await render(panel());
++    let layout = "";
++    let steady = 0;
+     await vi.waitFor(() => {
+@@ -1183,4 +1187,10 @@ it("reopens a sheet at the line it was left on in a file past the first batch",
+       else if (offset !== -40) scroller().scrollTop += offset + 40;
++      // The line can stand right while the viewer still counts with estimated heights. A sheet
++      // that closes then keeps another line, so the layout has to stay the same for a while.
++      const now = `${offset} ${scroller().scrollTop} ${scroller().scrollHeight}`;
++      steady = now === layout ? steady + 1 : 0;
++      layout = now;
+       expect(offset).toBe(-40);
+-    });
++      expect(steady).toBeGreaterThan(2);
++    }, slow);
+   }
+@@ -1191,3 +1201,3 @@ it("reopens a sheet at the line it was left on in a file past the first batch",
+     expect(Math.abs(offset!)).toBeLessThan(20);
+-  });
++  }, slow);
+   // A scope change keeps the panel mounted and replaces only its viewer.
+@@ -1200,3 +1210,3 @@ it("reopens a sheet at the line it was left on in a file past the first batch",
+     expect(Math.abs(offset!)).toBeLessThan(20);
+-  });
++  }, slow);
+ });

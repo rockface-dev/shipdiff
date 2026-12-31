@@ -1,0 +1,646 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 03:54:48 +0000
+Subject: [PATCH] mobile: a dictation survives a connection that drops or
+ returns
+
+Intent: a dictation transcribed on a computer or by a cloud service was cancelled, and its recording deleted, whenever the connection to that computer dropped or came back, also a recording kept for Retry: any change of the route cancelled. Now only the end of the person's own choice does: another service, the computer removed from the phone, signing out, another account. Without a connection the recording goes on, and what cannot be transcribed then is kept for Retry with a sentence that says so. A request under way is ended at once when its connection changes, as the cancel did before, so nobody waits for its time limit. Retry and the end of a recording use the connection of that moment, and never a service chosen later. The checks before every request stay as they are: nothing is sent over a connection that ended or to a service that is no longer chosen. A first status request that gets no answer no longer stops the recording; one that the service answers with a no, such as a missing model or permission, still does at once. Not covered: an upload whose connection changes is ended although the computer may finish it, and Retry sends the recording again; a permission that is taken away during the recording is worded as a dropped connection; the web app, the desktop app and the Nitro app cancel in the same way, in code of their own.
+
+Kind: temporary. Goes when upstream keeps a dictation through a reconnect.
+
+Upstream: none known.
+
+Check: apps/mobile/src/features/voice-input/voiceDestination.test.ts ("a dictation whose connection changes")
+Fork-Patch: dictation-survives-reconnect.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/mobile/src/features/voice-input/VoiceInputProvider.tsx b/apps/mobile/src/features/voice-input/VoiceInputProvider.tsx
+index b3781d57fac954ca95eda2875d793017f8b1d97c..d4f4ddd8cc523b8d568bcd6753fa84ec568a67fd 100644
+--- a/apps/mobile/src/features/voice-input/VoiceInputProvider.tsx
++++ b/apps/mobile/src/features/voice-input/VoiceInputProvider.tsx
+@@ -40,2 +40,3 @@ import {
+ } from "./voiceDestination";
++import { onVoiceChoiceEnded, throughReconnects } from "./voiceReconnect";
+ import { subscribeAppActive } from "../../lib/appState";
+@@ -178,3 +179,3 @@ export const voiceInputAtom = Atom.make((get) => {
+       const route = registry.get(voiceRouteAtom);
+-      if (route) return route.transcriber;
++      if (route) return route.transcriber && throughReconnects(registry, route.transcriber);
+       const transcriber = registry.get(localVoiceTranscriberAtom);
+@@ -224,3 +225,3 @@ export const voiceInputAtom = Atom.make((get) => {
+   });
+-  get.subscribe(voiceRouteAtom, () => {
++  onVoiceChoiceEnded(get, () => {
+     if (!session.getSnapshot().rawAudio) session.controller.cancel();
+diff --git a/apps/mobile/src/features/voice-input/voiceDestination.test.ts b/apps/mobile/src/features/voice-input/voiceDestination.test.ts
+index 12897bcf0b77c2803528fcd0746e25b2a9d7f4f6..13d11d70cac069de0be34f0b6c92789e0b134f77 100644
+--- a/apps/mobile/src/features/voice-input/voiceDestination.test.ts
++++ b/apps/mobile/src/features/voice-input/voiceDestination.test.ts
+@@ -1,6 +1,16 @@
+ import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
++import {
++  ConnectionBlockedError,
++  ConnectionTransientError,
++} from "@t3tools/client-runtime/connection";
++import { setManagedRelaySession } from "@t3tools/client-runtime/relay";
++import { RemoteEnvironmentAuthFetchError } from "@t3tools/client-runtime/rpc";
++import * as Option from "effect/Option";
+ import * as AsyncResult from "effect/reactivity/AsyncResult";
+ import * as Atom from "effect/reactivity/Atom";
+-import { expect, it, vi } from "vite-plus/test";
++import { describe, expect, it, vi } from "vite-plus/test";
++import { resetVoiceInputGlobalsForTests } from "../../../../../packages/client-runtime/src/voice-input/controller";
+ import { appAtomRegistry } from "../../state/atom-registry";
++import { environmentPresentations } from "../../state/presentation";
++import { environmentSession } from "../../state/session";
+ import {
+@@ -12,2 +22,5 @@ import {
+ import { readVoiceGrant } from "./voiceGrantStorage";
++import { voiceInputAtom } from "./VoiceInputProvider";
++import { createVoiceInputTarget } from "./voiceInputSession";
++import { throughReconnects } from "./voiceReconnect";
+ 
+@@ -20,5 +33,34 @@ const mocks = vi.hoisted(() => ({
+   fetch: vi.fn<typeof fetch>(),
++  decode: vi.fn(async () => new Uint8Array([0, 0])),
++  deleted: vi.fn<(uri: string) => void>(),
+ }));
+ vi.mock("expo", () => ({
+-  requireOptionalNativeModule: () => ({ decodeRecording: async () => new Uint8Array([0, 0]) }),
++  requireOptionalNativeModule: () => ({ decodeRecording: mocks.decode }),
++}));
++vi.mock("react-native", () => ({
++  AppState: { currentState: "active", addEventListener: () => ({ remove: () => {} }) },
++  Platform: { OS: "ios" },
++}));
++vi.mock("react-native-reanimated", () => ({ makeMutable: () => ({ set: () => {} }) }));
++vi.mock("expo-keep-awake", () => ({
++  activateKeepAwakeAsync: async () => {},
++  deactivateKeepAwake: async () => {},
++}));
++vi.mock("expo-audio", () => ({
++  RecordingPresets: { HIGH_QUALITY: { extension: ".m4a", ios: {}, android: {} } },
++  requestRecordingPermissionsAsync: async () => ({ granted: true, canAskAgain: true }),
++  setAudioModeAsync: async () => {},
++  setIsAudioActiveAsync: async () => {},
++  AudioModule: {
++    AudioRecorder: class {
++      uri = "file:///voice.m4a";
++      prepareToRecordAsync = async () => {};
++      record = () => {};
++      stop = async () => {};
++      getStatus = () => ({ isRecording: true, durationMillis: 0 });
++      addListener = () => ({ remove: () => {} });
++      getAvailableInputs = () => [];
++      release = () => {};
++    },
++  },
+ }));
+@@ -28,2 +70,6 @@ vi.mock("expo-file-system", () => ({
+   File: class {
++    constructor(readonly uri: string) {}
++    delete() {
++      mocks.deleted(this.uri);
++    }
+     textSync = mocks.markerRead;
+@@ -50,2 +96,3 @@ vi.mock("../../state/preferences", () => ({
+   mobilePreferencesAtom: Atom.make(AsyncResult.success({})),
++  saveMobilePreferences: {},
+ }));
+@@ -245 +292,387 @@ it("keeps local as the default and never reuses consent for an offline or resele
+ });
++
++describe("a dictation whose connection changes", () => {
++  const ready = () =>
++    Response.json({
++      supported: true,
++      state: "ready",
++      modelId: "fixture",
++      model: "Fixture",
++      size: 1,
++      supportsStreaming: false,
++      supportsTranslation: false,
++      acceleration: "cpu",
++      modelUnloadTimeout: "never",
++      gpuDevices: [],
++      benchmarkTier: "cpu",
++    });
++  const host = EnvironmentId.make("traveling-server");
++  const write = (atom: Atom.Atom<unknown>, value: unknown) =>
++    appAtomRegistry.set(atom as Atom.Writable<unknown>, value);
++  const presentation = environmentPresentations.presentationAtom(host);
++  const present = (phase: "connected" | "reconnecting") =>
++    write(presentation, {
++      entry: { target: { label: host } },
++      connection: { phase },
++      serverConfig: {
++        environment: { capabilities: { voiceTranscription: true, cloudVoiceTranscription: true } },
++      },
++    });
++  const drop = () => present("reconnecting");
++  /** Every connection has an address of its own, so a request shows which one it used. */
++  const connect = (address: string) => {
++    write(
++      environmentSession.preparedConnectionValueAtom(host),
++      Option.some({
++        environmentId: host,
++        httpBaseUrl: `https://${address}.test`,
++        httpAuthorization: { _tag: "Bearer", token: "fixture" },
++      }),
++    );
++    present("connected");
++  };
++  const uploads = () =>
++    mocks.fetch.mock.calls
++      .map(([url]) => new URL(String(url)))
++      .filter(({ pathname }) => pathname.endsWith("/transcribe"))
++      .map(({ hostname }) => hostname);
++
++  async function record(run: (dictation: Awaited<ReturnType<typeof start>>) => Promise<void>) {
++    try {
++      await run(await start());
++    } finally {
++      appAtomRegistry.reset();
++      mocks.fetch.mockReset();
++      mocks.deleted.mockReset();
++    }
++  }
++  async function start() {
++    resetVoiceInputGlobalsForTests();
++    mocks.fetch.mockReset();
++    mocks.fetch.mockImplementation(async (url) =>
++      String(url).endsWith("/status") ? ready() : Response.json({ text: "spoken words" }),
++    );
++    setManagedRelaySession(appAtomRegistry, {
++      accountId: "account-a",
++      readClerkToken: async () => null,
++    });
++    connect("first");
++    chooseVoiceDestination(host);
++    const { session } = appAtomRegistry.get(voiceInputAtom);
++    const draft = { text: "" };
++    const begin = () =>
++      session.start(
++        createVoiceInputTarget(
++          "draft",
++          () => draft.text,
++          (text) => {
++            draft.text = text;
++          },
++          { start: 0, end: 0 },
++        ),
++      );
++    return { session, draft, begin, state: () => session.controller.currentState };
++  }
++
++  it("goes on recording and sends the words over the connection of now", () =>
++    record(async ({ session, draft, begin, state }) => {
++      await begin();
++      drop();
++      expect(state().phase).toBe("recording");
++      connect("second");
++      expect(state().phase).toBe("recording");
++      await session.controller.stop();
++      expect(state()).toMatchObject({ phase: "idle", error: null });
++      expect(draft.text).toBe("spoken words");
++      expect(uploads()).toEqual(["second.test"]);
++      expect(mocks.deleted).toHaveBeenCalledWith("file:///voice.m4a");
++    }));
++
++  it("keeps the recording for Retry while there is no connection, and after it is back", () =>
++    record(async ({ session, draft, begin, state }) => {
++      await begin();
++      drop();
++      await session.controller.stop();
++      const kept = {
++        phase: "error",
++        error: "The connection dropped before this finished.",
++        errorAction: "retry",
++      };
++      expect(state()).toMatchObject(kept);
++      connect("second");
++      drop();
++      connect("third");
++      expect(state()).toMatchObject(kept);
++      expect(uploads()).toEqual([]);
++      expect(mocks.deleted).not.toHaveBeenCalled();
++      await session.retry();
++      expect(draft.text).toBe("spoken words");
++      expect(uploads()).toEqual(["third.test"]);
++      expect(mocks.deleted).toHaveBeenCalledWith("file:///voice.m4a");
++    }));
++
++  it("sends nothing over a connection that ended while the phone read the recording", () =>
++    record(async ({ session, draft, begin, state }) => {
++      await begin();
++      mocks.decode.mockImplementationOnce(async () => {
++        drop();
++        connect("second");
++        return new Uint8Array([0, 0]);
++      });
++      await session.controller.stop();
++      expect(state()).toMatchObject({ phase: "error", errorAction: "retry" });
++      expect(uploads()).toEqual([]);
++      await session.retry();
++      expect(draft.text).toBe("spoken words");
++      expect(uploads()).toEqual(["second.test"]);
++    }));
++
++  it("goes on recording when the drop also fails the first status request", () =>
++    record(async ({ session, draft, begin, state }) => {
++      const status = Promise.withResolvers<Response>();
++      mocks.fetch.mockImplementation(() => status.promise);
++      await begin();
++      drop();
++      status.reject(new TypeError("Network request failed"));
++      await vi.waitFor(() => expect(mocks.fetch).toHaveBeenCalled());
++      await session.controller.stop();
++      expect(state()).toMatchObject({ phase: "error", errorAction: "retry" });
++      expect(mocks.deleted).not.toHaveBeenCalled();
++      mocks.fetch.mockImplementation(async (url) =>
++        String(url).endsWith("/status") ? ready() : Response.json({ text: "spoken words" }),
++      );
++      connect("second");
++      await session.retry();
++      expect(draft.text).toBe("spoken words");
++    }));
++
++  it("never sends a retried recording to a service chosen while the new connection answers", () =>
++    record(async ({ session, draft, begin, state }) => {
++      await begin();
++      drop();
++      await session.controller.stop();
++      const status = Promise.withResolvers<Response>();
++      mocks.fetch.mockImplementation(async (url) =>
++        String(url).endsWith("/status") ? status.promise : Response.json({ text: "leaked" }),
++      );
++      connect("second");
++      const retry = session.retry();
++      expect(state().phase).toBe("transcribing");
++      chooseVoiceDestination(host, "openai");
++      status.resolve(ready());
++      await retry;
++      expect(state()).toMatchObject({ phase: "idle", error: null });
++      expect(draft.text).toBe("");
++      expect(uploads()).toEqual([]);
++      expect(mocks.deleted).toHaveBeenCalledWith("file:///voice.m4a");
++    }));
++
++  const words = async (url: unknown) =>
++    String(url).endsWith("/status") ? ready() : Response.json({ text: "spoken words" });
++  const never = new Promise<Response>(() => {});
++  const listeners = () => appAtomRegistry.getNodes().get(voiceRouteAtom)?.listeners.size;
++  const changes: ReadonlyArray<readonly [string, () => void]> = [
++    ["drops", drop],
++    [
++      "drops and returns",
++      () => {
++        drop();
++        connect("second");
++      },
++    ],
++    ["moves to another address", () => connect("second")],
++  ];
++
++  it.each(changes)("ends an upload under way when the connection %s", (_name, change) =>
++    record(async ({ session, draft, begin, state }) => {
++      vi.useFakeTimers({ shouldAdvanceTime: true });
++      try {
++        const before = listeners();
++        await begin();
++        mocks.fetch.mockImplementation((url) =>
++          String(url).endsWith("/status") ? words(url) : never,
++        );
++        const stopped = session.controller.stop();
++        await vi.waitFor(() => expect(uploads()).toEqual(["first.test"]));
++        await vi.advanceTimersByTimeAsync(60_000);
++        expect(state().phase).toBe("transcribing");
++        change();
++        await vi.advanceTimersByTimeAsync(1_000);
++        expect(state()).toMatchObject({
++          phase: "error",
++          error: "The connection dropped before this finished.",
++          errorAction: "retry",
++        });
++        await stopped;
++        const upload = mocks.fetch.mock.calls.find(([url]) => String(url).endsWith("/transcribe"));
++        expect(upload?.[1]?.signal?.aborted).toBe(true);
++        expect(mocks.deleted).not.toHaveBeenCalled();
++        mocks.fetch.mockImplementation(words);
++        connect("second");
++        await session.retry();
++        expect(draft.text).toBe("spoken words");
++        expect(uploads()).toEqual(["first.test", "second.test"]);
++        expect(listeners()).toBe(before);
++      } finally {
++        vi.useRealTimers();
++      }
++    }),
++  );
++
++  it("does not wait at Stop for a status request of a connection that ended", () =>
++    record(async ({ session, begin, state }) => {
++      vi.useFakeTimers({ shouldAdvanceTime: true });
++      try {
++        mocks.fetch.mockImplementation(() => never);
++        await begin();
++        const stopped = session.controller.stop();
++        await vi.advanceTimersByTimeAsync(5_000);
++        expect(state().phase).toBe("transcribing");
++        drop();
++        await vi.advanceTimersByTimeAsync(1_000);
++        expect(state()).toMatchObject({ phase: "error", errorAction: "retry" });
++        await stopped;
++        expect(mocks.deleted).not.toHaveBeenCalled();
++      } finally {
++        vi.useRealTimers();
++      }
++    }));
++
++  it("still cancels an upload under way when the person does", () =>
++    record(async ({ session, draft, begin, state }) => {
++      const before = listeners();
++      await begin();
++      mocks.fetch.mockImplementation((url) =>
++        String(url).endsWith("/status") ? words(url) : never,
++      );
++      const stopped = session.controller.stop();
++      await vi.waitFor(() => expect(uploads()).toEqual(["first.test"]));
++      session.cancel("draft");
++      await stopped;
++      expect(state()).toMatchObject({ phase: "idle", error: null });
++      expect(draft.text).toBe("");
++      expect(mocks.deleted).toHaveBeenCalledWith("file:///voice.m4a");
++      expect(listeners()).toBe(before);
++    }));
++
++  const answers: ReadonlyArray<readonly [string, number, object | null, boolean]> = [
++    [
++      "a rejected sign-in",
++      401,
++      {
++        _tag: "EnvironmentAuthInvalidError",
++        code: "auth_invalid",
++        reason: "invalid_credential",
++        traceId: "trace",
++      },
++      true,
++    ],
++    [
++      "a missing permission",
++      403,
++      {
++        _tag: "EnvironmentScopeRequiredError",
++        code: "insufficient_scope",
++        requiredScope: "orchestration:operate",
++        traceId: "trace",
++      },
++      true,
++    ],
++    ["an undeclared refusal", 403, null, true],
++    ["a tunnel that cannot reach the computer", 502, null, false],
++  ];
++  it.each(
++    answers.flatMap((answer) => [["computer", ...answer] as const, ["cloud", ...answer] as const]),
++  )(
++    "for a %s, %s (%i) stops the recording at once only when it is a no",
++    (service, _name, status, body, stops) =>
++      record(async ({ session, draft, begin, state }) => {
++        if (service === "cloud") chooseVoiceDestination(host, "openai");
++        mocks.fetch.mockReset();
++        mocks.fetch.mockImplementation(async () =>
++          body ? Response.json(body, { status }) : new Response(null, { status }),
++        );
++        await begin();
++        if (stops) {
++          await vi.waitFor(() => expect(state().phase).toBe("error"));
++          expect(state().error).toBe("Could not transcribe this recording.");
++          await vi.waitFor(() => expect(mocks.deleted).toHaveBeenCalledWith("file:///voice.m4a"));
++          return;
++        }
++        await session.controller.stop();
++        expect(state()).toMatchObject({ phase: "error", errorAction: "retry" });
++        mocks.fetch.mockImplementation(async (url) =>
++          String(url).includes("/cloud/keys")
++            ? Response.json({ openai: true, xai: true })
++            : words(url),
++        );
++        await session.retry();
++        expect(draft.text).toBe("spoken words");
++      }),
++  );
++
++  it("tells a refused renewal of the sign-in from one that got no answer", () =>
++    record(async () => {
++      const failure = (cause: unknown) =>
++        new RemoteEnvironmentAuthFetchError({ message: "Could not authorize.", cause });
++      const startWith = async (error: unknown) => {
++        const options = { signal: new AbortController().signal };
++        const prepared = await throughReconnects(appAtomRegistry, {
++          prepare: async () => ({
++            locale: "auto",
++            start: () => Promise.reject(error),
++            transcribe: async () => "",
++          }),
++        }).prepare(options);
++        return prepared.start!("file:///voice.m4a", options);
++      };
++      const detail = "fixture";
++      const refusal = failure(
++        new ConnectionBlockedError({ reason: "authentication", detail, hop: "server" }),
++      );
++      await expect(startWith(refusal)).rejects.toBe(refusal);
++      const passing = [
++        new ConnectionBlockedError({ reason: "authentication", detail, hop: "device" }),
++        new ConnectionTransientError({ reason: "timeout", detail }),
++      ];
++      for (const cause of passing) await expect(startWith(failure(cause))).resolves.toBeNull();
++    }));
++
++  const endings: ReadonlyArray<readonly [string, () => void]> = [
++    ["another service is chosen", () => chooseVoiceDestination(host, "openai")],
++    ["the computer is removed", () => write(presentation, null)],
++    ["the person signs out", () => setManagedRelaySession(appAtomRegistry, null)],
++    [
++      "the account changes",
++      () =>
++        setManagedRelaySession(appAtomRegistry, {
++          accountId: "account-b",
++          readClerkToken: async () => null,
++        }),
++    ],
++  ];
++  it.each(endings)("deletes the recording when %s", (_name, end) =>
++    record(async ({ begin, state }) => {
++      await begin();
++      end();
++      expect(state().phase).toBe("idle");
++      await vi.waitFor(() => expect(mocks.deleted).toHaveBeenCalledWith("file:///voice.m4a"));
++
++      // The same for one that waits for Retry.
++      appAtomRegistry.reset();
++      const next = await start();
++      mocks.deleted.mockReset();
++      await next.begin();
++      drop();
++      await next.session.controller.stop();
++      expect(next.state().phase).toBe("error");
++      expect(mocks.deleted).not.toHaveBeenCalled();
++      end();
++      expect(next.state().phase).toBe("idle");
++      expect(mocks.deleted).toHaveBeenCalledWith("file:///voice.m4a");
++      connect("second");
++      await next.session.retry();
++      expect(uploads()).toEqual([]);
++    }),
++  );
++});
+diff --git a/apps/mobile/src/features/voice-input/voiceReconnect.ts b/apps/mobile/src/features/voice-input/voiceReconnect.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..bc0a99f41c3a151c7623ca2e33985d8bdcc47a86
+--- /dev/null
++++ b/apps/mobile/src/features/voice-input/voiceReconnect.ts
+@@ -0,0 +1,143 @@
++import { ConnectionBlockedError } from "@t3tools/client-runtime/connection";
++import { translatableMessage } from "@t3tools/client-runtime/errors";
++import { managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
++import {
++  RemoteEnvironmentAuthFetchError,
++  RemoteEnvironmentAuthUndeclaredStatusError,
++} from "@t3tools/client-runtime/rpc";
++import {
++  VoiceTranscriptionError,
++  type PreparedVoiceTranscription,
++  type VoiceTranscriber,
++} from "@t3tools/client-runtime/voice-input";
++import { EnvironmentHttpCommonError } from "@t3tools/contracts/environmentHttp";
++import * as Atom from "effect/reactivity/Atom";
++import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
++import * as Schema from "effect/Schema";
++import { msg } from "gt-react-native";
++
++import { environmentPresentations } from "../../state/presentation";
++import { voiceGrantAtom, voiceRouteAtom } from "./voiceDestination";
++
++const isVoiceTranscriptionError = Schema.is(VoiceTranscriptionError);
++const isDeclaredAnswer = Schema.is(EnvironmentHttpCommonError);
++const isUndeclaredStatus = Schema.is(RemoteEnvironmentAuthUndeclaredStatusError);
++const isFetchError = Schema.is(RemoteEnvironmentAuthFetchError);
++const isBlocked = Schema.is(ConnectionBlockedError);
++
++/** The service answered and said no, so waiting for a better connection cannot help. */
++function refused(error: unknown): boolean {
++  if (isVoiceTranscriptionError(error)) return error.code === "unavailable";
++  // Above 500 it is the tunnel or a proxy that answers, for a computer it cannot reach.
++  if (isUndeclaredStatus(error)) return error.status <= 500;
++  // A sign-in that was not renewed. With hop "device" the phone never asked anyone.
++  if (isFetchError(error)) return isBlocked(error.cause) && error.cause.hop !== "device";
++  return isDeclaredAnswer(error);
++}
++
++const chosenComputerKnownAtom = Atom.make((get) => {
++  const grant = get(voiceGrantAtom);
++  if (!grant) return true;
++  return get(environmentPresentations.presentationAtom(grant.destination.environmentId)) !== null;
++});
++
++/**
++ * Calls `cancel` when the person ends the choice a recording was made for: another service, the
++ * computer removed, signed out, another account. A connection that drops or returns ends nothing.
++ */
++export function onVoiceChoiceEnded(get: Atom.AtomContext, cancel: () => void) {
++  // Mounted, so the route's transcriber stays the same object until the connection changes.
++  get.mount(voiceRouteAtom);
++  get.subscribe(voiceGrantAtom, cancel);
++  get.subscribe(chosenComputerKnownAtom, (known) => {
++    if (!known) cancel();
++  });
++  const { registry } = get;
++  let account = registry.get(managedRelaySessionAtom)?.accountId;
++  get.subscribe(managedRelaySessionAtom, (session) => {
++    const left = account !== undefined && account !== session?.accountId;
++    account = session?.accountId;
++    if (left && registry.get(voiceGrantAtom)) cancel();
++  });
++}
++
++const dropped = () =>
++  new VoiceTranscriptionError({
++    code: "transcription-failed",
++    ...translatableMessage(msg("The connection dropped before this finished.")),
++  });
++
++/**
++ * A transcriber belongs to one connection and refuses to send once that is gone. This one takes
++ * the chosen service's transcriber of the moment, so a recording outlives a reconnect.
++ */
++export function throughReconnects(
++  registry: AtomRegistry.AtomRegistry,
++  first: VoiceTranscriber,
++): VoiceTranscriber {
++  const grant = registry.get(voiceGrantAtom);
++  const chosen = () => registry.get(voiceGrantAtom) === grant;
++  // Never the transcriber of a later choice: the person did not pick that one for this recording.
++  const current = () => (chosen() ? (registry.get(voiceRouteAtom)?.transcriber ?? null) : null);
++  /** A signal for one attempt: the caller's, and it also fires once `used` is no longer current. */
++  const attemptWith = (used: VoiceTranscriber, caller: AbortSignal) => {
++    const attempt = new AbortController();
++    const end = () => {
++      unsubscribe();
++      caller.removeEventListener("abort", abort);
++    };
++    const abort = () => {
++      end();
++      attempt.abort();
++    };
++    const unsubscribe = registry.subscribe(voiceRouteAtom, () => {
++      if (current() !== used) abort();
++    });
++    caller.addEventListener("abort", abort);
++    if (caller.aborted) abort();
++    return { signal: attempt.signal, end };
++  };
++  return {
++    async prepare(options) {
++      // Lasts until `start` has the answer to the status request; the caller's abort ends it too.
++      const opening = attemptWith(first, options.signal);
++      let prepared: PreparedVoiceTranscription = await first.prepare({ signal: opening.signal });
++      // Null after a failure: its status request may have failed for good, so the next try asks anew.
++      let preparedBy: VoiceTranscriber | null = first;
++      return {
++        get locale() {
++          return prepared.locale;
++        },
++        async start(uri, options) {
++          try {
++            return (await prepared.start?.(uri, options)) ?? null;
++          } catch (error) {
++            if (options.signal.aborted || refused(error)) throw error;
++            preparedBy = null;
++            return null;
++          } finally {
++            opening.end();
++          }
++        },
++        async transcribe(uri, options) {
++          const now = current();
++          const attempt = now && attemptWith(now, options.signal);
++          try {
++            if (!attempt) throw dropped();
++            if (now !== preparedBy) {
++              prepared = await now.prepare(attempt);
++              preparedBy = now;
++            }
++            return await prepared.transcribe(uri, attempt);
++          } catch (error) {
++            preparedBy = null;
++            if (options.signal.aborted || !chosen() || now === current()) throw error;
++            throw dropped();
++          } finally {
++            attempt?.end();
++          }
++        },
++      };
++    },
++  };
++}

@@ -1,0 +1,763 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 08:27:22 +0000
+Subject: [PATCH] mobile, relay: signing out deletes the phone's entry at the
+ relay
+
+Intent: a sign-out on the phone left its entry at the relay, because the app asked with Clerk's session, which is gone by then. The app now asks with the last Clerk token it read: the relay client finds the relay's own 30-minute token by it. It asks before that token is thrown away, only for the account the token names, for at most 10 seconds, and also when the local drafts could not be kept. The account screen reads a new Clerk token when it opens, so that a sign-out in the next minute works also when the relay's token ran out. A direct change of accounts asked with the new account's token; now with the old one's. The relay also clears the phone's ID from that account's computers; nothing reads it there. The relay can still carry out a deletion the app got no answer to, after the same account signed in again; an iPhone then did not register again, because nothing it would send had changed. After such a deletion the app saves that account's registration as one to send again: at each return to it, and at its next start. Not covered, because the app remembers this in memory only and the relay ends every request after 9 seconds: an app closed between such a sign-out and the next sign-in, or restarted while the deletion is still under way.
+
+Kind: temporary, until upstream asks for the deletion with a token that outlives Clerk's session.
+
+Upstream: #47604, #47483 (closed).
+
+Check: apps/mobile/src/features/cloud/CloudAuthProvider.test.ts ("the phone's entry at the relay"), apps/mobile/src/features/agent-awareness/remoteRegistration.test.ts ("registers again at the next start") and infra/relay/stories/PhoneSignOut.story.ts
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Fork-Patch: phone-sign-out-deletes-entry.patch
+
+diff --git a/apps/mobile/src/features/agent-awareness/remoteRegistration.test.ts b/apps/mobile/src/features/agent-awareness/remoteRegistration.test.ts
+index 3d1bd0672b541128413fb3c17c2cbe5530fd03e8..9f61f403d619c2b01cd71be56937fffac75274ca 100644
+--- a/apps/mobile/src/features/agent-awareness/remoteRegistration.test.ts
++++ b/apps/mobile/src/features/agent-awareness/remoteRegistration.test.ts
+@@ -12,4 +12,5 @@ import * as Fiber from "effect/Fiber";
+ import * as Layer from "effect/Layer";
+ import * as FetchHttpClient from "effect/http/FetchHttpClient";
++import * as TestClock from "effect/testing/TestClock";
+ import { ManagedRelay } from "@t3tools/client-runtime/relay";
+ 
+@@ -43,4 +44,5 @@ import {
+   releaseAgentAwarenessRelayTokenProvider,
+   setAgentAwarenessRelayTokenProvider,
++  unregisterAgentAwarenessDeviceForCurrentUser,
+   type AgentAwarenessRegistrationError,
+   type AgentAwarenessRegistrationServices,
+@@ -660,4 +662,73 @@ describe("makeRelayDeviceRegistrationRequest", () => {
+   });
+ 
++  it.effect(
++    "registers again at the next start when the relay deletes after the next sign-in",
++    () => {
++      const asked = Promise.withResolvers<() => void>();
++      let answersDeletion = false;
++      let entryAtRelay = false;
++      let registrations = 0;
++      const accepts = stubRelayFetch();
++      vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
++        const request = new Request(input, init);
++        if (request.method === "DELETE" && !answersDeletion) {
++          asked.resolve(() => {
++            entryAtRelay = false;
++          });
++          return new Promise<Response>(() => {});
++        }
++        if (request.url.endsWith("/v1/mobile/devices")) {
++          entryAtRelay = true;
++          registrations++;
++        }
++        return accepts(request);
++      });
++      Constants.expoConfig!.extra = { relay: { url: "https://relay.example.test/" } };
++      const readToken = () => Promise.resolve("clerk-token-user-a");
++      const signIn = (account: string) =>
++        Effect.suspend(() => {
++          setAgentAwarenessRelayTokenProvider(readToken, account);
++          return runBackgroundOperations();
++        });
++      const signOut = (account: string) =>
++        Effect.suspend(() => {
++          setAgentAwarenessRelayTokenProvider(null);
++          return unregisterAgentAwarenessDeviceForCurrentUser(readToken, account).pipe(
++            Effect.timeoutOption("10 seconds"),
++          );
++        });
++      const startApp = Effect.suspend(() => {
++        __resetAgentAwarenessRemoteRegistrationForTest();
++        return signIn("user-a");
++      });
++
++      return Effect.gen(function* () {
++        yield* signIn("user-a");
++        const unanswered = yield* Effect.forkChild(signOut("user-a"));
++        const deleteAtRelay = yield* Effect.promise(() => asked.promise);
++        yield* TestClock.adjust("10 seconds");
++        yield* Fiber.join(unanswered);
++
++        // Another account in between: sent once, and its own deletion settles nothing for the first.
++        yield* signIn("user-b");
++        for (const listener of appStateMock.listeners) listener("active");
++        yield* runBackgroundOperations();
++        expect(registrations).toBe(2);
++        answersDeletion = true;
++        yield* signOut("user-b");
++
++        yield* signIn("user-a");
++        deleteAtRelay();
++        expect([registrations, entryAtRelay]).toEqual([3, false]);
++
++        yield* startApp;
++        expect([registrations, entryAtRelay]).toEqual([4, true]);
++        // Sent once more, not at every start.
++        yield* startApp;
++        expect(registrations).toBe(4);
++      }).pipe(Effect.provide(layerRelayTest));
++    },
++  );
++
+   it.effect("continues queued device registration after a failed auth lookup", () => {
+     Constants.expoConfig!.extra = {
+diff --git a/apps/mobile/src/features/agent-awareness/remoteRegistration.ts b/apps/mobile/src/features/agent-awareness/remoteRegistration.ts
+index 3eb32ceb2e7cb2ef786a104f50a65b019e561c9d..17e7d5d020b204f9237ed0523c5a4e4caf7835c4 100644
+--- a/apps/mobile/src/features/agent-awareness/remoteRegistration.ts
++++ b/apps/mobile/src/features/agent-awareness/remoteRegistration.ts
+@@ -162,4 +162,6 @@ export function subscribeAgentAwarenessRegistrationStatus(listener: () => void):
+ }
+ let activeLiveActivityRegistrationRetry: ReturnType<typeof setTimeout> | null = null;
++// Accounts whose deletion got no answer: the relay can still carry it out after they register again.
++const unansweredDeletions = new Set<string>();
+ let relayTokenProvider: (() => Promise<string | null>) | null = null;
+ let relayTokenProviderIdentity: string | null = null;
+@@ -523,5 +525,7 @@ const registerDeviceWithRelay = Effect.fn("remoteRegistration.registerDeviceWith
+   if (body.platform === "android") androidDeviceReplayedAt = yield* Clock.currentTimeMillis;
+   setRegistrationStatus("registered", Boolean(payload.pushToken));
+-  yield* storage.saveAgentAwarenessRegistrationRecord({ identity, signature }).pipe(
++  // An empty signature matches nothing, so the next start of the app sends again.
++  const saved = unansweredDeletions.has(identity) ? "" : signature;
++  yield* storage.saveAgentAwarenessRegistrationRecord({ identity, signature: saved }).pipe(
+     Effect.catch((error) =>
+       Effect.sync(() => {
+@@ -535,4 +539,5 @@ const unregisterDeviceWithRelay = Effect.fn("remoteRegistration.unregisterDevice
+   function* (input: {
+     readonly deviceId: string;
++    readonly identity: string;
+     readonly tokenProvider: () => Promise<string | null>;
+   }): Effect.fn.Return<void, AgentAwarenessRegistrationError, ManagedRelay.ManagedRelayClient> {
+@@ -551,8 +556,10 @@ const unregisterDeviceWithRelay = Effect.fn("remoteRegistration.unregisterDevice
+ 
+     const client = yield* ManagedRelay.ManagedRelayClient;
++    unansweredDeletions.add(input.identity);
+     yield* client.unregisterDevice({
+       clerkToken: token,
+       deviceId: input.deviceId,
+     });
++    unansweredDeletions.delete(input.identity);
+   },
+ );
+@@ -991,4 +998,5 @@ export function __resetAgentAwarenessRemoteRegistrationForTest(): void {
+   registrationStatus = "unknown";
+   registeredWithPushToken = false;
++  unansweredDeletions.clear();
+   androidDeviceReplayedAt = null;
+   lastNativePushToken = null;
+@@ -1003,8 +1011,9 @@ export function __resetAgentAwarenessRemoteRegistrationForTest(): void {
+ export const unregisterAgentAwarenessDeviceForCurrentUser: (
+   tokenProvider: () => Promise<string | null>,
++  identity: string,
+ ) => Effect.Effect<void, never, AgentAwarenessRegistrationServices> = Effect.fn(
+   "remoteRegistration.unregisterAgentAwarenessDeviceForCurrentUser",
+ )(
+-  function* (tokenProvider: () => Promise<string | null>) {
++  function* (tokenProvider: () => Promise<string | null>, identity: string) {
+     const storage = yield* MobileStorage.MobileStorage;
+     const deviceId = yield* storage.loadAgentAwarenessDeviceId.pipe(
+@@ -1020,5 +1029,5 @@ export const unregisterAgentAwarenessDeviceForCurrentUser: (
+       return;
+     }
+-    yield* unregisterDeviceWithRelay({ deviceId, tokenProvider });
++    yield* unregisterDeviceWithRelay({ deviceId, identity, tokenProvider });
+   },
+   Effect.catch((error) =>
+diff --git a/apps/mobile/src/features/cloud/AccountView.tsx b/apps/mobile/src/features/cloud/AccountView.tsx
+index 5de9bbade0fc82622839050ba3f8f9bac35d729a..267b62841bb4e09cfc65a7f6ee4b36228cdee597 100644
+--- a/apps/mobile/src/features/cloud/AccountView.tsx
++++ b/apps/mobile/src/features/cloud/AccountView.tsx
+@@ -8,4 +8,5 @@ import { useEffect, useState } from "react";
+ import { View } from "react-native";
+ 
++import { useTokenForSignOut } from "./deviceSignOut";
+ import { T3ConnectProfilePage } from "./T3ConnectProfilePage";
+ 
+@@ -27,4 +28,5 @@ export function AccountView(props: { readonly onClose: () => void }) {
+   if (isLoaded && shownSignedIn === null) setShownSignedIn(isSignedIn === true);
+   const { onClose } = props;
++  useTokenForSignOut();
+ 
+   // Clerk reports sign-in and sign-out only through its auth store (the native views and the
+diff --git a/apps/mobile/src/features/cloud/CloudAuthProvider.test.ts b/apps/mobile/src/features/cloud/CloudAuthProvider.test.ts
+index 593251875806a465879b3018a390cafc9f0feb6f..920809fd8dbbe09acb376cc3abf62c6774831e23 100644
+--- a/apps/mobile/src/features/cloud/CloudAuthProvider.test.ts
++++ b/apps/mobile/src/features/cloud/CloudAuthProvider.test.ts
+@@ -1,4 +1,10 @@
+-import { managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
+-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
++import { ManagedRelay, managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
++import { layerRemoteHttpClient } from "@t3tools/client-runtime/rpc";
++import * as Effect from "effect/Effect";
++import * as FiberSet from "effect/FiberSet";
++import * as Layer from "effect/Layer";
++import * as TestClock from "effect/testing/TestClock";
++import { describe, expect, it } from "@effect/vitest";
++import { afterEach, vi } from "vite-plus/test";
+ 
+ import { appAtomRegistry } from "../../state/atom-registry";
+@@ -8,6 +14,11 @@ import {
+   deactivateCloudRelayAccount,
+ } from "./cloudAccountService";
+-import { setAgentAwarenessRelayTokenProvider } from "../agent-awareness/remoteRegistration";
++import {
++  setAgentAwarenessRelayTokenProvider,
++  unregisterAgentAwarenessDeviceForCurrentUser,
++} from "../agent-awareness/remoteRegistration";
+ import { requestConnectOnboarding } from "./connectOnboarding";
++import { removeCloudEnvironments } from "./cloud-drafts";
++import { runtime } from "../../lib/runtime";
+ import { restoreCloudComposerDrafts } from "../../state/use-composer-drafts";
+ 
+@@ -33,5 +44,8 @@ vi.mock("../../connection/catalog", () => ({
+ }));
+ 
+-vi.mock("./cloud-drafts", () => ({ removeCloudEnvironments: {} }));
++vi.mock("./cloud-drafts", async () => {
++  const { void: done } = await import("effect/Effect");
++  return { removeCloudEnvironments: { label: "remove environments", run: vi.fn(() => done) } };
++});
+ vi.mock("./connectOnboarding", () => ({
+   clearConnectOnboardingRequest: vi.fn(),
+@@ -110,2 +124,275 @@ describe("cloudAccountService", () => {
+   });
+ });
++
++const RELAY = "https://relay.example.test";
++
++function clerkToken(subject: string, minute: number): string {
++  const encode = (value: unknown) => btoa(JSON.stringify(value)).replaceAll("=", "");
++  return `${encode({ alg: "RS256" })}.${encode({ sub: subject, minute })}.c2lnbmF0dXJl`;
++}
++
++/** A phone on the relay's real client, with a token of account-1 from an earlier request. */
++const makePhoneOnRelay = Effect.gen(function* () {
++  const relay = {
++    log: [] as Array<string>,
++    /** A Clerk token holds in the minute it was read, also after its session is gone. */
++    minute: 0,
++    fails: false,
++    tokens: [
++      {
++        accountId: "account-1",
++        clientId: "t3-mobile",
++        relayUrl: RELAY,
++        thumbprint: "phone-key",
++        scopes: ["mobile:registration"],
++        accessToken: "old-token",
++        expiresAtMillis: Number.MAX_SAFE_INTEGER,
++      },
++    ] as ReadonlyArray<ManagedRelay.ManagedRelayAccessTokenCacheEntry>,
++  };
++  const fetchFn = (async (input, init) => {
++    const { pathname } = new URL(String(input));
++    if (pathname === "/v1/client/dpop-token") {
++      const form = new URLSearchParams(await new Request(String(input), init).text());
++      const claims = JSON.parse(atob(form.get("subject_token")!.split(".")[1]!));
++      if (claims.minute !== relay.minute) return new Response(null, { status: 401 });
++      return Response.json({
++        access_token: `new-token-of-${claims.sub}`,
++        issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
++        token_type: "DPoP",
++        expires_in: 1_800,
++        scope: "mobile:registration",
++      });
++    }
++    const token = new Headers(init?.headers).get("authorization");
++    relay.log.push(`${init?.method} ${pathname} ${token}`);
++    if (relay.fails) return new Response(null, { status: 503 });
++    return Response.json(init?.method === "DELETE" ? { ok: true } : { aggregate: null });
++  }) satisfies typeof globalThis.fetch;
++  const services = yield* Layer.build(
++    ManagedRelay.layer({
++      relayUrl: RELAY,
++      clientId: "t3-mobile",
++      accessTokenStore: {
++        load: Effect.sync(() => relay.tokens),
++        save: (entries) =>
++          Effect.sync(() => {
++            relay.tokens = entries;
++          }),
++        clear: Effect.sync(() => {
++          relay.tokens = [];
++          relay.log.push("tokens cleared");
++        }),
++      },
++    }).pipe(
++      Layer.provide(
++        Layer.succeed(
++          ManagedRelay.ManagedRelayDpopSigner,
++          ManagedRelay.ManagedRelayDpopSigner.of({
++            thumbprint: Effect.succeed("phone-key"),
++            createProof: () => Effect.succeed("proof"),
++          }),
++        ),
++      ),
++      Layer.provide(layerRemoteHttpClient(fetchFn)),
++    ),
++  );
++  const run = yield* FiberSet.makeRuntimePromise<ManagedRelay.ManagedRelayClient>().pipe(
++    Effect.provide(services),
++  );
++  vi.mocked(runtime.runPromiseExit).mockImplementation(((
++    effect: Effect.Effect<void, never, ManagedRelay.ManagedRelayClient>,
++  ) => run(Effect.exit(effect))) as never);
++  vi.mocked(unregisterAgentAwarenessDeviceForCurrentUser).mockImplementation(
++    (readToken) =>
++      Effect.gen(function* () {
++        const token = yield* Effect.promise(readToken);
++        if (!token) return;
++        const client = yield* ManagedRelay.ManagedRelayClient;
++        yield* client.unregisterDevice({ clerkToken: token, deviceId: "this-phone" });
++      }).pipe(Effect.ignore) as ReturnType<typeof unregisterAgentAwarenessDeviceForCurrentUser>,
++  );
++  let readToken: () => Promise<string | null> = async () => null;
++  vi.mocked(setAgentAwarenessRelayTokenProvider).mockImplementation((provider, accountId) => {
++    if (!provider) return;
++    readToken = provider;
++    relay.log.push(`registers ${accountId}`);
++  });
++
++  const { clerk, emit } = fakeClerk();
++  /** Clerk's session changes first; the app hears of it with `emit`. */
++  const setSession = (
++    accountId: string | null,
++    getToken = async () => clerkToken(accountId ?? "", relay.minute),
++  ) => {
++    Object.assign(clerk, { session: accountId === null ? null : { getToken } });
++  };
++  yield* Effect.acquireRelease(
++    Effect.sync(() => cloudAccountService.attach(clerk)),
++    (detach) =>
++      Effect.sync(() => {
++        detach();
++        vi.mocked(runtime.runPromiseExit).mockReset();
++        vi.mocked(unregisterAgentAwarenessDeviceForCurrentUser).mockReset();
++        vi.mocked(setAgentAwarenessRelayTokenProvider).mockReset();
++      }),
++  );
++  return {
++    relay,
++    emit,
++    setSession,
++    /** Signs in and reads Clerk's token, as registering the phone does. */
++    signIn: async (accountId: string) => {
++      setSession(accountId);
++      emit(accountId);
++      await vi.waitFor(() =>
++        expect(cloudAccountService.getState()).toEqual({ _tag: "Active", accountId }),
++      );
++      await readToken();
++    },
++    readToken: () => readToken(),
++    forgetRelayToken: () =>
++      run(Effect.flatMap(ManagedRelay.ManagedRelayClient, (client) => client.resetTokenCache)),
++    signOut: () => {
++      setSession(null);
++      emit(null);
++    },
++    cleared: () => vi.waitFor(() => expect(relay.log).toContain("tokens cleared")),
++  };
++});
++
++describe("the phone's entry at the relay", () => {
++  type Phone = Effect.Success<typeof makePhoneOnRelay>;
++  const onPhone = (name: string, use: (phone: Phone) => Promise<void>) =>
++    it.effect(name, () =>
++      Effect.flatMap(makePhoneOnRelay, (phone) => Effect.promise(() => use(phone))),
++    );
++
++  onPhone("is deleted after Clerk's session is gone and its token too old", async (phone) => {
++    await phone.signIn("account-1");
++    phone.relay.minute += 2;
++    phone.signOut();
++    expect(cloudAccountService.getState()).toEqual({ _tag: "SignedOut" });
++    await phone.cleared();
++    expect(phone.relay.log).toEqual([
++      "registers account-1",
++      "DELETE /v1/mobile/devices/this-phone DPoP old-token",
++      "tokens cleared",
++    ]);
++  });
++
++  onPhone(
++    "is deleted when the relay's token ran out and the account screen read Clerk's",
++    async (phone) => {
++      await phone.signIn("account-1");
++      await phone.forgetRelayToken();
++      phone.relay.minute += 40;
++      await phone.readToken();
++      phone.relay.log.length = 0;
++      phone.signOut();
++      await phone.cleared();
++      expect(phone.relay.log).toEqual([
++        "DELETE /v1/mobile/devices/this-phone DPoP new-token-of-account-1",
++        "tokens cleared",
++      ]);
++      expect(phone.relay.tokens).toEqual([]);
++    },
++  );
++
++  onPhone(
++    "is deleted also when the drafts could not be kept, which still fails the switch",
++    async (phone) => {
++      await phone.signIn("account-1");
++      vi.mocked(removeCloudEnvironments.run).mockReturnValueOnce(Effect.die("disk full"));
++      phone.setSession("account-2");
++      phone.emit("account-2");
++      await vi.waitFor(() =>
++        expect(cloudAccountService.getState()).toMatchObject({ _tag: "Failed" }),
++      );
++      expect(phone.relay.log).toEqual([
++        "registers account-1",
++        "DELETE /v1/mobile/devices/this-phone DPoP old-token",
++        "tokens cleared",
++      ]);
++    },
++  );
++
++  onPhone("is deleted for the account that left, before the next one registers", async (phone) => {
++    await phone.signIn("account-1");
++    await phone.signIn("account-2");
++    expect(phone.relay.log).toEqual([
++      "registers account-1",
++      "DELETE /v1/mobile/devices/this-phone DPoP old-token",
++      "tokens cleared",
++      "registers account-2",
++    ]);
++  });
++
++  onPhone(
++    "is deleted with its own token when a read during the switch gives the next one's",
++    async (phone) => {
++      await phone.signIn("account-1");
++      const drafts = Promise.withResolvers<void>();
++      vi.mocked(removeCloudEnvironments.run).mockReturnValueOnce(
++        Effect.promise(() => drafts.promise),
++      );
++      phone.setSession("account-2");
++      phone.emit("account-2");
++      // The account screen opens while the clean-up of account-1 waits.
++      await phone.readToken();
++      drafts.resolve();
++      await phone.signIn("account-2");
++      expect(phone.relay.log).toEqual([
++        "registers account-1",
++        "DELETE /v1/mobile/devices/this-phone DPoP old-token",
++        "tokens cleared",
++        "registers account-2",
++      ]);
++    },
++  );
++
++  onPhone(
++    "is deleted for the next account when a read of the one before ends late",
++    async (phone) => {
++      await phone.signIn("account-1");
++      const slow = Promise.withResolvers<string>();
++      phone.setSession("account-1", () => slow.promise);
++      const lateRead = phone.readToken();
++      await phone.signIn("account-2");
++      slow.resolve(clerkToken("account-1", phone.relay.minute));
++      await lateRead;
++      phone.relay.log.length = 0;
++      phone.signOut();
++      await phone.cleared();
++      expect(phone.relay.log).toEqual([
++        "DELETE /v1/mobile/devices/this-phone DPoP new-token-of-account-2",
++        "tokens cleared",
++      ]);
++    },
++  );
++
++  it.effect("holds up neither the sign-out nor the next account when the relay does not help", () =>
++    Effect.gen(function* () {
++      const phone = yield* makePhoneOnRelay;
++      const unregister = vi.mocked(unregisterAgentAwarenessDeviceForCurrentUser);
++      yield* Effect.promise(async () => {
++        await phone.signIn("account-1");
++        phone.relay.fails = true;
++        phone.signOut();
++        expect(appAtomRegistry.get(managedRelaySessionAtom)).toBeNull();
++        await phone.signIn("account-2");
++        expect(phone.relay.log).toContain("DELETE /v1/mobile/devices/this-phone DPoP old-token");
++
++        unregister.mockClear().mockReturnValueOnce(Effect.never);
++        phone.setSession("account-3");
++        phone.emit("account-3");
++        expect(appAtomRegistry.get(managedRelaySessionAtom)).toBeNull();
++        await vi.waitFor(() =>
++          expect(unregister).toHaveBeenCalledWith(expect.any(Function), "account-2"),
++        );
++      });
++      yield* TestClock.adjust("10 seconds");
++      yield* Effect.promise(() => phone.signIn("account-3"));
++    }),
++  );
++});
+diff --git a/apps/mobile/src/features/cloud/cloudAccountService.ts b/apps/mobile/src/features/cloud/cloudAccountService.ts
+index e4255494cdc389421ba50283e4eaa235d71a2932..70e42d9d752a7578b848ce2be792532fe31c1863 100644
+--- a/apps/mobile/src/features/cloud/cloudAccountService.ts
++++ b/apps/mobile/src/features/cloud/cloudAccountService.ts
+@@ -23,8 +23,8 @@ import {
+   releaseAgentAwarenessRelayTokenProvider,
+   setAgentAwarenessRelayTokenProvider,
+-  unregisterAgentAwarenessDeviceForCurrentUser,
+ } from "../agent-awareness/remoteRegistration";
+ import { removeCloudEnvironments } from "./cloud-drafts";
+ import { clearConnectOnboardingRequest, requestConnectOnboarding } from "./connectOnboarding";
++import { rememberToken, removeDeviceAtSignOut } from "./deviceSignOut";
+ import { resolveRelayClerkTokenOptions } from "./publicConfig";
+ 
+@@ -71,24 +71,13 @@ const cleanUpCloudAccount = async (
+     reportDefect: false,
+   });
+-  if (removal._tag !== "Success") throw squashAtomCommandFailure(removal);
+-  const results = await Promise.all([
+-    settleAsyncResult(() =>
+-      runtime.runPromiseExit(
+-        ManagedRelay.ManagedRelayClient.pipe(Effect.flatMap((client) => client.resetTokenCache)),
+-      ),
++  if (wasActive) await removeDeviceAtSignOut();
++  const result = await settleAsyncResult(() =>
++    runtime.runPromiseExit(
++      ManagedRelay.ManagedRelayClient.pipe(Effect.flatMap((client) => client.resetTokenCache)),
+     ),
+-    ...(wasActive
+-      ? [
+-          settleAsyncResult(() =>
+-            runtime.runPromiseExit(
+-              unregisterAgentAwarenessDeviceForCurrentUser(clerkTokenReader(clerk)),
+-            ),
+-          ),
+-        ]
+-      : []),
+-  ]);
+-  for (const result of results) {
+-    reportAtomCommandResult(result, { label: "cloud account cleanup" });
+-  }
++  );
++  reportAtomCommandResult(result, { label: "cloud account cleanup" });
++  // Last: drafts that could not be kept must hold back neither the deletion nor the reset.
++  if (removal._tag !== "Success") throw squashAtomCommandFailure(removal);
+ };
+ 
+@@ -113,5 +102,9 @@ export const cloudAccountService = createCloudAccountService<ClerkInstance>({
+   },
+   activate: ({ source, accountId, isAccountTransition }) => {
+-    activateCloudRelayAccount(accountId, clerkTokenReader(source), signInReader(source));
++    activateCloudRelayAccount(
++      accountId,
++      rememberToken(accountId, clerkTokenReader(source)),
++      signInReader(source),
++    );
+     // Issued after cleanup so the sheet never lists the previous account's environments.
+     if (isAccountTransition) requestConnectOnboarding(accountId);
+diff --git a/apps/mobile/src/features/cloud/deviceSignOut.ts b/apps/mobile/src/features/cloud/deviceSignOut.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..7107f67fef4f659c8020cdc3341329fea19ac7aa
+--- /dev/null
++++ b/apps/mobile/src/features/cloud/deviceSignOut.ts
+@@ -0,0 +1,68 @@
++import { reportAtomCommandResult, settleAsyncResult } from "@t3tools/client-runtime/state/runtime";
++import { decodeRelayJwt } from "@t3tools/shared/relayJwt";
++import * as Effect from "effect/Effect";
++import { useEffect } from "react";
++
++import { runtime } from "../../lib/runtime";
++import { unregisterAgentAwarenessDeviceForCurrentUser } from "../agent-awareness/remoteRegistration";
++
++type TokenReader = () => Promise<string | null>;
++
++// In memory only. Clerk reports a sign-out after its session is gone. The token still buys one from
++// the relay for its minute, and finds the relay's own 30-minute token by its account after that.
++let activeAccount: {
++  readonly accountId: string;
++  readonly readToken: TokenReader;
++  lastToken: string | null;
++} | null = null;
++
++// The relay deletes for the account a token names.
++const namesAccount = (token: string, accountId: string) =>
++  Effect.runSync(
++    decodeRelayJwt(token).pipe(
++      Effect.map((claims) => claims.sub === accountId),
++      Effect.orElseSucceed(() => false),
++    ),
++  );
++
++/**
++ * Each account keeps only its own token: a read can end after the sign-out, and Clerk can have
++ * changed accounts before it.
++ */
++export function rememberToken(accountId: string, read: TokenReader): TokenReader {
++  const account = {
++    accountId,
++    lastToken: null as string | null,
++    readToken: async () => {
++      const token = await read();
++      if (token && namesAccount(token, accountId)) account.lastToken = token;
++      return token;
++    },
++  };
++  activeAccount = account;
++  return account.readToken;
++}
++
++/** Deletes this phone's entry of the account that left. The next account waits for it: hence the limit. */
++export async function removeDeviceAtSignOut(): Promise<void> {
++  const account = activeAccount;
++  activeAccount = null;
++  if (!account?.lastToken) return;
++  const { accountId, lastToken } = account;
++  const result = await settleAsyncResult(() =>
++    runtime.runPromiseExit(
++      // A relay token bought here serves this deletion alone: the caller empties the cache right after.
++      unregisterAgentAwarenessDeviceForCurrentUser(
++        () => Promise.resolve(lastToken),
++        accountId,
++      ).pipe(Effect.timeoutOption("10 seconds")),
++    ),
++  );
++  reportAtomCommandResult(result, { label: "cloud device sign-out" });
++}
++
++/** For the screen with Clerk's sign-out button. */
++export function useTokenForSignOut(): void {
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reads Clerk's token once when the account screen opens
++  useEffect(() => void activeAccount?.readToken().catch(() => null), []);
++}
+diff --git a/infra/relay/src/agentActivity/Devices.ts b/infra/relay/src/agentActivity/Devices.ts
+index 8da2ea88eb625107fc81f72ffac19ce073b7781a..a6463af1c9ef70a803f7354559f64851dc9ffe2b 100644
+--- a/infra/relay/src/agentActivity/Devices.ts
++++ b/infra/relay/src/agentActivity/Devices.ts
+@@ -12,5 +12,9 @@ import { QueryBuilder } from "drizzle-orm/pg-core";
+ 
+ import * as RelayDb from "../db.ts";
+-import { relayLiveActivities, relayMobileDevices } from "../persistence/schema.ts";
++import {
++  relayEnvironmentLinks,
++  relayLiveActivities,
++  relayMobileDevices,
++} from "../persistence/schema.ts";
+ 
+ export class DeviceRegistrationPersistenceError extends Schema.TaggedError<DeviceRegistrationPersistenceError>()(
+@@ -33,5 +37,5 @@ export class DeviceUnregistrationPersistenceError extends Schema.TaggedError<Dev
+     userId: Schema.String,
+     deviceId: Schema.String,
+-    stage: Schema.Literals(["delete-live-activity", "delete-device"]),
++    stage: Schema.Literals(["delete-live-activity", "delete-device", "clear-link-device"]),
+     cause: Schema.Defect(),
+   },
+@@ -229,4 +233,25 @@ const make = Effect.gen(function* () {
+           ),
+         );
++      // Last, so that a failure here leaves no entry of the phone behind. The links stay as they are.
++      yield* db
++        .update(relayEnvironmentLinks)
++        .set({ createdByDeviceId: null })
++        .where(
++          and(
++            eq(relayEnvironmentLinks.userId, input.userId),
++            eq(relayEnvironmentLinks.createdByDeviceId, input.deviceId),
++          ),
++        )
++        .pipe(
++          Effect.mapError(
++            (cause) =>
++              new DeviceUnregistrationPersistenceError({
++                userId: input.userId,
++                deviceId: input.deviceId,
++                stage: "clear-link-device",
++                cause,
++              }),
++          ),
++        );
+     }),
+     listForUser: Effect.fn("relay.devices.listForUser")(function* (input) {
+diff --git a/infra/relay/stories/PhoneSignOut.story.ts b/infra/relay/stories/PhoneSignOut.story.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..6d9d44e8735973b4a6fcc0586b9e757d9fdf5b95
+--- /dev/null
++++ b/infra/relay/stories/PhoneSignOut.story.ts
+@@ -0,0 +1,77 @@
++import { describe, expect, it } from "@effect/vitest";
++import { eq } from "drizzle-orm";
++import * as Effect from "effect/Effect";
++
++import * as RelaySchema from "../src/persistence/schema.ts";
++import * as Story from "../testkit/story/Story.ts";
++
++const START = "2026-12-27T12:00:00.000Z";
++const links = RelaySchema.relayEnvironmentLinks;
++
++const connectedFrom = (host: Story.HostRef, deviceId: string) =>
++  Story.do(`${host.id} was connected from ${deviceId}`, ({ ctx }) =>
++    Effect.promise(() =>
++      ctx.db
++        .update(links)
++        .set({ createdByDeviceId: deviceId })
++        .where(eq(links.environmentId, host.id)),
++    ),
++  );
++
++describe("Spec: signing out on a phone", () => {
++  const story = Story.make({ name: "phone-sign-out", startTime: START });
++
++  it.effect("takes this phone of this account out of the database, and nothing else", () => {
++    const leaver = Story.User.ref("user_leaver");
++    const other = Story.User.ref("user_other");
++    // One phone that both accounts used, and a second phone of the account that signs out.
++    const phone = Story.Device.ios("shared-phone", { pushToken: "apns-1" });
++    const second = Story.Device.ios("second-phone", { pushToken: "apns-2" });
++    const [fromPhone, fromSecond, ofOther] = ["env-a", "env-b", "env-c"].map((id) =>
++      Story.Host.ref(id),
++    ) as [Story.HostRef, Story.HostRef, Story.HostRef];
++    const dpop = Story.Dpop.ref("phone");
++
++    return story(
++      Story.User.link(leaver, fromPhone),
++      connectedFrom(fromPhone, "shared-phone"),
++      Story.User.link(leaver, fromSecond),
++      connectedFrom(fromSecond, "second-phone"),
++      Story.User.link(other, ofOther),
++      connectedFrom(ofOther, "shared-phone"),
++      Story.User.registerDevice(leaver, phone, { dpop }),
++      Story.User.registerLiveActivity(leaver, phone, "activity-1", { dpop }),
++      Story.User.registerDevice(leaver, second),
++      Story.User.registerLiveActivity(leaver, second, "activity-2"),
++      Story.User.registerDevice(other, phone, { dpop }),
++      Story.User.registerLiveActivity(other, phone, "activity-3", { dpop }),
++      Story.ok(),
++
++      Story.do("the first account signs out on the shared phone", (state) =>
++        state
++          .dpopHttp(leaver, dpop, "DELETE", "/v1/mobile/devices/shared-phone")
++          .pipe(Effect.asVoid),
++      ),
++      Story.ok({ ok: true }),
++      Story.expect("only its own rows are gone, and its computers stay connected", ({ ctx }) =>
++        Effect.promise(async () => {
++          const key = (row: { readonly userId: string; readonly deviceId: string }) =>
++            `${row.userId} ${row.deviceId}`;
++          const left = ["user_leaver second-phone", "user_other shared-phone"];
++          const devices = await ctx.db.select().from(RelaySchema.relayMobileDevices);
++          expect(devices.map(key).toSorted()).toEqual(left);
++          const activities = await ctx.db.select().from(RelaySchema.relayLiveActivities);
++          expect(activities.map(key).toSorted()).toEqual(left);
++          const rows = await ctx.db.select().from(links).orderBy(links.environmentId);
++          expect(
++            rows.map((row) => [row.environmentId, row.createdByDeviceId, row.revokedAt]),
++          ).toEqual([
++            ["env-a", null, null],
++            ["env-b", "second-phone", null],
++            ["env-c", "shared-phone", null],
++          ]);
++        }),
++      ),
++    );
++  });
++});

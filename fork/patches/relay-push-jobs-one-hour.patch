@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 18:26:05 -0600
+Subject: [PATCH] relay: jobs for phones are kept for an hour, not for days
+
+Intent: a job for a phone holds its push token and the thread's title. One that failed stayed among the dead letters for 24 hours, where nothing reads it, and one that waited could stay for Cloudflare's four days, although the relay refuses an iPhone's job after ten minutes. Both now go after an hour, for Android too: there five tries, half a minute apart, end a job within minutes.
+
+Kind: fork-only. Three settings of the queues; no code path changes.
+
+Check: the relay deploy's plan (alchemy) shows messageRetentionPeriod 3600 on RelayApnsDeliveryQueue, RelayFcmDeliveryQueue and both dead-letter queues; infra/relay typechecks.
+
+Fork-Patch: relay-push-jobs-one-hour.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/infra/relay/src/queues.ts b/infra/relay/src/queues.ts
+index 09377df653bf06d9fe633ef892fc8a8182f61319..1d238206368c303d89124bc9b0dbc231c2977481 100644
+--- a/infra/relay/src/queues.ts
++++ b/infra/relay/src/queues.ts
+@@ -3,3 +3,3 @@ import * as Cloudflare from "@alchemy.run/cloudflare";
+ // Nothing consumes the dead-letter queues, and their jobs carry push tokens and thread titles.
+-const DEAD_LETTER_RETENTION_SECONDS = 24 * 60 * 60;
++const DEAD_LETTER_RETENTION_SECONDS = 60 * 60; // upstream: 24 h
+ 
+@@ -10,5 +10,11 @@ export const RelayApnsDeliveryDeadLetterQueue = Cloudflare.Queues.Queue(
+ 
+-export const RelayApnsDeliveryQueue = Cloudflare.Queues.Queue("RelayApnsDeliveryQueue");
++// The relay refuses a job for an iPhone after ten minutes, and five tries end one for Android within
++// a few, so an older one is only kept, never sent.
++export const RelayApnsDeliveryQueue = Cloudflare.Queues.Queue("RelayApnsDeliveryQueue", {
++  messageRetentionPeriod: DEAD_LETTER_RETENTION_SECONDS,
++});
+ 
+-export const RelayFcmDeliveryQueue = Cloudflare.Queues.Queue("RelayFcmDeliveryQueue");
++export const RelayFcmDeliveryQueue = Cloudflare.Queues.Queue("RelayFcmDeliveryQueue", {
++  messageRetentionPeriod: DEAD_LETTER_RETENTION_SECONDS,
++});
+ export const RelayFcmDeliveryDeadLetterQueue = Cloudflare.Queues.Queue(

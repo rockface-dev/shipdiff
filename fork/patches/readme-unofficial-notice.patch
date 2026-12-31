@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 04:42:18 +0000
+Subject: [PATCH] readme: say first that this is an unofficial fork
+
+Intent: upstream's TRADEMARK.md asks a published fork to be "unmistakably clear that your project is unofficial" and gives the sentence to use. The repository's front page is upstream's README, with the official logo, name and store links, so the notice goes above it. Drop this patch only when the front page is the fork's own.
+
+Kind: fork-only
+
+The releases link names identity.json's releaseRepository and does not follow it: a change of repository changes it here.
+
+Check: the README's first lines on the fork branch are the notice; upstream's text below it is unchanged.
+Fork-Patch: readme-unofficial-notice.patch
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+
+diff --git a/README.md b/README.md
+index ae7efb2290f35273a4033ffd93c624409e6c7e33..28bd6ceacfd1ec258e6c66b38110c469929e0ad6 100644
+--- a/README.md
++++ b/README.md
+@@ -1 +1,8 @@
++> [!IMPORTANT]
++> **This is an unofficial fork** based on the T3 Code source code. It is not affiliated with, endorsed by, or maintained by T3 Tools, Inc. The official project is [pingdotgg/t3code](https://github.com/pingdotgg/t3code). What this fork changes is described in [fork/README.md](./fork/README.md).
++>
++> **Ship Different is young.** Try it beside your usual tool; do not rely on it for daily work yet.
++>
++> **To use this fork, stop reading here.** It runs on Linux (x64) and on Macs with an Apple chip: [install it](./docs/user/install.md) or take a file from [releases](https://github.com/rockface-dev/shipdiff/releases). Everything below is the official project's own README, kept as it is. Its downloads, store apps, package managers and Discord belong to the official project, not to this fork.
++
+ <p align="center">

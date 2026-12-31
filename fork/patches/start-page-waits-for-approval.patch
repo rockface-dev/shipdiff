@@ -1,0 +1,168 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 16:56:00 -0600
+Subject: [PATCH] web: the start page says that a computer has to approve this
+ device
+
+Intent: With "Require approval for new devices" on, a new browser or app that signs in waits until
+somebody presses Approve on the computer. The start page did not say so: from the third refusal on
+it took the computer for one without projects and offered "Add project", and with each new attempt
+it was empty for a few seconds. Our build turns approval on when somebody sets up a computer, so
+everybody meets this page. It now says "Waiting for approval" with upstream's own sentence and code,
+as Settings, Environments does, while no other computer is connected.
+Kind: temporary. Drop it when upstream's start page (apps/web/src/routes/_chat.index.tsx) says itself that a computer waits for approval.
+
+Upstream: none known.
+Verify: vp run --filter @t3tools/web test src/components/StartPageAwaitingApproval.browser.test.tsx
+
+Fork-Patch: start-page-waits-for-approval.patch
+
+diff --git a/apps/web/src/components/StartPageAwaitingApproval.browser.test.tsx b/apps/web/src/components/StartPageAwaitingApproval.browser.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..82592047d2a0873b50ac92c2990473d03c9a90cc
+--- /dev/null
++++ b/apps/web/src/components/StartPageAwaitingApproval.browser.test.tsx
+@@ -0,0 +1,57 @@
++import { ConnectionTransientError } from "@t3tools/client-runtime/connection";
++import type * as Context from "effect/Context";
++import * as Effect from "effect/Effect";
++import { expect, it, vi } from "vite-plus/test";
++import { page } from "vite-plus/test/browser";
++
++import "~/index.css";
++import { installFakeEnvironment, type FakeDriver } from "../../test/fakeEnvironment";
++import { openApp } from "../../test/openApp";
++
++const host = vi.hoisted(() => ({ asked: 0, approval: Promise.withResolvers<void>() }));
++
++// The socket is the only fake layer, as in upstream's own tests of the whole app.
++// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- the fake environment is reached only so.
++vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (importOriginal) => {
++  const [actual, { fakeDriver }, Layer] = await Promise.all([
++    importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
++    import("../../test/fakeEnvironment"),
++    import("effect/Layer"),
++  ]);
++  const connect: FakeDriver["connect"] = (entry) =>
++    Effect.suspend(() => {
++      host.asked += 1;
++      if (host.asked > 1) {
++        return Effect.andThen(
++          Effect.promise(() => host.approval.promise),
++          fakeDriver.connect(entry),
++        );
++      }
++      return Effect.fail(
++        new ConnectionTransientError({
++          reason: "approval-pending",
++          detail: "Approve this device on Studio. It shows code ABCD-EFGH.",
++          verificationCode: "ABCD-EFGH",
++        }),
++      );
++    });
++  return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, { ...fakeDriver, connect }) };
++});
++
++it("says on the start page that a computer has to approve this device, until it does", async () => {
++  using _environment = installFakeEnvironment([]);
++  await using app = await openApp("/");
++
++  const sentence = page.getByText("Approve this device on Studio. It shows code ABCD-EFGH.");
++  await expect.element(sentence).toBeVisible();
++  // The next attempt runs, and the page used to be empty for as long as one did.
++  await vi.waitFor(() => expect(host.asked).toBe(2), { timeout: 8_000 });
++  await expect.element(page.getByText("Waiting for approval")).toBeVisible();
++  await expect.element(sentence).toBeVisible();
++
++  host.approval.resolve();
++  await vi.waitFor(() => expect(app.router.state.location.pathname).toMatch(/^\/draft\//), {
++    timeout: 5_000,
++  });
++  expect(sentence.query()).toBeNull();
++});
+diff --git a/apps/web/src/routes/_chat.index.tsx b/apps/web/src/routes/_chat.index.tsx
+index c89141730ad03d479571d9d5439e88835040870f..db368dc2194fa584c8748a06800d5c9f9a238fba 100644
+--- a/apps/web/src/routes/_chat.index.tsx
++++ b/apps/web/src/routes/_chat.index.tsx
+@@ -4,5 +4,6 @@ import { RefreshIcon } from "~/components/ui/refresh-icon";
+ import { deadlineAfter } from "@t3tools/client-runtime/clock";
++import { connectionErrorText } from "@t3tools/client-runtime/connection";
+ import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+-import { createFileRoute, useRouter } from "@tanstack/react-router";
+-import { T, useGT } from "gt-react";
++import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
++import { T, useGT, useMessages } from "gt-react";
+ import { useEffect, useEffectEvent, useRef, useState } from "react";
+@@ -26,2 +27,3 @@ import {
+ import {
++  type EnvironmentPresentation,
+   useConnectedEnvironmentIds,
+@@ -43,6 +45,10 @@ function ChatIndexRouteView() {
+ 
+-  return <IndexDraftLanding />;
++  return <IndexDraftLanding environments={environments} />;
+ }
+ 
+-function IndexDraftLanding() {
++function IndexDraftLanding({
++  environments,
++}: {
++  readonly environments: ReadonlyArray<EnvironmentPresentation>;
++}) {
+   const projects = useProjects();
+@@ -71,2 +77,3 @@ function IndexDraftLanding() {
+   const timedOut = useDeadlinePassed(waitingForPrimary ? deadline : null);
++  const holdForPrimary = waitingForPrimary && !timedOut;
+ 
+@@ -78,3 +85,3 @@ function IndexDraftLanding() {
+   });
+-  const mostRecentProject = waitingForPrimary && !timedOut ? null : homeProject;
++  const mostRecentProject = holdForPrimary ? null : homeProject;
+   const attempt = startState.retryRequest;
+@@ -115,2 +122,9 @@ function IndexDraftLanding() {
+   }
++  // A computer that has not approved this device yet has projects nobody can see from here.
++  const awaitingApproval = environments.filter(
++    ({ entry, connection }) => entry.enabled && connection.awaitingApproval,
++  );
++  if (!holdForPrimary && connected.length === 0 && awaitingApproval.length > 0) {
++    return <AwaitingApproval environments={awaitingApproval} />;
++  }
+   // A pending environment cannot prove the workspace is empty.
+@@ -119,2 +133,36 @@ function IndexDraftLanding() {
+ 
++function AwaitingApproval({
++  environments,
++}: {
++  readonly environments: ReadonlyArray<EnvironmentPresentation>;
++}) {
++  const gt = useGT();
++  const messages = useMessages();
++  const contentArea = workspaceAreaProps("home", 1, gt({ context: "the home screen" })`Home`);
++  return (
++    <SidebarInset
++      {...contentArea}
++      role="main"
++      className="h-dvh min-h-0 overflow-hidden overscroll-y-none"
++    >
++      {isElectron ? <WorkspacePageHeader electron /> : null}
++      <Empty className="flex-1">
++        <EmptyHeader className="max-w-md">
++          <EmptyTitle>{gt`Waiting for approval`}</EmptyTitle>
++          {environments.map(({ environmentId, connection }) => (
++            <EmptyDescription key={environmentId}>
++              {connectionErrorText(connection, messages)}
++            </EmptyDescription>
++          ))}
++          <div className="mt-5 flex justify-center">
++            <Button render={<Link to="/settings/connections" />} size="sm" variant="outline">
++              <T>Open Environments</T>
++            </Button>
++          </div>
++        </EmptyHeader>
++      </Empty>
++    </SidebarInset>
++  );
++}
++
+ function DraftStartError({ onRetry }: { readonly onRetry: () => void }) {

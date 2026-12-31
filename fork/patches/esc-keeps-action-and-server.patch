@@ -1,0 +1,307 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 19:41:58 +0000
+Subject: [PATCH] web: Esc keeps the form of a new action and of a new MCP
+ server
+
+Intent: Esc closed "Add Action" and "Add an MCP server" and threw a half-filled form away; for the server a click beside the window did too. The form now comes back when the same window is opened again. Cancel, the X and a save forget it. An action's form is kept for its own project (in the settings: for exactly the projects shown), because a command must not turn up in another one, and lives as long as the page. A server's form can hold a secret, so it lives only while its settings page is open. A form that is being saved is not kept, because it could be added twice. Edits of a stored action or server open as they are stored, as before.
+
+Kind: temporary. Goes when upstream keeps these forms itself.
+
+Upstream: none known.
+
+Check: 'keeps a new action's form over Escape, for its own project, until Cancel' in projectScriptEditor.browser.test.tsx (apps/web/src/components), and McpServerDialog.browser.test.tsx (apps/web/src/components/settings)
+
+Fork-Patch: esc-keeps-action-and-server.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/components/ProjectScriptsControl.tsx b/apps/web/src/components/ProjectScriptsControl.tsx
+index 76271c53666dd5d1217312efddf25232a26bb266..133e53261983535025285f936b244e9ed7203729 100644
+--- a/apps/web/src/components/ProjectScriptsControl.tsx
++++ b/apps/web/src/components/ProjectScriptsControl.tsx
+@@ -3,3 +3,3 @@ import { ThreadDetailsControl } from "./chat/ThreadDetailsControl";
+ import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
++import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+ import type { ProjectScript } from "@t3tools/contracts/project";
+@@ -22,2 +22,3 @@ import { serverEnvironment } from "~/state/server";
+ import { readEnvironmentScope } from "~/state/session";
++import { newActionRequest } from "./keptAction";
+ import {
+@@ -63,2 +64,3 @@ interface ProjectScriptsControlProps {
+   environmentId: EnvironmentId;
++  projectId: ProjectId;
+   scripts: ReadonlyArray<ProjectScript>;
+@@ -83,2 +85,3 @@ export default function ProjectScriptsControl({
+   environmentId,
++  projectId,
+   scripts,
+@@ -127,3 +130,3 @@ export default function ProjectScriptsControl({
+     editorRequestIdRef.current += 1;
+-    setEditorRequest({ scriptId: null, initial: EMPTY_PROJECT_SCRIPT_INPUT });
++    setEditorRequest(newActionRequest(`${environmentId}:${projectId}`, EMPTY_PROJECT_SCRIPT_INPUT));
+   };
+diff --git a/apps/web/src/components/chat/ThreadDetailsPanel.tsx b/apps/web/src/components/chat/ThreadDetailsPanel.tsx
+index a284caaba9fbb15e3239fd346b13a47ace90db8f..8b944c2ddcbc78da8b837c9185382b168d307d17 100644
+--- a/apps/web/src/components/chat/ThreadDetailsPanel.tsx
++++ b/apps/web/src/components/chat/ThreadDetailsPanel.tsx
+@@ -264,2 +264,3 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
+                 environmentId={props.environmentId}
++                projectId={props.projectId}
+                 displayMode="panel"
+diff --git a/apps/web/src/components/keptAction.ts b/apps/web/src/components/keptAction.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..1e636acd7530f3cf1978e1171ca21ccfcd64fa41
+--- /dev/null
++++ b/apps/web/src/components/keptAction.ts
+@@ -0,0 +1,28 @@
++import type { NewProjectScriptInput, ProjectScriptEditorRequest } from "./projectScriptEditor";
++
++/** Forms of a new action that Escape closed, by what they belong to, while the page lives. */
++const keptActions = new Map<string, ProjectScriptEditorRequest>();
++
++/**
++ * The form that "Add action" opens. A kept one is taken out, so only another Escape keeps it
++ * again: Cancel, the X and a save need no word here.
++ */
++export function newActionRequest(
++  keptAs: string,
++  initial: NewProjectScriptInput,
++): ProjectScriptEditorRequest {
++  const kept = keptActions.get(keptAs);
++  keptActions.delete(keptAs);
++  return kept ?? { scriptId: null, initial, keptAs };
++}
++
++/** Null while it is being saved and once the action exists: "Add" would add it twice or change it. */
++export type ReadActionForm = () => NewProjectScriptInput | null;
++
++export function keepAction(
++  request: ProjectScriptEditorRequest | null,
++  initial: NewProjectScriptInput | null | undefined,
++): void {
++  if (!request?.keptAs || !initial) return;
++  keptActions.set(request.keptAs, { scriptId: null, initial, keptAs: request.keptAs });
++}
+diff --git a/apps/web/src/components/projectScriptEditor.browser.test.tsx b/apps/web/src/components/projectScriptEditor.browser.test.tsx
+index 52075baa5cb2aee3e56e1b717133a37be88017ec..2ba28321d52baf76fbac704139e52577331b3c85 100644
+--- a/apps/web/src/components/projectScriptEditor.browser.test.tsx
++++ b/apps/web/src/components/projectScriptEditor.browser.test.tsx
+@@ -1 +1,2 @@
++import "~/index.css";
+ import { act, render, type Screen } from "../../test/render";
+@@ -14,2 +15,3 @@ vi.mock(import("~/state/session"), async (original) => ({
+ 
++import { newActionRequest } from "./keptAction";
+ import {
+@@ -194 +196,30 @@ describe("project action editor removed elsewhere", () => {
+ });
++
++it("keeps a new action's form over Escape, for its own project, until Cancel", async () => {
++  setup();
++  const add = (project: string) => newActionRequest(project, EMPTY_PROJECT_SCRIPT_INPUT);
++  const name = page.getByRole("textbox", { name: "Name" });
++  const command = page.getByRole("textbox", { name: "Command" });
++  await using screen = await render(null);
++  await open(screen, add("one"));
++  await name.fill("Serve");
++  await command.fill("npm run dev");
++  await userEvent.keyboard("{Escape}");
++  expect(onClose).toHaveBeenCalledTimes(1);
++
++  await open(screen, add("two"));
++  await expect.element(name).toHaveValue("");
++  await open(screen, add("one"));
++  await expect.element(name).toHaveValue("Serve");
++  await expect.element(command).toHaveValue("npm run dev");
++  await page.getByRole("button", { name: "Cancel" }).click();
++  await open(screen, add("one"));
++  await expect.element(name).toHaveValue("");
++
++  // The action exists already, though a later step of its save failed: "Add" must not change it.
++  await open(screen, { ...add("three"), createdScriptId: "serve" });
++  await name.fill("Serve");
++  await userEvent.keyboard("{Escape}");
++  await open(screen, add("three"));
++  await expect.element(name).toHaveValue("");
++});
+diff --git a/apps/web/src/components/projectScriptEditor.tsx b/apps/web/src/components/projectScriptEditor.tsx
+index 3dc03d6e41b8159b0a6d1ac5c357b4fccb53621c..2b3ec754ad3255f3898a5032f2ddecd673c215c7 100644
+--- a/apps/web/src/components/projectScriptEditor.tsx
++++ b/apps/web/src/components/projectScriptEditor.tsx
+@@ -28,2 +28,3 @@ import { commandForProjectScript, nextProjectScriptId } from "~/projectScripts";
+ import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
++import { keepAction, type ReadActionForm } from "./keptAction";
+ import { useComposerMenuState } from "./chat/useComposerMenuState";
+@@ -124,2 +125,4 @@ export interface ProjectScriptEditorRequest {
+   error?: string;
++  /** Escape keeps the form under this name. */
++  keptAs?: string;
+ }
+@@ -193,2 +196,3 @@ export function ProjectScriptEditorDialog({
+   const nameInputRef = useRef<HTMLInputElement>(null);
++  const readFormRef = useRef<ReadActionForm>(null);
+ 
+@@ -200,3 +204,4 @@ export function ProjectScriptEditorDialog({
+         disablePointerDismissal
+-        onOpenChange={(open) => {
++        onOpenChange={(open, { reason }) => {
++          if (!open && reason === "escape-key") keepAction(request, readFormRef.current?.());
+           if (!open) onClose();
+@@ -210,2 +215,3 @@ export function ProjectScriptEditorDialog({
+               nameInputRef={nameInputRef}
++              readFormRef={readFormRef}
+               environmentId={environmentId}
+@@ -277,2 +283,3 @@ function ProjectScriptEditorForm({
+   nameInputRef,
++  readFormRef,
+ }: {
+@@ -288,2 +295,3 @@ function ProjectScriptEditorForm({
+   nameInputRef: React.Ref<HTMLInputElement>;
++  readFormRef: React.Ref<ReadActionForm>;
+ }) {
+@@ -310,2 +318,7 @@ function ProjectScriptEditorForm({
+   const pendingSubmissionRef = useRef<object | null>(null);
++  React.useImperativeHandle(readFormRef, () => () => {
++    if (pendingSubmissionRef.current !== null || createdScriptIdRef.current !== null) return null;
++    const actions = { runOnWorktreeCreate, waitForSetup, runOnSettle, stopOnSettle };
++    return { name, command, icon, ...actions, keybinding, previewUrl, autoOpenPreview };
++  });
+   // A save that settles after this form is replaced must not close or error
+diff --git a/apps/web/src/components/settings/McpServerDialog.browser.test.tsx b/apps/web/src/components/settings/McpServerDialog.browser.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..30822bbeaa4ff14414e9a224454c9f9c5948e8a6
+--- /dev/null
++++ b/apps/web/src/components/settings/McpServerDialog.browser.test.tsx
+@@ -0,0 +1,44 @@
++import "~/index.css";
++import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
++import { expect, it } from "vite-plus/test";
++import { page, userEvent } from "vite-plus/test/browser";
++
++import { AppAtomRegistryProvider } from "~/rpc/atomRegistry";
++import { render } from "../../../test/render";
++import { useMcpServerDialog } from "./McpServerDialog";
++
++function Servers() {
++  const servers = useMcpServerDialog({ environmentId: EnvironmentId.make("test") });
++  return (
++    <>
++      <button type="button" onClick={servers.add}>
++        Open
++      </button>
++      {servers.dialog}
++    </>
++  );
++}
++
++it("keeps a new server's form over Escape until Cancel", async () => {
++  await using screen = await render(
++    <AppAtomRegistryProvider>
++      <Servers />
++    </AppAtomRegistryProvider>,
++  );
++  const open = () => screen.getByRole("button", { name: "Open" }).click();
++  const name = page.getByRole("textbox", { name: "Name" });
++  const command = page.getByRole("textbox", { name: "Command" });
++  await open();
++  await name.fill("docs");
++  await command.fill("npx docs-server");
++  await userEvent.keyboard("{Escape}");
++  await expect.element(name).not.toBeInTheDocument();
++
++  await open();
++  await expect.element(name).toHaveValue("docs");
++  await expect.element(command).toHaveValue("npx docs-server");
++  await page.getByRole("button", { name: "Cancel" }).click();
++  await expect.element(name).not.toBeInTheDocument();
++  await open();
++  await expect.element(name).toHaveValue("");
++});
+diff --git a/apps/web/src/components/settings/McpServerDialog.tsx b/apps/web/src/components/settings/McpServerDialog.tsx
+index 012bf0275bec6b20fb1a95a712b11ddca9140593..cbb5ae2d42924aa05c82510b47a9cccd2ac19d96 100644
+--- a/apps/web/src/components/settings/McpServerDialog.tsx
++++ b/apps/web/src/components/settings/McpServerDialog.tsx
+@@ -24,3 +24,3 @@ import { T, useGT, useMessages } from "gt-react";
+ import { PlusIcon, XIcon } from "lucide-react";
+-import { useId, useRef, useState } from "react";
++import { useId, useImperativeHandle, useRef, useState, type Ref } from "react";
+ 
+@@ -58,2 +58,3 @@ export function useMcpServerDialog(options: {
+     readonly id: number;
++    readonly draft?: McpServerDraft | null;
+   } | null>(null);
+@@ -62,2 +63,5 @@ export function useMcpServerDialog(options: {
+   const open = (mode: McpServerFormMode) => setSession({ mode, id: ++sessions.current });
++  // A new server's form that was closed unsent, while this page is open. Cancel and the X drop it.
++  const kept = useRef<McpServerDraft | null>(null);
++  const readDraft = useRef<() => McpServerDraft | null>(null);
+   const dialog = (
+@@ -65,4 +69,8 @@ export function useMcpServerDialog(options: {
+       open={session !== null}
+-      onOpenChange={(next) => {
+-        if (!next) setSession(null);
++      onOpenChange={(next, { reason }) => {
++        if (next) return;
++        if (session?.mode.kind === "add") {
++          kept.current = reason === "close-press" ? null : (readDraft.current?.() ?? null);
++        }
++        setSession(null);
+       }}
+@@ -74,2 +82,4 @@ export function useMcpServerDialog(options: {
+             mode={session.mode}
++            keptDraft={session.draft}
++            readDraft={readDraft}
+             environmentId={options.environmentId}
+@@ -84,3 +94,7 @@ export function useMcpServerDialog(options: {
+   return {
+-    add: () => open({ kind: "add" }),
++    add: () => {
++      const draft = kept.current;
++      kept.current = null;
++      setSession({ mode: { kind: "add" }, id: ++sessions.current, draft });
++    },
+     edit: (name: string, config: McpServerConfig, projectId?: ProjectId) =>
+@@ -94,2 +108,4 @@ function McpServerForm({
+   mode,
++  keptDraft,
++  readDraft,
+   environmentId,
+@@ -99,2 +115,4 @@ function McpServerForm({
+   readonly mode: McpServerFormMode;
++  readonly keptDraft: McpServerDraft | null | undefined;
++  readonly readDraft: Ref<() => McpServerDraft | null>;
+   readonly environmentId: EnvironmentId;
+@@ -110,3 +128,3 @@ function McpServerForm({
+   const names = new Set(Object.keys(siblingServers(settings, mode)));
+-  const [draft, setDraft] = useState(() => initialDraft(mode, settings));
++  const [draft, setDraft] = useState(() => keptDraft ?? initialDraft(mode, settings));
+   const canSetStartup = canSetMcpStartup(useManagedPolicy(environmentId));
+@@ -114,2 +132,4 @@ function McpServerForm({
+   const [saving, setSaving] = useState(false);
++  // While it is being saved there is nothing to keep: the server may exist a moment later.
++  useImperativeHandle(readDraft, () => () => (saving ? null : draft), [saving, draft]);
+   const [failure, setFailure] = useState<string | null>(null);
+diff --git a/apps/web/src/components/settings/ProjectActionsSettings.tsx b/apps/web/src/components/settings/ProjectActionsSettings.tsx
+index 3c8b10026f4565772d643f61093316275ef6bff3..632c8bfae18c68783a2c0cbf366a64bcbe5afc87 100644
+--- a/apps/web/src/components/settings/ProjectActionsSettings.tsx
++++ b/apps/web/src/components/settings/ProjectActionsSettings.tsx
+@@ -18,2 +18,3 @@ import { textDirection } from "../../textDirection";
+ import { useEnvironments } from "../../state/environments";
++import { newActionRequest } from "../keptAction";
+ import {
+@@ -83,2 +84,9 @@ export function ProjectActionsSettings() {
+ 
++  // Kept for exactly the projects and environments the settings show.
++  const keptAs = `settings:${JSON.stringify(
++    targets.map((candidate) => [
++      candidate.environmentId,
++      scopedSettingsTargetMember(scope, candidate)?.id,
++    ]),
++  )}`;
+   const representativeMember = target ? scopedSettingsTargetMember(scope, target) : undefined;
+@@ -231,3 +239,3 @@ export function ProjectActionsSettings() {
+             disabled={saving || !canWriteSettings || targets.length === 0}
+-            onClick={() => setRequest({ scriptId: null, initial: EMPTY_PROJECT_SCRIPT_INPUT })}
++            onClick={() => setRequest(newActionRequest(keptAs, EMPTY_PROJECT_SCRIPT_INPUT))}
+           >

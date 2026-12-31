@@ -1,0 +1,738 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 13:56:29 -0600
+Subject: [PATCH] server: "Revert files too" decides once which submodules it
+ touches
+
+Intent: a restore asked Git for the submodules three times: for the snapshot of the folder as it is now, for the files that stay, and again after the folder itself was restored, which changes the answer. What a turn did in between made the three differ, and what a person had done before the message was lost without a word. When a turn had added a clone to Git, as "git add" does with one, Git refused to list any submodule, so nothing was told apart and everything went back to the checkpoint, in the folder and in every submodule; a clone in a submodule outside the thread's folder was enough. A submodule that the turn had taken out of Git's index came back with the index and then went to the checkpoint, though nobody had looked at it. One whose folder the turn had removed came back at its bare commit, without the uncommitted work that the checkpoint has, when something elsewhere stayed.
+
+Now the submodules are looked at before anything is written, each by the one around it, and the restore goes through what was decided and does not ask Git again: when the turn committed a new, moved or removed submodule, Git lists others after the restore of the folder, or none. One that was looked at goes back to what was found for it. One of the checkpoint that has no repository at its path any more, nor anywhere in there, looked at without following a link, goes back to the checkpoint, or to what was found at its new path when the turn had only moved it: both paths then have one Git folder. Any other is left alone, one that the turn took out of Git's index or that cannot be told apart. When Git refuses to list them, all that are still there are left alone and the folder itself keeps what was found for it. Git refuses for good reason: a worktree that "git add" took in shares its refs with the folder around it, and a link can lead to a checkout elsewhere.
+
+Not covered:
+- A submodule that is left alone keeps what the turn did there, and only the server's log says so. That is also one renamed only in upper and lower case on a disk that does not tell them apart, one taken out of Git's index, and all of them when .gitmodules was deleted.
+- One that the turn moved keeps the person's edits, and the folder it was moved to stays beside the old one. When it was moved into its own old folder, that is left alone and the edits are in the moved one. When Git does not list it at the new path, or its files cannot be told apart, the old path comes back from the checkpoint.
+- Without submodule.recurse, one that the turn moved to where the checkpoint has a link goes from the disk with the folder there, as before.
+- One that the turn removed comes back only with submodule.recurse, as before, and a deinitialized one not even then, unless submodule.active names it. Only in that last case, and when no repository is among them, are a person's own files in its folder written over.
+- A nested one that was added but not committed in the one around it comes back at its recorded commit when the turn removed the outer one. Its edits are in its own checkpoint.
+- When the turn took a submodule's files into the repository itself (out of the index, its .git removed, added and committed), the files it edited there are missing afterwards. Their old text is in the submodule's own checkpoint.
+- A linked worktree that somebody put at a submodule's own path is taken for the submodule, as before.
+
+Kind: temporary. Goes with restore-before-message, or when upstream restores each submodule as it was when the message was sent.
+
+Upstream: none known.
+
+Check: apps/server/src/orchestration-v2/RestoreBeforeTurn.test.ts, on real repositories.
+Fork-Patch: revert-lists-submodules-once.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/checkpointing/restoreBeforeTurn.ts b/apps/server/src/checkpointing/restoreBeforeTurn.ts
+index 32562e7de1dfe48d2905896c8d86036b5834afea..481caa823e76c2e29c856135ba71129d9a53cdab 100644
+--- a/apps/server/src/checkpointing/restoreBeforeTurn.ts
++++ b/apps/server/src/checkpointing/restoreBeforeTurn.ts
+@@ -3,2 +3,3 @@ import type * as NodeFS from "node:fs";
+ import * as NodeFSP from "node:fs/promises";
++import * as NodePath from "node:path";
+ 
+@@ -9,2 +10,7 @@ import * as Effect from "effect/Effect";
+ 
++import {
++  type DecidedSubmodule,
++  type DecidedSubmodules,
++  isRepositoryAt,
++} from "../vcs/decidedSubmodules.ts";
+ import { isEnvFile } from "../vcs/restoreKeepsEnv.ts";
+@@ -373,5 +379,50 @@ const combine = Effect.fn("restoreBeforeTurn.combine")(function* (
+ 
++/** The submodules right below a folder: the ones Git lists, and those of the checkpoint now gone. */
++const findSubmodules = Effect.fnUntraced(function* (
++  driver: Driver,
++  { cwd, checkpointRef }: Folder,
++) {
++  const list = (args: ReadonlyArray<string>) =>
++    driver
++      .execute({
++        operation,
++        cwd,
++        args,
++        maxOutputBytes: VcsDriver.CHECKPOINT_DIFF_MAX_OUTPUT_BYTES,
++        outputMode: "error",
++      })
++      .pipe(
++        Effect.map(({ stdout }) => stdout.split("\0").filter(Boolean)),
++        Effect.catch((cause) =>
++          Effect.logWarning("The submodules stay as they are", { cwd, cause }).pipe(
++            Effect.as<Array<string>>([]),
++          ),
++        ),
++      );
++  const recorded = (yield* list(["ls-tree", "-r", "-d", "-z", checkpointRef]))
++    .filter((entry) => entry.startsWith("160000 "))
++    .map((entry) => entry.slice(entry.indexOf("\t") + 1));
++  // One that still has a repository somewhere in it was not looked at, and stays as it is.
++  const gone = yield* Effect.filter(recorded, (entry) =>
++    Effect.map(isRepositoryAt(cwd, NodePath.normalize(entry), true), (isThere) => !isThere),
++  );
++  // Git lists none when it refuses one: a clone or a worktree that `git add` took in, which has no
++  // name in .gitmodules, or a link. That one may be no part of the folder, so all are left alone.
++  const print = 'printf "%s\\0" "$displaypath"';
++  const listed = yield* list(["submodule", "foreach", "--quiet", print]);
++  const passedOver = recorded.filter((entry) => !gone.includes(entry) && !listed.includes(entry));
++  if (passedOver.length > 0) {
++    yield* Effect.logWarning("Not listed by Git, so they stay as they are", { cwd, passedOver });
++  }
++  const inPlace = (entry: string) => NodePath.join(cwd, entry);
++  return {
++    here: listed.filter((entry) => !entry.startsWith("../") && !gone.includes(entry)).map(inPlace),
++    gone: gone.map(inPlace),
++  };
++});
++
+ /**
+- * Names `combinedRef` what is to be restored, in the folder and in each of its submodules, which
+- * have checkpoints of their own under the same names. False when nothing is to be kept anywhere.
++ * What the folder and each of its submodules go back to, which have checkpoints of their own under
++ * the same names. Decided before anything is written, since the restore of the folder changes which
++ * submodules Git lists. One that is not looked at here, or cannot be told apart, is left alone.
+  */
+@@ -384,10 +435,11 @@ const combineAll = Effect.fn("restoreBeforeTurn.combineAll")(function* (
+ ) {
+-  const git = (cwd: string, args: ReadonlyArray<string>, allowNonZeroExit = false) =>
+-    driver
+-      .execute({ operation, cwd, args, allowNonZeroExit })
+-      .pipe(Effect.map(({ stdout }) => stdout));
+-  const combineFolder = (folder: Folder) => {
++  const { checkpointRef } = root;
++  const submodules = new Map<string, DecidedSubmodule>();
++  const found: Array<{ readonly cwd: string; readonly commit: string | null }> = [];
++  const folders = [root];
++  for (const folder of folders) {
++    const { cwd } = folder;
+     const attempt = (withHidden: boolean) =>
+       combine(driver, folder, startedAt, currentCheckpointRef, withHidden);
+-    return attempt(true).pipe(
++    const commit = yield* attempt(true).pipe(
+       Effect.catch((cause) =>
+@@ -397,32 +449,44 @@ const combineAll = Effect.fn("restoreBeforeTurn.combineAll")(function* (
+       ),
+-    );
+-  };
+-  const print = 'printf "%s\\0" "$displaypath"';
+-  const listed = yield* git(root.cwd, ["submodule", "foreach", "--quiet", "--recursive", print]);
+-  const submodules = listed.split("\0").filter((path) => path !== "" && !path.startsWith("../"));
+-  const { checkpointRef } = root;
+-  const targets = [{ cwd: root.cwd, commit: yield* combineFolder(root) }];
+-  let keeps = targets[0]!.commit !== null;
+-  for (const path of submodules) {
+-    const cwd = `${root.cwd}/${path}`;
+-    // Without a checkpoint there, the restore leaves the submodule alone.
+-    const revParse = ["rev-parse", "--verify", "--quiet", `${checkpointRef}^{commit}`];
+-    if ((yield* git(cwd, revParse, true)) === "") continue;
+-    const commit = yield* combineFolder({ cwd, checkpointRef }).pipe(
+-      // And so it does with one in which the files cannot be told apart.
+       Effect.catch((cause) =>
+-        Effect.as(Effect.logWarning("A submodule stays as it is", { cwd, cause }), undefined),
++        Effect.logWarning("Could not find edits made before the turn", { cwd, cause }).pipe(
++          Effect.as(folder === root ? null : undefined),
++        ),
+       ),
+     );
+-    if (commit !== null) keeps = true;
+-    if (commit !== undefined) targets.push({ cwd, commit });
++    if (commit === undefined) continue;
++    found.push({ cwd, commit });
++    const { here, gone } = yield* findSubmodules(driver, folder);
++    folders.push(...here.map((cwd) => ({ cwd, checkpointRef })));
++    for (const cwd of gone) {
++      const args = ["rev-parse", "--verify", "--quiet", `${combinedRef}^{commit}`];
++      // When the turn had moved it, both paths have one Git folder, with what was found just now.
++      const whenBack = driver
++        .execute({ operation, cwd, args, allowNonZeroExit: true })
++        .pipe(
++          Effect.map(({ stdout }) =>
++            found.some(({ commit }) => commit === stdout.trim()) ? combinedRef : checkpointRef,
++          ),
++        );
++      submodules.set(cwd, { checkpointRef, whenBack });
++    }
++  }
++  const keeps = found.some(({ commit }) => commit !== null);
++  const target = keeps ? combinedRef : checkpointRef;
++  for (const { cwd } of found.slice(1)) {
++    submodules.set(cwd, { checkpointRef: target });
+   }
+-  if (!keeps) return false;
+-  // In the submodules too, where a server that was stopped can have left one.
+-  yield* driver.checkpoints.deleteCheckpointRefs({ cwd: root.cwd, checkpointRefs: [combinedRef] });
+-  const updateRef = ["-c", "core.hooksPath=/dev/null", "update-ref", combinedRef];
+-  for (const { cwd, commit } of targets) {
+-    yield* git(cwd, [...updateRef, commit ?? `${checkpointRef}^{commit}`]);
++  for (const { cwd, commit } of keeps ? found.toReversed() : []) {
++    const oid = commit ?? `${checkpointRef}^{commit}`;
++    const args = ["-c", "core.hooksPath=/dev/null", "update-ref", combinedRef, oid];
++    yield* driver.execute({ operation, cwd, args }).pipe(
++      Effect.catchIf(
++        () => cwd !== root.cwd,
++        (cause) => {
++          submodules.delete(cwd);
++          return Effect.logWarning("A submodule stays as it is", { cwd, cause });
++        },
++      ),
++    );
+   }
+-  return true;
++  return { checkpointRef: target, submodules };
+ });
+@@ -461,2 +525,6 @@ export const restoreBeforeTurn = Effect.fn("restoreBeforeTurn")(function* (
+     beforeTurn;
++  const none: DecidedSubmodules = new Map();
++  const temporary = current === beforeTurn.currentCheckpointRef ? [ref] : [ref, current];
++  const cleanUp = (folder: string) =>
++    Effect.ignore(deleteCheckpointRefs({ cwd: folder, checkpointRefs: temporary }));
+   return yield* Effect.gen(function* () {
+@@ -471,18 +539,10 @@ export const restoreBeforeTurn = Effect.fn("restoreBeforeTurn")(function* (
+     ),
+-    Effect.orElseSucceed(() => false),
+-    Effect.flatMap((combined) =>
+-      restoreCheckpoint({
+-        ...input,
+-        unreadableIn: current,
+-        checkpointRef: combined ? ref : checkpointRef,
+-      }),
+-    ),
+-    Effect.ensuring(
+-      Effect.ignore(
+-        deleteCheckpointRefs({
+-          cwd,
+-          checkpointRefs: current === beforeTurn.currentCheckpointRef ? [ref] : [ref, current],
+-        }),
++    Effect.orElseSucceed(() => ({ checkpointRef, submodules: none })),
++    Effect.flatMap((target) =>
++      restoreCheckpoint({ ...input, unreadableIn: current, ...target }).pipe(
++        // Git may not list them from the folder any more.
++        Effect.ensuring(Effect.forEach(target.submodules.keys(), cleanUp, { discard: true })),
+       ),
+     ),
++    Effect.ensuring(cleanUp(cwd)),
+   );
+diff --git a/apps/server/src/orchestration-v2/RestoreBeforeTurn.test.ts b/apps/server/src/orchestration-v2/RestoreBeforeTurn.test.ts
+index 29b26f8696066f79a464362dfdf47a3763ac0d83..581b9e4eeaecfcaf080291f4df4bcbe33f957b75 100644
+--- a/apps/server/src/orchestration-v2/RestoreBeforeTurn.test.ts
++++ b/apps/server/src/orchestration-v2/RestoreBeforeTurn.test.ts
+@@ -911,10 +911,3 @@ it.live("a revert keeps the user's files around and in submodules also without a
+       }
+-      // As on a machine too busy for it.
+-      const common = (yield* git("rev-parse", "--path-format=absolute", "--git-common-dir")).trim();
+-      const lock = `${common}/${yield* startRef(2)}.lock`;
+-      yield* fs.makeDirectory(lock.slice(0, lock.lastIndexOf("/")), { recursive: true });
+-      yield* fs.writeFileString(lock, "");
+-      const turn = yield* send(scope, 2);
+-      yield* fs.remove(lock);
+-      assert.notInclude(yield* git("for-each-ref"), "-start");
++      const turn = yield* sendWithoutSnapshot(git, scope, 2);
+       for (const folder of folders) {
+@@ -937,2 +930,343 @@ it.live("a revert keeps the user's files around and in submodules also without a
+ 
++/** Sends a message that gets no snapshot, as on a machine too busy for it. */
++const sendWithoutSnapshot = Effect.fnUntraced(function* (
++  git: (...args: ReadonlyArray<string>) => Effect.Effect<string>,
++  scope: ReturnType<typeof makeCheckpointScope>,
++  ordinal: number,
++) {
++  const fs = yield* FileSystem.FileSystem;
++  const common = (yield* git("rev-parse", "--path-format=absolute", "--git-common-dir")).trim();
++  const lock = `${common}/${yield* startRef(ordinal)}.lock`;
++  yield* fs.makeDirectory(lock.slice(0, lock.lastIndexOf("/")), { recursive: true });
++  yield* fs.writeFileString(lock, "");
++  const turn = yield* send(scope, ordinal);
++  yield* fs.remove(lock);
++  assert.notInclude(yield* git("for-each-ref"), "-start");
++  return turn;
++});
++
++/** A folder with the submodules `lib` and `tööl box`. */
++const withLibraries = <A, E, R>(
++  use: (at: {
++    readonly cwd: string;
++    readonly scope: ReturnType<typeof makeCheckpointScope>;
++    readonly library: string;
++    readonly git: (...args: ReadonlyArray<string>) => Effect.Effect<string>;
++    readonly write: (file: string, contents: string) => Effect.Effect<void>;
++    readonly text: (file: string) => Effect.Effect<string>;
++  }) => Effect.Effect<A, E, R>,
++) =>
++  withWorktree(({ cwd, repoDir, scope, git, write }) =>
++    Effect.gen(function* () {
++      const fs = yield* FileSystem.FileSystem;
++      const library = `${repoDir}/../library`;
++      const identity = ["-c", "user.name=Test", "-c", "user.email=test@example.test"];
++      yield* git("init", "-b", "main", library);
++      for (const file of ["a.txt", "both.txt", "locked.txt"]) {
++        yield* fs.writeFileString(`${library}/${file}`, "start\n");
++      }
++      yield* git("-C", library, "add", ".");
++      yield* git("-C", library, ...identity, "commit", "-m", "library");
++      const add = ["-c", "protocol.file.allow=always", "submodule", "add", library];
++      for (const name of ["lib", "tööl box"]) yield* git(...add, name);
++      yield* write("apps/web/notes.txt", "start\n");
++      yield* git("add", ".");
++      yield* git("commit", "-m", "with libraries");
++      const text = (file: string) => fs.readFileString(`${cwd}/${file}`).pipe(Effect.orDie);
++      yield* use({ cwd, scope, library, git, write, text });
++    }),
++  );
++
++it.live.each(["", "lib/"])(
++  "a clone that the turn added to Git in '%s' does not take the user's edits along",
++  (around) =>
++    withLibraries(({ cwd, scope, library, git, write, text }) =>
++      Effect.gen(function* () {
++        yield* capture(scope, 1);
++        const both = ["both.py", "lib/both.txt", "tööl box/both.txt"];
++        const mine = ["app.py", "lib/a.txt", "lib/locked.txt", "tööl box/a.txt"];
++        for (const file of mine) yield* write(file, "mine\n");
++        const turn = yield* sendWithoutSnapshot(git, scope, 2);
++        for (const file of both) yield* write(file, "turn\n");
++        yield* git("clone", library, `${around}vendor/x`);
++        yield* git("-C", `./${around}`, "add", "-A");
++        // Nobody can read it now, so no snapshot has it.
++        yield* Effect.promise(() => NodeFSP.chmod(`${cwd}/lib/locked.txt`, 0o000));
++        yield* rewindTo(scope, 1, turn);
++        yield* Effect.promise(() => NodeFSP.chmod(`${cwd}/lib/locked.txt`, 0o644));
++        for (const file of mine) assert.equal(yield* text(file), "mine\n", file);
++        assert.equal(yield* text("both.py"), "start\n");
++        // Git lists no submodule beside the clone, so they are left alone, with the turn's edits.
++        const inSubmodules = around === "" ? "turn\n" : "start\n";
++        assert.equal(yield* text("lib/both.txt"), inSubmodules);
++        assert.equal(yield* text("tööl box/both.txt"), inSubmodules);
++      }),
++    ),
++);
++
++it.live.each(["a .gitmodules", "none"])(
++  "a worktree of another thread that the turn added to Git is not touched, with %s",
++  (names) =>
++    withLibraries(({ scope, git, write, text }) =>
++      Effect.gen(function* () {
++        if (names === "none") {
++          yield* git("rm", "-f", "lib", "tööl box");
++          yield* git("rm", "-f", ".gitmodules");
++        }
++        const other = ".agent/worktrees/other";
++        yield* git("worktree", "add", "-b", "other", other);
++        yield* write(`${other}/both.py`, "theirs\n");
++        yield* write(`${other}/new.txt`, "theirs\n");
++        yield* git("add", "-A");
++        yield* git("commit", "-m", "turn");
++        // It shares its refs with the folder around it.
++        const { ref } = yield* capture(scope, 1);
++        const saved = yield* git("ls-tree", "-r", "--name-only", ref);
++        assert.include(saved, other);
++        assert.notInclude(saved, "new.txt");
++        yield* write("app.py", "mine\n");
++        const turn = yield* sendWithoutSnapshot(git, scope, 2);
++        yield* write("both.py", "turn\n");
++        yield* rewindTo(scope, 1, turn);
++        assert.equal(yield* text("app.py"), "mine\n");
++        assert.equal(yield* text("both.py"), "start\n");
++        assert.equal(yield* text(`${other}/both.py`), "theirs\n");
++        assert.equal(yield* text(`${other}/new.txt`), "theirs\n");
++      }),
++    ),
++);
++
++it.live("a rewind does not follow a link to a checkout elsewhere in a submodule's place", () =>
++  withLibraries(({ cwd, scope, library, git, write, text }) =>
++    Effect.gen(function* () {
++      yield* git("clone", library, "../outside");
++      const refs = yield* git("-C", "../outside", "for-each-ref");
++      yield* Effect.promise(() => NodeFSP.rm(`${cwd}/lib`, { recursive: true }));
++      yield* Effect.promise(() => NodeFSP.symlink("../outside", `${cwd}/lib`));
++      yield* capture(scope, 1);
++      yield* write("app.py", "mine\n");
++      const turn = yield* sendWithoutSnapshot(git, scope, 2);
++      yield* write("both.py", "turn\n");
++      for (const file of ["a.txt", "new.txt"]) yield* write(`../outside/${file}`, "theirs\n");
++      yield* rewindTo(scope, 1, turn);
++      assert.equal(yield* text("app.py"), "mine\n");
++      assert.equal(yield* text("both.py"), "start\n");
++      for (const file of ["a.txt", "new.txt"]) {
++        assert.equal(yield* text(`../outside/${file}`), "theirs\n");
++      }
++      assert.equal(yield* git("-C", "../outside", "for-each-ref"), refs);
++    }),
++  ),
++);
++
++it.live("a clone that the turn added elsewhere does not matter to a folder of the repository", () =>
++  withLibraries(({ cwd, scope: whole, library, git, write, text }) =>
++    Effect.gen(function* () {
++      const scope = { ...whole, cwd: `${cwd}/apps/web` };
++      yield* capture(scope, 1);
++      yield* write("apps/web/notes.txt", "mine\n");
++      const turn = yield* sendWithoutSnapshot(git, scope, 2);
++      yield* write("apps/web/turn.txt", "turn\n");
++      yield* git("clone", library, "lib/vendor/x");
++      yield* git("-C", "lib", "add", "-A");
++      yield* rewindTo(scope, 1, turn);
++      assert.equal(yield* text("apps/web/notes.txt"), "mine\n");
++    }),
++  ),
++);
++
++it.live("a submodule that the turn took out of Git keeps the user's edits", () =>
++  withLibraries(({ scope, git, write, text }) =>
++    Effect.gen(function* () {
++      yield* capture(scope, 1);
++      yield* write("lib/a.txt", "mine\n");
++      const turn = yield* sendWithoutSnapshot(git, scope, 2);
++      yield* write("both.py", "turn\n");
++      yield* git("rm", "--cached", "-f", "lib");
++      yield* rewindTo(scope, 1, turn);
++      assert.equal(yield* text("both.py"), "start\n");
++      assert.include(yield* git("ls-files", "--stage", "lib"), "160000");
++      assert.equal(yield* text("lib/a.txt"), "mine\n");
++    }),
++  ),
++);
++
++it.live("a submodule that the turn removed comes back with what the user had in it", () =>
++  withLibraries(({ cwd, scope, git, write, text }) =>
++    Effect.gen(function* () {
++      yield* git("config", "submodule.recurse", "true");
++      yield* write("lib/a.txt", "mine\n");
++      yield* write("lib/new.txt", "mine\n");
++      yield* capture(scope, 1);
++      yield* write("app.py", "mine\n");
++      const turn = yield* sendWithoutSnapshot(git, scope, 2);
++      yield* Effect.promise(() => NodeFSP.rm(`${cwd}/lib`, { recursive: true }));
++      yield* rewindTo(scope, 1, turn);
++      assert.equal(yield* text("app.py"), "mine\n");
++      assert.equal(yield* text("lib/a.txt"), "mine\n");
++      assert.equal(yield* text("lib/new.txt"), "mine\n");
++    }),
++  ),
++);
++
++it.live.each([
++  { name: "adds one", moved: "", recurse: "false" },
++  { name: "moves one", moved: "moved", recurse: "false" },
++  { name: "moves one and adds another there", moved: "moved", recurse: "true", another: true },
++  // Both folders have one Git folder then, which works in the one that came back.
++  { name: "moves one, and Git brings it back", moved: "tööl box", recurse: "true" },
++])(
++  "submodules keep the user's edits when the turn commits that it $name",
++  ({ moved, recurse, another }) =>
++    withLibraries(({ scope, library, git, write, text }) =>
++      Effect.gen(function* () {
++        yield* git("config", "submodule.recurse", recurse);
++        yield* capture(scope, 1);
++        for (const file of ["lib/a.txt", "tööl box/a.txt"]) yield* write(file, "mine\n");
++        const turn = yield* sendWithoutSnapshot(git, scope, 2);
++        for (const file of ["lib/both.txt", "tööl box/both.txt"]) yield* write(file, "turn\n");
++        const add = [
++          "-c",
++          "protocol.file.allow=always",
++          "submodule",
++          "add",
++          "--name",
++          "new",
++          library,
++        ];
++        if (moved !== "") yield* git("mv", "tööl box", "moved");
++        if (moved === "") yield* git(...add, "new");
++        else if (another) yield* git(...add, "tööl box");
++        yield* git("commit", "-m", "turn");
++        yield* rewindTo(scope, 1, turn);
++        for (const folder of ["lib", moved === "" ? "tööl box" : moved]) {
++          assert.equal(yield* text(`${folder}/a.txt`), "mine\n", folder);
++          assert.equal(yield* text(`${folder}/both.txt`), "start\n", folder);
++          assert.notInclude(yield* git("-C", folder, "for-each-ref"), "before-turn", folder);
++        }
++      }),
++    ),
++);
++
++// Both paths have one Git folder, and one path lies in the other or is hidden by a link.
++it.live.each([
++  { name: "up", from: "deep/core", over: "deep", now: "deep/core", recurse: "true" },
++  { name: "up, and stays there", from: "deep/core", over: "deep", now: "deep", recurse: "false" },
++  // The old folder holds the moved one, so it is left alone and the edits are in the moved one.
++  { name: "down", from: "deep", over: "deep/core", now: "deep/core", recurse: "true" },
++  { name: "down, and stays", from: "deep", over: "deep/core", now: "deep/core", recurse: "false" },
++  { name: "to a link's place", from: "third/x", over: "link/x", now: "third/x", recurse: "true" },
++])("a submodule that the turn moved $name keeps the user's edits", ({ from, over, now, recurse }) =>
++  withLibraries(({ cwd, scope, library, git, write, text }) =>
++    Effect.gen(function* () {
++      yield* git("config", "submodule.recurse", recurse);
++      yield* git("-c", "protocol.file.allow=always", "submodule", "add", library, from);
++      yield* write(`${from}/core/own.txt`, "start\n");
++      yield* Effect.promise(() => NodeFSP.symlink("third", `${cwd}/link`));
++      yield* git("add", "-A");
++      yield* git("commit", "-m", "with another library");
++      yield* capture(scope, 1);
++      yield* write(`${from}/a.txt`, "mine\n");
++      const turn = yield* sendWithoutSnapshot(git, scope, 2);
++      yield* write(`${from}/both.txt`, "turn\n");
++      yield* git("mv", from, "tmp");
++      if (over === "link/x") yield* git("rm", "link");
++      yield* Effect.promise(() => NodeFSP.rm(`${cwd}/deep`, { recursive: true, force: true }));
++      const parent = over.includes("/") ? over.slice(0, over.indexOf("/")) : ".";
++      yield* Effect.promise(() => NodeFSP.mkdir(`${cwd}/${parent}`, { recursive: true }));
++      yield* git("mv", "tmp", over);
++      yield* git("commit", "-m", "turn");
++      yield* rewindTo(scope, 1, turn);
++      assert.equal(yield* text(`${now}/a.txt`), "mine\n");
++      assert.equal(yield* text(`${now}/both.txt`), "start\n");
++    }),
++  ),
++);
++
++it.live.each(["taken apart", "moved"])(
++  "a submodule in one that was %s keeps the user's edits",
++  (what) =>
++    withLibraries(({ cwd, scope, library, git, write, text }) =>
++      Effect.gen(function* () {
++        yield* git("config", "submodule.recurse", "true");
++        const inLib = ["-C", "lib", "-c", "user.name=Test", "-c", "user.email=test@example.test"];
++        const add = ["-c", "protocol.file.allow=always", "submodule", "add", library, "inner"];
++        yield* git(...inLib, ...add);
++        yield* git(...inLib, "commit", "-m", "with another one");
++        yield* git("commit", "-a", "-m", "with another one");
++        yield* capture(scope, 1);
++        for (const file of ["app.py", "lib/inner/a.txt"]) yield* write(file, "mine\n");
++        const turn = yield* sendWithoutSnapshot(git, scope, 2);
++        if (what === "moved") yield* git("mv", "lib", "moved");
++        else yield* Effect.promise(() => NodeFSP.rm(`${cwd}/lib/.git`));
++        yield* rewindTo(scope, 1, turn);
++        assert.equal(yield* text("app.py"), "mine\n");
++        assert.equal(yield* text("lib/inner/a.txt"), "mine\n");
++      }),
++    ),
++);
++
++it.live.each(["nothing, in a commit", "files", "a file", "a link"])(
++  "a submodule that the turn replaced by %s comes back with what the user had in it",
++  (what) =>
++    withLibraries(({ cwd, scope, library, git, write, text }) =>
++      Effect.gen(function* () {
++        yield* git("config", "submodule.recurse", "true");
++        yield* git("clone", library, "../outside");
++        yield* write("lib/a.txt", "mine\n");
++        yield* write("lib/new.txt", "mine\n");
++        yield* capture(scope, 1);
++        yield* write("app.py", "mine\n");
++        const turn = yield* sendWithoutSnapshot(git, scope, 2);
++        yield* git("rm", "-f", "lib");
++        yield* Effect.promise(() => NodeFSP.rm(`${cwd}/lib`, { recursive: true, force: true }));
++        if (what === "a file") {
++          yield* write("lib", "turn\n");
++        } else if (what === "a link") {
++          yield* Effect.promise(() => NodeFSP.symlink("../outside", `${cwd}/lib`));
++        } else if (what === "files") {
++          for (const file of ["a.txt", "turn.txt"]) yield* write(`lib/${file}`, "turn\n");
++        } else yield* git("commit", "-m", "turn");
++        yield* rewindTo(scope, 1, turn);
++        assert.equal(yield* text("app.py"), "mine\n");
++        assert.equal(yield* text("lib/a.txt"), "mine\n");
++        assert.equal(yield* text("lib/new.txt"), "mine\n");
++        assert.notInclude(yield* git("-C", "lib", "status", "--short"), "turn.txt");
++        assert.equal(yield* git("-C", "../outside", "status", "--short"), "");
++      }),
++    ),
++);
++
++it.live("a submodule left alone gets nothing from what an earlier rewind left in it", () =>
++  withLibraries(({ cwd, scope, library, git, write, text }) =>
++    Effect.gen(function* () {
++      yield* git("config", "submodule.recurse", "true");
++      const inLib = ["-C", "lib", "-c", "user.name=Test", "-c", "user.email=test@example.test"];
++      yield* git(
++        ...inLib,
++        "-c",
++        "protocol.file.allow=always",
++        "submodule",
++        "add",
++        library,
++        "inner",
++      );
++      yield* git(...inLib, "commit", "-m", "with another one");
++      const { ref } = yield* capture(scope, 1);
++      const left = ref.replace(/ordinal\/1$/, "pre-rewind-before-turn");
++      yield* git(...inLib, "update-ref", left, "HEAD");
++      yield* git(...inLib, "reset", "--hard", "HEAD~1");
++      yield* Effect.promise(() => NodeFSP.rm(`${cwd}/lib/inner`, { recursive: true, force: true }));
++      yield* write("app.py", "mine\n");
++      const turn = yield* sendWithoutSnapshot(git, scope, 2);
++      yield* write("both.py", "turn\n");
++      yield* git("rm", "--cached", "-f", "lib");
++      yield* rewindTo(scope, 1, turn);
++      assert.equal(yield* text("app.py"), "mine\n");
++      assert.equal(yield* text("both.py"), "start\n");
++      assert.notInclude(yield* Effect.promise(() => NodeFSP.readdir(`${cwd}/lib`)), "inner");
++    }),
++  ),
++);
++
+ it.live("a message after a rewind has a snapshot of its own, and never uses another run's", () =>
+diff --git a/apps/server/src/vcs/GitVcsDriver.ts b/apps/server/src/vcs/GitVcsDriver.ts
+index 20c281c5627f87e1891c00791184b4b63df07f35..12d3a87aa0be60a457a9c933dc07df487f124ff8 100644
+--- a/apps/server/src/vcs/GitVcsDriver.ts
++++ b/apps/server/src/vcs/GitVcsDriver.ts
+@@ -76,2 +76,3 @@ import * as CheckpointTargetedRestore from "./checkpointTargetedRestore.ts";
+ import { findEnvFilesToKeep, isEnvFile, KEEP_ENV_FILES } from "./restoreKeepsEnv.ts";
++import { listDecided } from "./decidedSubmodules.ts";
+ import * as RestoreKeepsUnreadable from "./restoreKeepsUnreadable.ts";
+@@ -3366,3 +3367,3 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
+       source: string,
+-      checkpointRef: string,
++      submoduleRef: (cwd: string) => string | undefined,
+       excludePaths: ReadonlyArray<string> = [],
+@@ -3424,2 +3425,3 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
+         const checkout = path.join(cwd, entry);
++        const checkpointRef = submoduleRef(checkout);
+         yield* Effect.gen(function* () {
+@@ -3428,4 +3430,5 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
+             // a checkpoint keeps its files, and its HEAD still records the nested commits.
+-            const captured = yield* resolveCheckpointCommit(checkout, checkpointRef);
+-            return yield* repopulateSubmodules(checkout, captured ?? "HEAD", checkpointRef);
++            const captured =
++              checkpointRef && (yield* resolveCheckpointCommit(checkout, checkpointRef));
++            return yield* repopulateSubmodules(checkout, captured || "HEAD", submoduleRef);
+           }
+@@ -3440,2 +3443,3 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
+           ) {
++            if (checkpointRef === undefined) return;
+             const captured = yield* execute({
+@@ -4097,2 +4101,5 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
+       const { cwd, checkpointRef, unreadableIn = asked.currentCheckpointRef } = asked;
++      const { submodules: decided } = asked;
++      const submoduleRef = (folder: string) =>
++        decided === undefined ? checkpointRef : decided.get(folder)?.checkpointRef;
+       const skipped = yield* RestoreKeepsUnreadable.findSkippedToKeep(
+@@ -4237,8 +4244,3 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
+         if (submoduleRecurse) {
+-          yield* repopulateSubmodules(
+-            input.cwd,
+-            commitOid,
+-            input.checkpointRef,
+-            input.excludePaths,
+-          ).pipe(
++          yield* repopulateSubmodules(input.cwd, commitOid, submoduleRef, input.excludePaths).pipe(
+             Effect.catch((cause) =>
+@@ -4248,6 +4250,6 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
+         }
+-        if (!(yield* hasGitlinks(input.cwd))) return;
++        if (decided === undefined && !(yield* hasGitlinks(input.cwd))) return;
+         // A submodule without this ref was not captured, and restoring it to HEAD would lose edits.
+         // The root is already restored, so a failing submodule must not hide that from the caller.
+-        yield* listSubmodules(input.cwd).pipe(
++        yield* (decided ? listDecided(cwd, decided) : listSubmodules(input.cwd)).pipe(
+           Effect.flatMap((submodules) =>
+@@ -4255,15 +4257,19 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
+               submodules,
+-              (cwd) =>
+-                checkpoints
+-                  .restoreCheckpoint({
+-                    cwd,
+-                    checkpointRef: input.checkpointRef,
+-                    unreadableIn,
+-                    fallbackToHead: false,
+-                  })
+-                  .pipe(
+-                    Effect.catch((cause) =>
+-                      Effect.logWarning("submodule checkpoint restore failed", { cwd, cause }),
+-                    ),
++              (cwd) => {
++                const whenBack = decided?.get(cwd)?.whenBack;
++                return (whenBack ?? Effect.succeed(submoduleRef(cwd) ?? checkpointRef)).pipe(
++                  Effect.flatMap((checkpointRef) =>
++                    checkpoints.restoreCheckpoint({
++                      cwd,
++                      checkpointRef,
++                      unreadableIn,
++                      submodules: whenBack ? undefined : decided,
++                      fallbackToHead: false,
++                    }),
+                   ),
++                  Effect.catch((cause) =>
++                    Effect.logWarning("submodule checkpoint restore failed", { cwd, cause }),
++                  ),
++                );
++              },
+               { discard: true },
+diff --git a/apps/server/src/vcs/VcsDriver.ts b/apps/server/src/vcs/VcsDriver.ts
+index f68a1cde76010de23e6f121bf7dcb75db6ded66b..d979463fb778ef63aeb6c46dbda4ed39f3f29e09 100644
+--- a/apps/server/src/vcs/VcsDriver.ts
++++ b/apps/server/src/vcs/VcsDriver.ts
+@@ -12,2 +12,3 @@ import type {
+ } from "@t3tools/contracts/vcs";
++import type { DecidedSubmodules } from "./decidedSubmodules.ts";
+ import * as VcsProcess from "./VcsProcess.ts";
+@@ -81,2 +82,4 @@ export interface VcsRestoreCheckpointInput {
+   readonly unreadableIn?: CheckpointRef | undefined;
++  /** Default: each that Git lists goes back to the same checkpoint. */
++  readonly submodules?: DecidedSubmodules | undefined;
+   /** Read-only workspace probe collected under the same lock by `prepareRestore`. */
+diff --git a/apps/server/src/vcs/decidedSubmodules.ts b/apps/server/src/vcs/decidedSubmodules.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..f5314ea926600dc852464bca395317cde4373e37
+--- /dev/null
++++ b/apps/server/src/vcs/decidedSubmodules.ts
+@@ -0,0 +1,57 @@
++// oxlint-disable effecttsgo/node-builtin-import -- Effect's FileSystem cannot look at a link itself.
++import * as NodeFSP from "node:fs/promises";
++import * as NodePath from "node:path";
++
++import type { CheckpointRef } from "@t3tools/contracts/baseSchemas";
++import type { VcsError } from "@t3tools/contracts/vcs";
++import * as Effect from "effect/Effect";
++
++export interface DecidedSubmodule {
++  readonly checkpointRef: CheckpointRef;
++  /** For one that was gone: asked once it is back. All that is in it goes back to the same. */
++  readonly whenBack?: Effect.Effect<CheckpointRef, VcsError>;
++}
++
++/** What each submodule goes back to, by its folder. One that is not named is left alone. */
++export type DecidedSubmodules = ReadonlyMap<string, DecidedSubmodule>;
++
++/** At `folder`, or anywhere in it. Throws at a folder that cannot be read. */
++const holdsRepository = async (folder: string, anywhere: boolean): Promise<boolean> => {
++  const files = await NodeFSP.readdir(folder, { withFileTypes: true });
++  if (files.some(({ name }) => name === ".git")) return true;
++  for (const file of anywhere ? files : []) {
++    if (file.isDirectory() && (await holdsRepository(NodePath.join(folder, file.name), true))) {
++      return true;
++    }
++  }
++  return false;
++};
++
++/**
++ * Whether a repository of its own is at `entry` in `cwd`, or `anywhere` in there. One that a link
++ * leads to is elsewhere.
++ */
++export const isRepositoryAt = (cwd: string, entry: string, anywhere = false) =>
++  Effect.promise(async () => {
++    let at = cwd;
++    try {
++      for (const name of entry.split(NodePath.sep)) {
++        at = NodePath.join(at, name);
++        if (!(await NodeFSP.lstat(at)).isDirectory()) return false;
++      }
++      return await holdsRepository(at, anywhere);
++    } catch (cause) {
++      return (cause as NodeJS.ErrnoException).code !== "ENOENT";
++    }
++  });
++
++/** The decided ones right below `cwd` that have a repository. Git may list others by now, or none. */
++export const listDecided = (cwd: string, submodules: DecidedSubmodules) => {
++  const isIn = (around: string) => (folder: string) =>
++    folder.startsWith(NodePath.join(around, NodePath.sep));
++  return Effect.filter(Array.from(submodules.keys()).filter(isIn(cwd)), (folder) =>
++    isRepositoryAt(cwd, NodePath.relative(cwd, folder)),
++  ).pipe(
++    Effect.map((inside) => inside.filter((one) => !inside.some((around) => isIn(around)(one)))),
++  );
++};

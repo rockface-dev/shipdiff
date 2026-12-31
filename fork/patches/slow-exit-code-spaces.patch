@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 07:32:13 +0000
+Subject: [PATCH] fix(shared): read an exit code after a long run of spaces at
+ once
+
+Intent: A command's output with `exit code` and thousands of spaces after it held up the thread for seconds to minutes. Now it is read at once.
+
+Kind: temporary. Goes when upstream no longer tries the exit code's number from every pair of spaces.
+
+Upstream: none known.
+
+Check: packages/shared/src/toolOutput.exitCodeSpaces.test.ts
+
+Fork-Patch: slow-exit-code-spaces.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/packages/shared/src/toolOutput.exitCodeSpaces.test.ts b/packages/shared/src/toolOutput.exitCodeSpaces.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..90562d115894c1b923438e6f7816ac3a9593084d
+--- /dev/null
++++ b/packages/shared/src/toolOutput.exitCodeSpaces.test.ts
+@@ -0,0 +1,17 @@
++import { expect, it } from "vite-plus/test";
++
++import { toolOutputIndicatesFailure } from "./toolOutput.ts";
++
++it("reads an exit code after a colon, whitespace, or both", () => {
++  for (const text of ["exit code:2", "exit code 2", "exit code : 2", "exit code\n\n2"]) {
++    expect(toolOutputIndicatesFailure(text), text).toBe(true);
++  }
++  for (const text of ["exit code2", "exit code: : 2", "exit code : 0"]) {
++    expect(toolOutputIndicatesFailure(text), text).toBe(false);
++  }
++});
++
++// Long enough that trying the number from every pair of spaces would not finish.
++it("reads past a long run of spaces after the words", () => {
++  expect(toolOutputIndicatesFailure(`exit code${" ".repeat(1_000_000)}x`)).toBe(false);
++});
+diff --git a/packages/shared/src/toolOutput.ts b/packages/shared/src/toolOutput.ts
+index 8032d2b9f5ed47d2d4f05e37a5d2ffddd894dfb0..d2f50d6e7190a78870a23df0d7c13230a3498ddc 100644
+--- a/packages/shared/src/toolOutput.ts
++++ b/packages/shared/src/toolOutput.ts
+@@ -398,3 +398,3 @@ export function toolOutputIndicatesFailure(text: string): boolean {
+       ) ||
+-      /exit code\s*[:\s]\s*[1-9]\d*\b/i.test(text))
++      /exit code(?:\s*:\s*|\s+)[1-9]\d*\b/i.test(text))
+   );

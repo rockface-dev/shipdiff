@@ -1,0 +1,1684 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 13:18:44 -0600
+Subject: [PATCH] web: a message whose files are still uploading survives a
+ reload
+
+Intent: from Enter until its files are uploaded, a message stood only in the saved draft of its field, and there only while that field was empty. On a hanging line the next text took its place, and when the page was then closed the message was gone: not in the thread, no notice, nothing in the browser's storage. The same held for a text after a changed setting, which is saved before the message leaves. The message is now written down at Enter as well, as it already was when it left. The saved draft stays until then, so without a next text the field shows everything again at once, also without a server; a page that finds exactly the message in its field knows that it never left, and shows no notice. A second tab with the same unsent text is now emptied at Enter and no longer only when the upload is through. What the person writes there meanwhile stays saved: sending or clearing a draft now takes only what this tab had in it out of the storage, never a text that another tab saved there since. A message that could not be sent, and that another tab meanwhile saved a newer text over, stays written down until its field shows something else. The notice after a reload also names the files that its copy does not have, and no longer calls a new thread gone that was never made. One thing to know: when an upload fails while something newer stands in the field, the text is in the notice alone, and a reload loses it, as before. Nothing is sent by itself.
+
+A message that is back in a field, because its upload or its send failed or because the page was reloaded or closed, is back in the other tabs too, at once and without a server. They had been emptied at Enter and stayed empty, and the next letter typed there was saved over the message: when the first tab was then closed or reloaded, text and pictures were gone. The tab that shows the message again now says so in the stored entry just before it removes that; an entry that only goes was answered, and then the other fields stay empty. A tab whose thread already has the message stays empty too. Where something newer was typed meanwhile, that stays, and the message stays written down while the first tab shows it; when that tab is closed, the second one offers it for copying about ten seconds later. Two tabs then show the same unsent text again, as before Enter, and the one that sends it empties the other. A further tab that shows it goes on showing it, and holds it when the first one is closed.
+
+A field whose own message is still on its way counts as taken: should that be refused, it needs the field, and in a notice alone a reload would lose it. The other tab's message stays written down meanwhile, also when that tab is closed. A message that comes back in its field after another tab saved a newer text is no edit of this tab, so that text stays saved until the person changes something here; a file of the message that is uploaded again is no change. When full storage refuses the draft of a message that is back, it is saved as soon as the message's entry has made room. A message that was put back and turns out to have arrived is taken out again within two minutes, which now begin when the server answers and no longer while it is away. A picture that only a waiting message names is no longer deleted after an hour.
+
+Not covered: a message for several models whose every start was refused comes back only in the tab that sent it, and is saved there over a text that another tab saved meanwhile. After a message of its own went through, a tab shows the other tab's failed one only when that tab is closed.
+
+Kind: temporary. Goes together with sent-message-survives-reload.patch, or when upstream keeps a sent message in storage from Enter on.
+Upstream: #68651, in part: a queue that is kept on the device; #56383 (closed) was the ordinary case.
+
+Check: apps/web/src/state/waitingMessages.browser.test.tsx, the tests with 'upload', 'never made', 'kept out', 'refuses it' and 'made room'; waitingSecondTab.browser.test.tsx, 'once for a message', and from 'as soon as the other tab could not send it' to 'as it never left'; keptPictures.browser.test.tsx, 'only a waiting message names'; apps/web/src/lib/otherTabsDraft.test.ts.
+Fork-Patch: message-survives-upload.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/components/chat/useComposerSend.ts b/apps/web/src/components/chat/useComposerSend.ts
+index f1e6b528a8e0084482ad588642c18affadedb701..af52534fbfee8c9d26639ff053ab2d4a00745c16 100644
+--- a/apps/web/src/components/chat/useComposerSend.ts
++++ b/apps/web/src/components/chat/useComposerSend.ts
+@@ -116,6 +116,11 @@ import {
+ import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
+ import { useAtomCommand } from "../../state/use-atom-command";
+-import { startComposerTurn, threadEnvironment } from "../../state/threads";
++import {
++  environmentThreadDetails,
++  startComposerTurn,
++  threadEnvironment,
++} from "../../state/threads";
+ import { vcsEnvironment } from "../../state/vcs";
++import { keepFromEnter } from "../../state/waitingMessages";
+ import { runMobileComposerTransition } from "./draftHeroTransition";
+ import { useClientSettingsHydrated } from "../../hooks/useSettings";
+@@ -1634,4 +1639,9 @@ export function useComposerSend(input: ComposerSendInput) {
+     });
+     clearComposerDraftContent(composerDraftTarget, { keepSavedUntil: messageSent });
++    const messageEnded = keepFromEnter(
++      messageIdForSend,
++      scopeThreadRef(environmentId, threadIdForSend),
++      environmentThreadDetails.stateAtom,
++    );
+     writeToEditor("");
+ 
+@@ -2054,4 +2064,5 @@ export function useComposerSend(input: ComposerSendInput) {
+     }
+     markMessageSent();
++    messageEnded();
+     sendInFlightRef.current = false;
+     setSetupQueueSendThreadKey((current) => (current === activeThreadKey ? null : current));
+diff --git a/apps/web/src/composerDraftStore.ts b/apps/web/src/composerDraftStore.ts
+index 55ffff43ef6c47fb5e122d584b454b6efa2557e0..0db4e9fa162207a067ecafa176c17a6c700ec1ff 100644
+--- a/apps/web/src/composerDraftStore.ts
++++ b/apps/web/src/composerDraftStore.ts
+@@ -134,4 +134,5 @@ import {
+   recordEveryPicture,
+ } from "./lib/keptPictures";
++import { keepOtherTabsText } from "./lib/otherTabsDraft";
+ import { createDeferredStorage, createMemoryStorage, mergeTabRecord } from "./lib/storage";
+ import { getDefaultServerModel } from "./providerModels";
+@@ -180,4 +181,6 @@ interface ComposerDraftWrite {
+   readonly cleared: ReadonlySet<string>;
+ }
++/** As it stood in the storage, before loading completed or renamed anything in it. */
++let composerDraftReadState: PersistedComposerDraftStoreState | null = null;
+ let composerDraftLoadedState: PersistedComposerDraftStoreState | null = null;
+ let composerDraftLastWrite: ComposerDraftWrite | null = null;
+@@ -217,5 +220,5 @@ function mergeComposerDraftStates(
+     return value === undefined ? {} : { [key]: value };
+   };
+-  return {
++  const merged = {
+     draftsByThreadKey: mergeTabRecord(
+       stored.draftsByThreadKey,
+@@ -246,4 +249,12 @@ function mergeComposerDraftStates(
+     ...pick("stickyActiveProvider"),
+   };
++  const draftsByThreadKey = keepOtherTabsText(
++    merged.draftsByThreadKey,
++    stored.draftsByThreadKey,
++    local.draftsByThreadKey,
++    baseline.draftsByThreadKey,
++    composerDraftReadState?.draftsByThreadKey,
++  );
++  return { ...merged, draftsByThreadKey };
+ }
+ 
+@@ -358,4 +369,5 @@ const composerPersistStorage: PersistStorage<ComposerPersistState> = {
+     const parsed = JSON.parse(raw) as StorageValue<PersistedComposerDraftStoreState>;
+     composerDraftImages.restore(parsed);
++    composerDraftReadState = parsed.state;
+     try {
+       composerDraftImages.removeUnused();
+@@ -5019,4 +5031,7 @@ composerDraftLoadedState = partializeComposerDraftStoreState(composerDraftStore.
+ export const useComposerDraftStore = composerDraftStore;
+ 
++/** Saves what this tab changed, without waiting for a pause in typing. */
++export const saveDraftsNow = () => composerDebouncedStorage.flush();
++
+ /** Changes what this tab takes for saved. What differs from it is an edit made here. */
+ export function changeSavedDrafts(
+diff --git a/apps/web/src/lib/keptPictures.browser.test.tsx b/apps/web/src/lib/keptPictures.browser.test.tsx
+index 74e2bd1e9b2d6402ff8e158316ba5d2705565741..5df2c8aeeef7415cb89b380ceb40bd8cd6a33606 100644
+--- a/apps/web/src/lib/keptPictures.browser.test.tsx
++++ b/apps/web/src/lib/keptPictures.browser.test.tsx
+@@ -481,4 +481,24 @@ it("keeps the bytes of a picture that only a stashed prompt names", async () =>
+ });
+ 
++it("keeps the bytes of a picture that only a waiting message names", async () => {
++  const file = new File([crypto.getRandomValues(new Uint8Array(1_000))], "waits.png");
++  const record = { id: "picture-waits", name: file.name, mimeType: "image/png", sizeBytes: 1_000 };
++  const nobodys = { id: "picture-nobody-waits-for", sizeBytes: file.size };
++  void keepPicture({ ...record, file });
++  void keepPicture({ ...nobodys, file });
++  await eventually(async () => {
++    expect(await readKeptPicture(record)).not.toBeNull();
++    expect(await readKeptPicture(nobodys)).not.toBeNull();
++  });
++  const key = "t3code:waiting-message:v1:waits";
++  const draft = { prompt: "", attachments: [{ ...record, dataUrl: "data:image/png;base64," }] };
++  localStorage.setItem(key, JSON.stringify({ messageId: "waits", sentAt: 0, draft }));
++  using _clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2099-01-01T00:00:00.000Z"));
++  saveVoiceRecording(new File(["x"], "recording-much-later.wav"));
++  await eventually(async () => expect(await readKeptPicture(nobodys)).toBeNull());
++  expect(await readKeptPicture(record)).not.toBeNull();
++  localStorage.removeItem(key);
++});
++
+ it("keeps an edit that did not fit over the older version, also once there is room again", async () => {
+   const id = "picture-edited-room";
+diff --git a/apps/web/src/lib/otherTabsDraft.test.ts b/apps/web/src/lib/otherTabsDraft.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..55402f2d814816bc63afb5ddea20da09d56d9c5f
+--- /dev/null
++++ b/apps/web/src/lib/otherTabsDraft.test.ts
+@@ -0,0 +1,98 @@
++import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
++import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
++
++// Read once before the tests: a tab then opens the store without waiting for all its files.
++import "../composerDraftStore";
++import { createMemoryStorage } from "./storage";
++
++const STORAGE_KEY = "t3code:composer-drafts:v1";
++const ref = scopeThreadRef(EnvironmentId.make("environment-tabs"), ThreadId.make("two-tabs"));
++const key = scopedThreadKey(ref);
++let storage: ReturnType<typeof createMemoryStorage>;
++
++beforeEach(() => {
++  storage = createMemoryStorage();
++  vi.stubGlobal("localStorage", storage);
++  vi.stubGlobal("window", new EventTarget());
++  vi.useFakeTimers();
++});
++afterEach(() => {
++  vi.useRealTimers();
++  vi.unstubAllGlobals();
++  vi.resetModules();
++});
++
++/** A fresh module is a tab of its own, which loads what is stored now. */
++async function openTab() {
++  vi.resetModules();
++  return (await import("../composerDraftStore")).useComposerDraftStore.getState();
++}
++const save = () => vi.advanceTimersByTimeAsync(300);
++const saved = () => JSON.parse(storage.getItem(STORAGE_KEY) as string).state.draftsByThreadKey[key];
++
++it("keeps a text that another tab saved while a message of this one was sent", async () => {
++  const first = await openTab();
++  first.setPrompt(ref, "sent here");
++  await save();
++  const second = await openTab();
++  const sent = Promise.withResolvers<void>();
++  first.clearComposerContent(ref, { keepSavedUntil: sent.promise });
++  await save();
++  second.setPrompt(ref, "typed there");
++  await save();
++  sent.resolve();
++  await save();
++  expect(saved()?.prompt).toBe("typed there");
++});
++
++it("keeps a text that another tab saved when this one drops its last setting", async () => {
++  const first = await openTab();
++  first.setRuntimeMode(ref, "approval-required");
++  await save();
++  const second = await openTab();
++  second.setPrompt(ref, "typed there");
++  await save();
++  first.setRuntimeMode(ref, null);
++  await save();
++  expect(saved()?.prompt).toBe("typed there");
++});
++
++it("takes its own sent text away, also with a picture that another tab added", async () => {
++  const first = await openTab();
++  first.setPrompt(ref, "begun here");
++  await save();
++  const image = {
++    id: "picture",
++    name: "image.png",
++    mimeType: "image/png",
++    sizeBytes: 1,
++    dataUrl: "data:image/png;base64,AA==",
++  };
++  const state = JSON.parse(storage.getItem(STORAGE_KEY) as string);
++  state.state.draftsByThreadKey[key].attachments = [image];
++  storage.setItem(STORAGE_KEY, JSON.stringify(state));
++  first.setPrompt(ref, "finished here");
++  await save();
++  expect(saved()).toMatchObject({ prompt: "finished here", attachments: [{ id: "picture" }] });
++  first.clearComposerContent(ref);
++  await save();
++  expect(saved()).toBeUndefined();
++});
++
++it("takes a sent text away that loading had completed", async () => {
++  const seed = await openTab();
++  seed.setPrompt(ref, "read this");
++  await save();
++  const state = JSON.parse(storage.getItem(STORAGE_KEY) as string);
++  // Saved without a mark for the file in the text, which loading adds.
++  state.state.draftsByThreadKey[key].files = [
++    { id: "file", name: "notes.txt", mimeType: "text/plain", sizeBytes: 1 },
++  ];
++  storage.setItem(STORAGE_KEY, JSON.stringify(state));
++  const tab = await openTab();
++  expect(tab.getComposerDraft(ref)?.prompt).not.toBe("read this");
++  tab.clearComposerContent(ref);
++  await save();
++  expect(saved()).toBeUndefined();
++});
+diff --git a/apps/web/src/lib/otherTabsDraft.ts b/apps/web/src/lib/otherTabsDraft.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..1b558e40811147735fe11b45d626e61fe7c60d86
+--- /dev/null
++++ b/apps/web/src/lib/otherTabsDraft.ts
+@@ -0,0 +1,58 @@
++import {
++  persistedComposerDraftHasUserContent,
++  type readStoredComposerDraftState,
++} from "../composerDraftStore";
++
++type SavedDrafts = NonNullable<
++  ReturnType<typeof readStoredComposerDraftState>
++>["draftsByThreadKey"];
++type SavedDraft = SavedDrafts[string];
++
++export const NOT_CONTENT = new Set([
++  "modelSelectionByProvider",
++  "activeProvider",
++  "modelSelectionExplicit",
++  "runtimeMode",
++  "interactionMode",
++  "previewUrl",
++  "persistedAttachments",
++  "nonPersistedImageIds",
++  "movedFromDraftKey",
++]);
++/** Bytes, and where an upload went. Two tabs with the same message differ in them. */
++const STORED_WITH_CONTENT = new Set(["dataUrl", "screenshot", "attachmentId", "environmentId"]);
++
++/** What was sent, however its pictures and files are stored. */
++export function sentContentOf(draft: SavedDraft | undefined): string {
++  return JSON.stringify(draft, (key, value: unknown) =>
++    NOT_CONTENT.has(key) || STORED_WITH_CONTENT.has(key) ? undefined : value,
++  );
++}
++
++/** A save of this tab can carry a picture that another one added, so a picture tells only by itself. */
++function ownContentOf(draft: SavedDraft | undefined): string {
++  const rest = draft && { ...draft, attachments: [] };
++  return sentContentOf(rest && persistedComposerDraftHasUserContent(rest) ? rest : draft);
++}
++
++/**
++ * The merged drafts, with every text that another tab saved in a field that is empty here. Sending
++ * or clearing takes away what this tab had there, never what it has not seen. Loading can complete
++ * a draft, so `read` has them as they stood in the storage then.
++ */
++export function keepOtherTabsText(
++  merged: SavedDrafts,
++  stored: SavedDrafts,
++  local: SavedDrafts,
++  baseline: SavedDrafts,
++  read: SavedDrafts | undefined,
++): SavedDrafts {
++  const holdsText = (draft: SavedDraft | undefined) =>
++    draft !== undefined && persistedComposerDraftHasUserContent(draft);
++  const kept = Object.entries(stored).filter(([key, other]) => {
++    if (!holdsText(other) || holdsText(local[key])) return false;
++    const seen = holdsText(baseline[key]) ? [baseline[key], read?.[key]] : [];
++    return !seen.some((draft) => ownContentOf(draft) === ownContentOf(other));
++  });
++  return { ...merged, ...Object.fromEntries(kept) };
++}
+diff --git a/apps/web/src/lib/voiceRecordingStore.ts b/apps/web/src/lib/voiceRecordingStore.ts
+index fa013956f9bb1d24a939d6bffc7b6aaba2fdde96..da46627971f271f37a22ca330c9ed78ffa41f253 100644
+--- a/apps/web/src/lib/voiceRecordingStore.ts
++++ b/apps/web/src/lib/voiceRecordingStore.ts
+@@ -2,4 +2,5 @@ import { readStoredComposerDrafts, useComposerDraftStore } from "../composerDraf
+ import { usePromptStashStore } from "../promptStashStore";
+ import { pictureKey } from "./keptPictures";
++import { readWaitingDrafts } from "./waitingDrafts";
+ 
+ // The server deletes pending uploads after a day, and an in-app recording has no original file
+@@ -72,5 +73,5 @@ function referencedRecordingNames(): Set<string> {
+   }
+   // Other tabs' drafts reach this tab only through storage.
+-  for (const draft of readStoredComposerDrafts()) {
++  for (const draft of [...readStoredComposerDrafts(), ...readWaitingDrafts()]) {
+     for (const file of draft.files ?? []) names.add(storedFileKey(file));
+     for (const image of draft.attachments) names.add(pictureKey(image));
+diff --git a/apps/web/src/lib/waitingDrafts.ts b/apps/web/src/lib/waitingDrafts.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..2d57dacc9afb7021c1f8ae526cf220aa31f9f93c
+--- /dev/null
++++ b/apps/web/src/lib/waitingDrafts.ts
+@@ -0,0 +1,18 @@
++import type { readStoredComposerDrafts } from "../composerDraftStore";
++
++/** Where state/waitingMessages.ts keeps each message that left its field, until it is answered. */
++export const WAITING_KEY_PREFIX = "t3code:waiting-message:v1:";
++
++type SavedDraft = ReturnType<typeof readStoredComposerDrafts>[number];
++
++/** The drafts of these messages. Often nothing else names their pictures and files. */
++export function readWaitingDrafts(): SavedDraft[] {
++  return Object.keys(localStorage)
++    .filter((key) => key.startsWith(WAITING_KEY_PREFIX))
++    .flatMap((key) => {
++      const waiting: { readonly draft?: SavedDraft } | null = JSON.parse(
++        localStorage.getItem(key) ?? "null",
++      );
++      return waiting?.draft ?? [];
++    });
++}
+diff --git a/apps/web/src/state/waitingMessages.browser.test.tsx b/apps/web/src/state/waitingMessages.browser.test.tsx
+index 074b02e3a159d6e1f5d91888ae08824338edd505..a03703c83ef20fb77c1a312cf60964b5116e1447 100644
+--- a/apps/web/src/state/waitingMessages.browser.test.tsx
++++ b/apps/web/src/state/waitingMessages.browser.test.tsx
+@@ -1,3 +1,7 @@
+-import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
++import {
++  scopedThreadKey,
++  scopeProjectRef,
++  scopeThreadRef,
++} from "@t3tools/client-runtime/environment";
+ import { EventId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+ import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
+@@ -13,5 +17,5 @@ import { cdp, page, userEvent } from "vite-plus/test/browser";
+ // Loads the lazy chat route before the test's own time starts.
+ import "~/components/ChatView";
+-import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
++import { COMPOSER_DRAFT_STORAGE_KEY, DraftId, useComposerDraftStore } from "~/composerDraftStore";
+ import { appAtomRegistry } from "~/rpc/atomRegistry";
+ import {
+@@ -22,4 +26,5 @@ import {
+   installFakeEnvironment,
+   pushThreadEvent,
++  rejectPendingCommand,
+   threadWithHistory,
+   type FakeDriver,
+@@ -136,5 +141,8 @@ async function send(
+ async function reloadPage(threadStateAtom = environmentThreadDetails.stateAtom) {
+   window.dispatchEvent(new Event("beforeunload"));
++  const waiting = waitingKeys().map((key) => [key, localStorage.getItem(key)!] as const);
+   await useComposerDraftStore.persist.rehydrate();
++  // The closed page no longer sees what its fields hold now.
++  for (const [key, entry] of waiting) localStorage.setItem(key, entry);
+   const locks = vi.spyOn(Navigator.prototype, "locks", "get").mockReturnValue(undefined as never);
+   restoreWaitingMessages(threadStateAtom);
+@@ -142,4 +150,7 @@ async function reloadPage(threadStateAtom = environmentThreadDetails.stateAtom)
+ }
+ 
++const saveNow = () => window.dispatchEvent(new Event("beforeunload"));
++const savedDrafts = () => localStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY)!;
++
+ /** The server has the message after all. */
+ function pushMessage(thread: FakeThread, messageId: string, text: string) {
+@@ -340,16 +351,18 @@ it("withdraws the notice when the message arrives after all", async () => {
+ });
+ 
+-it("gives the first message of a new thread back until the thread turns up", async () => {
+-  const draftId = DraftId.make("draft-wait");
+-  const threadId = ThreadId.make("thread-wait-new");
++/** Sends the first message of a new thread, which the server neither starts nor knows. */
++async function sendToNewThread(name: string, text: string) {
++  const draftId = DraftId.make(`draft-${name}`);
++  const threadId = ThreadId.make(`thread-${name}-new`);
+   useComposerDraftStore
+     .getState()
+     .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, { threadId });
+   const launch = vi.fn(() => Effect.never);
+-  using _launch = answerRpc(ORCHESTRATION_V2_WS_METHODS.launchThread, launch);
++  const stack = new DisposableStack();
++  stack.use(answerRpc(ORCHESTRATION_V2_WS_METHODS.launchThread, launch));
+   const unknownThread = answerRpc(ORCHESTRATION_V2_WS_METHODS.subscribeThread, () =>
+     Stream.fail(new Error("No such thread.")),
+   );
+-  using _environment = installFakeEnvironment([]);
++  stack.use(installFakeEnvironment([]));
+   const environmentFetch = globalThis.fetch;
+   globalThis.fetch = async (input, init) =>
+@@ -368,8 +381,14 @@ it("gives the first message of a new thread back until the thread turns up", asy
+     await using _app = await openApp(`/draft/${draftId}`);
+     await expect.element(page.getByText("render", { exact: true }).first()).toBeVisible();
+-    await type("start something new");
++    await type(text);
+     await userEvent.keyboard("{Enter}");
+     await vi.waitFor(() => expect(launch).toHaveBeenCalledOnce());
+   }
++  return { draftId, threadId, launch, unknownThread, [Symbol.dispose]: () => stack.dispose() };
++}
++
++it("gives the first message of a new thread back until the thread turns up", async () => {
++  using started = await sendToNewThread("wait", "start something new");
++  const { draftId, threadId, launch, unknownThread } = started;
+   const messageId = waitingKeys()[0]!.split(":").at(-1)!;
+ 
+@@ -398,4 +417,38 @@ it("gives the first message of a new thread back until the thread turns up", asy
+ });
+ 
++it("does not call a new thread gone that was never made", async () => {
++  using started = await sendToNewThread("never-made", "start something else");
++  const { draftId, unknownThread } = started;
++  using _unknown = unknownThread;
++  useComposerDraftStore.getState().setPrompt(draftId, "begun since");
++
++  await reloadPage();
++  await using _app = await openApp(`/draft/${draftId}`);
++  await expect.element(page.getByText("Message not sent")).toBeVisible();
++  await expect.element(page.getByText(/^Your new draft was kept\./)).toBeVisible();
++  await expect.element(page.getByText(/no longer available/)).not.toBeInTheDocument();
++  await expect.element(editor).toHaveTextContent("begun since");
++  using copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
++  await page.getByText("Copy message", { exact: true }).click();
++  expect(copy).toHaveBeenCalledWith("start something else");
++  await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
++});
++
++it("names the files of an archived thread's message that a newer draft kept out", async () => {
++  const thread = threadWithHistory("wait-archived-newer", 1);
++  using _environment = installFakeEnvironment([thread], hangingLine);
++  using _uploads = acceptUploads();
++  await send(thread, "for an archived one", "begun since", () => pastePicture(thread));
++  const archived = archivedState(thread);
++  await reloadPage(() => archived);
++  await using _app = await openApp("/");
++  await expect
++    .element(page.getByText("for an archived one Some attachments were not restored: shot.png"))
++    .toBeVisible();
++  using _copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
++  await page.getByText("Copy message", { exact: true }).click();
++  await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
++});
++
+ it("keeps the saved draft when storage refuses the sent message", async () => {
+   const thread = threadWithHistory("wait-full", 1);
+@@ -463,2 +516,310 @@ it("shows the text of a message whose thread is gone", async () => {
+   await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
+ });
++
++/** Uploads that hang until they are told to go through or to fail. */
++function hangingUploads() {
++  let finish!: () => void;
++  let fail!: () => void;
++  let uploads = 0;
++  const accepted = new Promise<boolean>((resolve) => {
++    finish = () => resolve(true);
++    fail = () => resolve(false);
++  });
++  const stack = new DisposableStack();
++  stack.use(acceptUploads());
++  stack.use(
++    answerRpc(WS_METHODS.attachmentsCreateUploadUrl, () =>
++      Effect.flatMap(
++        Effect.promise(() => accepted),
++        (accept) =>
++          accept
++            ? Effect.sync(() => ({
++                attachmentId: `upload-${++uploads}`,
++                relativeUrl: "/upload",
++                expiresAt: 0,
++              }))
++            : Effect.die("No upload."),
++      ),
++    ),
++  );
++  return { finish, fail, [Symbol.dispose]: () => stack.dispose() };
++}
++
++const filesOf = ({ id }: FakeThread) =>
++  useComposerDraftStore
++    .getState()
++    .getComposerDraft(scopeThreadRef(ENVIRONMENT_ID, id))
++    ?.files.map(({ name }) => name) ?? [];
++
++async function pickTextFile(thread: FakeThread) {
++  const picked = new DataTransfer();
++  picked.items.add(new File(["some notes"], "notes.txt", { type: "text/plain" }));
++  const input = document.querySelector<HTMLInputElement>(
++    'form[data-chat-composer-form] input[type="file"]',
++  )!;
++  input.files = picked.files;
++  input.dispatchEvent(new Event("change", { bubbles: true }));
++  await vi.waitFor(() => expect(filesOf(thread)).toEqual(["notes.txt"]));
++}
++
++/** Presses Enter on a message whose files do not get through, then writes the next text. */
++async function sendWhileUploading(thread: FakeThread, text: string, typedAfter?: string) {
++  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
++  await pastePicture(thread);
++  await pickTextFile(thread);
++  await userEvent.click(editor);
++  await cdp().send("Input.insertText", { text });
++  // The text file stands in the field too.
++  await vi.waitFor(() => expect(fieldOf(thread)).toContain(text));
++  await userEvent.keyboard("{Enter}");
++  await expect.element(editor).toHaveTextContent("");
++  if (typedAfter !== undefined) await type(typedAfter);
++}
++
++it("keeps nothing back of a message whose upload failed while the page was open", async () => {
++  const thread = threadWithHistory("wait-upload-failed", 1);
++  using _environment = installFakeEnvironment([thread], hangingLine);
++  using uploads = hangingUploads();
++  await using _app = await openApp(pathOf(thread));
++  await sendWhileUploading(thread, "sent with files");
++  const [key] = waitingKeys();
++  expect(key).toBeDefined();
++
++  uploads.fail();
++  await vi.waitFor(() => expect(editor.element().textContent).toContain("sent with files"));
++  await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
++  expect((await navigator.locks.query()).held?.map(({ name }) => name)).not.toContain(key);
++});
++
++it("leaves a text alone that a second tab saves just when the upload is through", async () => {
++  const thread = threadWithHistory("wait-upload-tab", 1);
++  using _environment = installFakeEnvironment([thread], hangingLine);
++  using uploads = hangingUploads();
++  await using _app = await openApp(pathOf(thread));
++  await sendWhileUploading(thread, "sent with files");
++  saveNow();
++  const uploading = savedDrafts();
++  expect(uploading).toContain("sent with files");
++
++  uploads.finish();
++  await vi.waitFor(() => expect(sentMessages()).toHaveLength(1));
++  await vi.waitFor(() =>
++    expect(
++      useComposerDraftStore.getState().sendingDraftsByThreadKey[
++        scopedThreadKey(scopeThreadRef(ENVIRONMENT_ID, thread.id))
++      ],
++    ).toBeUndefined(),
++  );
++  // The second tab was emptied at Enter, and its save comes before this one's.
++  localStorage.setItem(
++    COMPOSER_DRAFT_STORAGE_KEY,
++    uploading.replaceAll("sent with files", "begun in the other tab"),
++  );
++  saveNow();
++  expect(savedDrafts()).toContain("begun in the other tab");
++  expect(savedDrafts()).not.toContain("sent with files");
++  // Its answer never comes, and the next test would find it.
++  for (const key of waitingKeys()) localStorage.removeItem(key);
++});
++
++it("offers a message whose upload failed after a second tab had saved a newer text", async () => {
++  const thread = threadWithHistory("wait-upload-both", 1);
++  using _environment = installFakeEnvironment([thread], hangingLine);
++  using uploads = hangingUploads();
++  {
++    await using _app = await openApp(pathOf(thread));
++    await sendWhileUploading(thread, "sent with files");
++    saveNow();
++    localStorage.setItem(
++      COMPOSER_DRAFT_STORAGE_KEY,
++      savedDrafts().replaceAll("sent with files", "begun in the other tab"),
++    );
++    uploads.fail();
++    await vi.waitFor(() => expect(editor.element().textContent).toContain("sent with files"));
++    saveNow();
++    expect(savedDrafts()).toContain("begun in the other tab");
++    expect(savedDrafts()).not.toContain("sent with files");
++  }
++
++  await reloadPage();
++  await using _app = await openApp(pathOf(thread));
++  await expect.element(page.getByText("Message not sent")).toBeVisible();
++  expect(fieldOf(thread)).toContain("begun in the other tab");
++  using copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
++  await page.getByText("Copy message", { exact: true }).click();
++  expect(copy).toHaveBeenCalledWith(expect.stringContaining("sent with files"));
++  await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
++});
++
++it("lets go of a failed message that a second tab saved over once its field changes", async () => {
++  const thread = threadWithHistory("wait-upload-changed", 1);
++  using _environment = installFakeEnvironment([thread], hangingLine);
++  using uploads = hangingUploads();
++  await using _app = await openApp(pathOf(thread));
++  await sendWhileUploading(thread, "sent with files");
++  saveNow();
++  localStorage.setItem(
++    COMPOSER_DRAFT_STORAGE_KEY,
++    savedDrafts().replaceAll("sent with files", "begun in the other tab"),
++  );
++  uploads.fail();
++  await vi.waitFor(() => expect(editor.element().textContent).toContain("sent with files"));
++  expect(waitingKeys()).toHaveLength(1);
++  useComposerDraftStore.getState().setPrompt(scopeThreadRef(ENVIRONMENT_ID, thread.id), "changed");
++  await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
++});
++
++it("saves a failed message again when a second tab had emptied the field", async () => {
++  const thread = threadWithHistory("wait-upload-emptied", 1);
++  using _environment = installFakeEnvironment([thread], hangingLine);
++  using uploads = hangingUploads();
++  {
++    await using _app = await openApp(pathOf(thread));
++    await sendWhileUploading(thread, "sent with files");
++    saveNow();
++    const drafts = JSON.parse(savedDrafts());
++    delete drafts.state.draftsByThreadKey[
++      scopedThreadKey(scopeThreadRef(ENVIRONMENT_ID, thread.id))
++    ];
++    localStorage.setItem(COMPOSER_DRAFT_STORAGE_KEY, JSON.stringify(drafts));
++    uploads.fail();
++    await vi.waitFor(() => expect(editor.element().textContent).toContain("sent with files"));
++    await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
++  }
++
++  await reloadPage();
++  expect(savedDrafts()).toContain("sent with files");
++  expect(fieldOf(thread)).toContain("sent with files");
++});
++
++it("leaves a text saved that a second tab wrote after the message had left, when the server refuses it", async () => {
++  const thread = threadWithHistory("wait-refused-both", 1);
++  using _environment = installFakeEnvironment([thread], hangingLine);
++  using uploads = hangingUploads();
++  await using _app = await openApp(pathOf(thread));
++  await sendWhileUploading(thread, "refused in the end");
++  saveNow();
++  const other = savedDrafts().replaceAll("refused in the end", "begun over there since");
++  uploads.finish();
++  await vi.waitFor(() => expect(sentMessages()).toHaveLength(1));
++  await vi.waitFor(() => {
++    saveNow();
++    expect(savedDrafts()).not.toContain("refused in the end");
++  });
++  localStorage.setItem(COMPOSER_DRAFT_STORAGE_KEY, other);
++
++  await rejectPendingCommand("The message was refused.");
++  await vi.waitFor(() => expect(fieldOf(thread)).toContain("refused in the end"));
++  saveNow();
++  expect(savedDrafts()).toContain("begun over there since");
++  expect(savedDrafts()).not.toContain("refused in the end");
++  // It is no edit, so it stays written down until it becomes one.
++  expect(localStorage.getItem(waitingKeys()[0]!)).toContain("refused in the end");
++  useComposerDraftStore.getState().setPrompt(scopeThreadRef(ENVIRONMENT_ID, thread.id), "changed");
++  await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
++  saveNow();
++  expect(savedDrafts()).toContain("changed");
++});
++
++it("keeps a message that this tab loaded before it left and another tab saved over since", async () => {
++  const thread = threadWithHistory("wait-loaded-before", 1);
++  using _environment = installFakeEnvironment([thread], hangingLine);
++  await send(thread, "sent from the first tab");
++  // A third tab was opened while its files were uploading, so its field has it from the saved draft.
++  useComposerDraftStore
++    .getState()
++    .setPrompt(scopeThreadRef(ENVIRONMENT_ID, thread.id), "sent from the first tab");
++  saveNow();
++  const over = savedDrafts().replaceAll("sent from the first tab", "begun in the second tab");
++  expect(over).toContain("begun in the second tab");
++  localStorage.setItem(COMPOSER_DRAFT_STORAGE_KEY, over);
++  // The first tab closes, and this one may give the message back.
++  {
++    using _locks = vi
++      .spyOn(Navigator.prototype, "locks", "get")
++      .mockReturnValue(undefined as never);
++    restoreWaitingMessages(environmentThreadDetails.stateAtom);
++  }
++  expect(savedDrafts()).toContain("begun in the second tab");
++  expect(waitingKeys()).toHaveLength(1);
++
++  await reloadPage();
++  await using _app = await openApp(pathOf(thread));
++  await expect.element(page.getByText("Message not sent")).toBeVisible();
++  expect(fieldOf(thread)).toContain("begun in the second tab");
++  using copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
++  await page.getByText("Copy message", { exact: true }).click();
++  expect(copy).toHaveBeenCalledWith("sent from the first tab");
++  await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
++});
++
++it("saves a failed message when its entry has made room in full storage", async () => {
++  const thread = threadWithHistory("wait-upload-full", 1);
++  using _environment = installFakeEnvironment([thread], hangingLine);
++  using uploads = hangingUploads();
++  await using _app = await openApp(pathOf(thread));
++  await sendWhileUploading(thread, "too much for the storage");
++  const { setItem } = Storage.prototype;
++  const refused = vi.fn();
++  using _full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
++    this: Storage,
++    name,
++    value,
++  ) {
++    if (name === COMPOSER_DRAFT_STORAGE_KEY && waitingKeys().length > 0) {
++      refused();
++      throw new DOMException("Full.", "QuotaExceededError");
++    }
++    setItem.call(this, name, value);
++  });
++  localStorage.removeItem(COMPOSER_DRAFT_STORAGE_KEY);
++  uploads.fail();
++  await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
++  expect(refused).toHaveBeenCalled();
++  // At once: nothing else of this page may happen before it is closed.
++  expect(String(savedDrafts())).toContain("too much for the storage");
++});
++
++// These two come last: the uploads of their closed page hang on and keep the queue full.
++it("offers a message whose files were still uploading when the next text was typed", async () => {
++  const thread = threadWithHistory("wait-upload-newer", 1);
++  using _environment = installFakeEnvironment([thread], hangingLine);
++  using _uploads = hangingUploads();
++  {
++    await using _app = await openApp(pathOf(thread));
++    await sendWhileUploading(thread, "sent with files", "begun since");
++  }
++  expect(sentMessages()).toEqual([]);
++
++  await reloadPage();
++  await using _app = await openApp(pathOf(thread));
++  await expect.element(page.getByText("Message not sent")).toBeVisible();
++  await expect
++    .element(page.getByText(/Some attachments were not restored: shot\.png, notes\.txt$/))
++    .toBeVisible();
++  await expect.element(editor).toHaveTextContent("begun since");
++  using copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
++  await page.getByText("Copy message", { exact: true }).click();
++  expect(copy).toHaveBeenCalledWith(expect.stringContaining("sent with files"));
++  await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
++});
++
++it("shows a message whose files were still uploading in its field again, and only there", async () => {
++  const thread = threadWithHistory("wait-upload-field", 1);
++  using _environment = installFakeEnvironment([thread], hangingLine);
++  using _uploads = hangingUploads();
++  {
++    await using _app = await openApp(pathOf(thread));
++    await sendWhileUploading(thread, "sent with files");
++    expect(waitingKeys()).toHaveLength(1);
++  }
++
++  await reloadPage();
++  // Without asking the server, which may still hang.
++  await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
++  await using _app = await openApp(pathOf(thread));
++  await vi.waitFor(() => expect(editor.element().textContent).toContain("sent with files"));
++  expect([picturesOf(thread), filesOf(thread)]).toEqual([["shot.png"], ["notes.txt"]]);
++  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
++  await expect.element(page.getByText("Message not sent")).not.toBeInTheDocument();
++});
+diff --git a/apps/web/src/state/waitingMessages.ts b/apps/web/src/state/waitingMessages.ts
+index b194bd6fbf3204858e2e50e49ac95a6f37b36052..174758dc3fa24f57e5b96d8dc8a9964f2f843192 100644
+--- a/apps/web/src/state/waitingMessages.ts
++++ b/apps/web/src/state/waitingMessages.ts
+@@ -5,5 +5,4 @@ import type { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/base
+ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+ import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
+-import * as Effect from "effect/Effect";
+ import * as Option from "effect/Option";
+ import type * as Atom from "effect/reactivity/Atom";
+@@ -23,11 +22,13 @@ import {
+   resolveComposerDraftKey,
+   restoreFailedDraftThread,
++  saveDraftsNow,
+   useComposerDraftStore,
+ } from "../composerDraftStore";
+ import { writeTextToClipboard } from "../hooks/useCopyToClipboard";
+ import { keepPicturesWithoutBytes, recordEveryPicture } from "../lib/keptPictures";
++import { NOT_CONTENT, sentContentOf } from "../lib/otherTabsDraft";
++import { WAITING_KEY_PREFIX as KEY_PREFIX } from "../lib/waitingDrafts";
+ import { appAtomRegistry } from "../rpc/atomRegistry";
+ 
+-const KEY_PREFIX = "t3code:waiting-message:v1:";
+ const KEEP_MS = 30 * 24 * 60 * 60_000;
+ const LATE_ARRIVAL_MS = 2 * 60_000;
+@@ -39,17 +40,13 @@ const RELOAD_MS = 10_000;
+ /** Characters that all waiting messages together may hold before a new one loses its pictures. */
+ const MAX_WITH_PICTURES = 1_000_000;
+-const NOT_CONTENT = new Set([
+-  "modelSelectionByProvider",
+-  "activeProvider",
+-  "modelSelectionExplicit",
+-  "runtimeMode",
+-  "interactionMode",
+-  "previewUrl",
+-  "persistedAttachments",
+-  "nonPersistedImageIds",
+-  "movedFromDraftKey",
+-]);
+-/** Bytes, and where an upload went. Two tabs with the same message differ in them. */
+-const STORED_WITH_CONTENT = new Set(["dataUrl", "screenshot", "attachmentId", "environmentId"]);
++/**
++ * Stands in a message's place for a moment before that goes, when a field shows the message again.
++ * One that just goes was answered. It is shorter than any message, so full storage takes it too.
++ */
++const BACK = JSON.stringify({ back: true });
++/** Messages that a field of this page shows again. Another tab that writes one down did not send it. */
++const shownAgain = new Set<MessageId>();
++/** Sends of this page that have not ended, by the field that a failed one comes back to. */
++const ownSends = new Map<string, Promise<void>>();
+ 
+ type SavedDraft = ReturnType<typeof partializeComposerDraftStoreState>["draftsByThreadKey"][string];
+@@ -106,4 +103,19 @@ function forgetWaitingMessage(messageId: MessageId): void {
+ }
+ 
++/** The message is in its field again, here and in every other tab whose field is empty. */
++function leaveToField(messageId: MessageId): void {
++  shownAgain.add(messageId);
++  // The saved draft has it before its entry goes. An older text there would pass for a newer one.
++  const saved = saveDraftsNow() === "saved";
++  try {
++    localStorage.setItem(KEY_PREFIX + messageId, BACK);
++  } catch {
++    // The other tabs stay as they are.
++  }
++  forgetWaitingMessage(messageId);
++  // Full storage has room again without the entry.
++  if (!saved) saveDraftsNow();
++}
++
+ function savedFormOf(
+   state: ReturnType<typeof readDrafts>,
+@@ -189,5 +201,60 @@ function makeSignal<T = void>() {
+ }
+ 
+-/** Keeps what the composer sends in storage from the moment it leaves until the server answers. */
++/**
++ * Writes down what Enter just took out of the composer: the next text takes its place in the saved
++ * draft while its files upload. A page that finds both knows that it never left. The returned
++ * function ends that, for a failed message only once its field changes if another tab saved over it.
++ */
++export function keepFromEnter(
++  messageId: MessageId,
++  threadRef: ScopedThreadRef,
++  threadStateAtom: ThreadStateAtom,
++): () => void {
++  const ended = makeSignal();
++  // Before other tabs hear of the message: they wait for this one to let go of it.
++  void holdMessage(messageId, () => ended.given);
++  saveWaitingMessage(messageId, threadRef, appAtomRegistry.get(threadStateAtom(threadRef)));
++  const field = resolveComposerDraftKey(readDrafts(), threadRef) ?? composerTargetKey(threadRef);
++  const over = makeSignal();
++  ownSends.set(field, over.given);
++  return () => {
++    ownSends.delete(field);
++    over.give();
++    const waiting = readWaitingMessage(KEY_PREFIX + messageId);
++    if (waiting !== null && showsMessage(waiting)) {
++      if (isSavedOver(waiting)) return void forgetOnceChanged(waiting).then(ended.give);
++      leaveToField(messageId);
++    } else forgetWaitingMessage(messageId);
++    ended.give();
++  };
++}
++
++/**
++ * Keeps a message written down for as long as its field shows it. That is no edit of this tab, nor
++ * is a file of it that is uploaded again: what another tab saved in its place stays.
++ */
++async function forgetOnceChanged(waiting: WaitingMessage): Promise<void> {
++  const { draftKey, messageId } = waiting;
++  const changed = makeSignal();
++  let seen: unknown = null;
++  const look = () => {
++    const state = readDrafts();
++    if (state.draftsByThreadKey[draftKey] === seen) return;
++    seen = state.draftsByThreadKey[draftKey];
++    if (!showsMessage(waiting)) return changed.give();
++    const now = partializeComposerDraftStoreState(state).draftsByThreadKey[draftKey];
++    changeSavedDrafts((saved) => ({
++      ...saved,
++      draftsByThreadKey: withEntry(saved.draftsByThreadKey, draftKey, now),
++    }));
++  };
++  const stop = useComposerDraftStore.subscribe(look);
++  look();
++  await changed.given;
++  stop();
++  forgetWaitingMessage(messageId);
++}
++
++/** Writes the message down again when it leaves, and only then lets go of its saved draft. */
+ export function keepUntilAnswered<
+   W extends {
+@@ -208,31 +275,19 @@ export function keepUntilAnswered<
+       if (onSent === undefined) return command.run(registry, target);
+       const threadRef = scopeThreadRef(target.environmentId, threadId);
+-      const answered = makeSignal();
+-      return command
+-        .run(registry, {
+-          ...target,
+-          input: {
+-            ...target.input,
+-            onSent: () => {
+-              // Before other tabs hear of the message: they wait for this one to let go of it.
+-              void holdMessage(message.messageId, () => answered.given);
+-              const written = saveWaitingMessage(
+-                message.messageId,
+-                threadRef,
+-                registry.get(threadStateAtom(threadRef)),
+-              );
+-              // Storage that refuses it leaves the message to the saved draft until the answer.
+-              if (written) onSent();
+-            },
++      return command.run(registry, {
++        ...target,
++        input: {
++          ...target.input,
++          onSent: () => {
++            const written = saveWaitingMessage(
++              message.messageId,
++              threadRef,
++              registry.get(threadStateAtom(threadRef)),
++            );
++            // Storage that refuses it leaves the message to the saved draft until the answer.
++            if (written) onSent();
+           },
+-        } as W)
+-        .pipe(
+-          Effect.ensuring(
+-            Effect.sync(() => {
+-              forgetWaitingMessage(message.messageId);
+-              answered.give();
+-            }),
+-          ),
+-        );
++        },
++      } as W);
+     },
+   };
+@@ -240,7 +295,8 @@ export function keepUntilAnswered<
+ 
+ /**
+- * The same for a text that starts one thread per model. `starting` goes with each start and `done`
+- * with each model that is through, also one that was skipped. `sent` ends once every start is
+- * written down. Storage that refuses that leaves the text to the saved draft until `answered`.
++ * Keeps a text that starts one thread per model in storage until the server answers. `starting`
++ * goes with each start and `done` with each model that is through, also one that was skipped.
++ * `sent` ends once every start is written down. Storage that refuses that leaves the text to the
++ * saved draft until `answered`.
+  */
+ export function keepFanoutUntilAnswered<Model>(
+@@ -420,5 +476,9 @@ async function takeBackOnArrival(
+     );
+   const over = makeSignal();
+-  const timer = setTimeout(over.give, LATE_ARRIVAL_MS);
++  let timer: ReturnType<typeof setTimeout> | undefined;
++  // While the server is away nothing can arrive, so the time starts with its first answer.
++  void nextAnswer(waiting, threadStateAtom, () => true, over.given).then((answer) => {
++    if (answer !== null) timer = setTimeout(over.give, LATE_ARRIVAL_MS);
++  });
+   const stop = useComposerDraftStore.subscribe(() => {
+     if (findGiven() === undefined) over.give();
+@@ -430,4 +490,5 @@ async function takeBackOnArrival(
+     over.given,
+   );
++  over.give();
+   clearTimeout(timer);
+   stop();
+@@ -436,4 +497,7 @@ async function takeBackOnArrival(
+ }
+ 
++const isDraft = ({ draftKey }: WaitingMessage) =>
++  readDrafts().draftThreadsByThreadKey[draftKey] !== undefined;
++
+ /**
+  * Offers the text for copying until the person copied it, closed the notice, or it arrived. A notice
+@@ -444,7 +508,18 @@ async function offerCopy(
+   threadStateAtom: ThreadStateAtom,
+   answer: Answer,
++  inField: boolean,
+ ): Promise<Answer | null> {
++  // A new thread that is not there was never made. Its draft is open, with something newer in it.
++  const told = answer === "no-thread" && isDraft(waiting) ? "missing" : answer;
+   const text = waiting.draft.prompt;
+   const m = await getMessages();
++  const names = [...waiting.draft.attachments, ...(waiting.draft.files ?? [])].map(
++    ({ name }) => name,
++  );
++  // The copy has the text alone.
++  const withoutFiles =
++    names.length > 0 && !inField
++      ? `${m(msg("Some attachments were not restored"))}: ${names.join(", ")}`
++      : "";
+   const closed = makeSignal();
+   const toastId = toastManager.add({
+@@ -452,13 +527,17 @@ async function offerCopy(
+       type: "error",
+       title:
+-        answer === "missing" || answer === "archived"
++        told === "missing" || told === "archived"
+           ? m(msg("Message not sent"))
+           : m(msg("Message may not have been sent")),
+-      description:
+-        answer === "no-thread"
++      description: [
++        told === "no-thread"
+           ? [m(msg("This thread is no longer available")), text.trim()].filter(Boolean).join(": ")
+-          : answer === "missing"
++          : told === "missing"
+             ? m(msg("Your new draft was kept. Copy the failed message to send it again."))
+             : text,
++        withoutFiles,
++      ]
++        .filter(Boolean)
++        .join(" "),
+       timeout: 0,
+       data: { hideCopyButton: true },
+@@ -498,9 +577,15 @@ async function giveBack(messageId: MessageId, threadStateAtom: ThreadStateAtom):
+   const waiting = readWaitingMessage(KEY_PREFIX + messageId);
+   if (waiting === null) return;
++  // It never left, and its field has it from the saved draft. Of several starts some may have left.
++  if (!waiting.starts && showsMessage(waiting)) {
++    // Another tab may have saved over it since this one loaded it.
++    return isSavedOver(waiting) ? forgetOnceChanged(waiting) : leaveToField(messageId);
++  }
+   let answer = await nextAnswer(waiting, threadStateAtom, () => true);
+   while (answer !== null && answer !== "arrived") {
+-    const isDraft = readDrafts().draftThreadsByThreadKey[waiting.draftKey] !== undefined;
++    // A message of this page that fails now needs the field, and would be in its notice alone.
++    await ownSends.get(waiting.draftKey);
+     const target =
+-      answer === "missing" || answer === "archived" || (answer === "no-thread" && isDraft)
++      answer === "missing" || answer === "archived" || (answer === "no-thread" && isDraft(waiting))
+         ? putBack(waiting)
+         : null;
+@@ -508,25 +593,51 @@ async function giveBack(messageId: MessageId, threadStateAtom: ThreadStateAtom):
+       void takeBackOnArrival(waiting, threadStateAtom, target);
+       // Its field keeps it from here on. A reload while the notice stands must not put it back again.
+-      forgetWaitingMessage(messageId);
++      leaveToField(messageId);
+       if (answer !== "archived") return;
+     }
+-    answer = await offerCopy(waiting, threadStateAtom, answer);
++    answer = await offerCopy(waiting, threadStateAtom, answer, target !== null);
+   }
+   forgetWaitingMessage(messageId);
+ }
+ 
+-/** What was sent, however its pictures and files are stored. */
+-function sentContentOf(draft: SavedDraft | undefined): string {
+-  return JSON.stringify(draft, (key, value: unknown) =>
+-    NOT_CONTENT.has(key) || STORED_WITH_CONTENT.has(key) ? undefined : value,
++/**
++ * Whether another tab saved a text of its own over a message that is back in its field. This tab
++ * takes the field for unchanged, so where nothing is stored any more, its next save has to write it.
++ */
++function isSavedOver({ draftKey }: WaitingMessage): boolean {
++  let savedOver = false;
++  try {
++    changeSavedDrafts((saved) => {
++      const { [draftKey]: before, ...others } = saved.draftsByThreadKey;
++      const stored = readStoredComposerDraftState()?.draftsByThreadKey[draftKey];
++      if (!stored || !persistedComposerDraftHasUserContent(stored)) {
++        return { ...saved, draftsByThreadKey: others };
++      }
++      savedOver = sentContentOf(stored) !== sentContentOf(before);
++      return saved;
++    });
++  } catch {
++    // What cannot be read may be there.
++    return true;
++  }
++  return savedOver;
++}
++
++/** Whether the message's field shows exactly what was sent. */
++function showsMessage({ draft, draftKey }: WaitingMessage): boolean {
++  const state = readDrafts();
++  const shown = state.draftsByThreadKey[draftKey];
++  return (
++    shown !== undefined &&
++    composerDraftHasUserContent(shown) &&
++    sentContentOf(savedFormOf(state, draftKey, shown)) === sentContentOf(draft)
+   );
+ }
+ 
+ /**
+- * Empties a field whose text another tab sent. That is no edit of this tab: its next save must not
+- * take away what the other tab has typed or put back there since.
++ * Takes a field that follows another tab for saved. That is no edit of this tab: its next save must
++ * not take away what the other tab has typed or put back there since.
+  */
+-function clearFieldSentElsewhere(target: ComposerThreadTarget, key: string): void {
+-  readDrafts().clearComposerContent(target);
++function takeFieldForSaved(key: string): void {
+   const now = partializeComposerDraftStoreState(readDrafts());
+   changeSavedDrafts((saved) => ({
+@@ -563,26 +674,57 @@ async function giveBackOnceClosed(
+ }
+ 
++/**
++ * Another tab shows a message again that it could not send, and the next text typed in an empty
++ * field here would be saved over it. So it is shown here too, unless the thread has it by now.
++ */
++function showAgain(waiting: WaitingMessage, threadStateAtom: ThreadStateAtom, reloadMs: number) {
++  const { draftKey, messageId, threadRef } = waiting;
++  // A new thread's draft that this tab does not know has no field here.
++  if (!isDraft(waiting) && draftKey !== composerTargetKey(threadRef)) return;
++  if (showsMessage(waiting)) return void shownAgain.add(messageId);
++  if (answerOf(appAtomRegistry.get(threadStateAtom(threadRef)), waiting) === "arrived") return;
++  const target = ownSends.has(draftKey) ? null : putBack(waiting);
++  if (target !== null) {
++    shownAgain.add(messageId);
++    takeFieldForSaved(draftKey);
++    void takeBackOnArrival(waiting, threadStateAtom, target);
++    return;
++  }
++  // Something newer stands here, or was just sent and may come back, and will be saved over it. The
++  // tabs that show the message see this and hold it while they do. After them it is given back here.
++  try {
++    localStorage.setItem(KEY_PREFIX + messageId, JSON.stringify(waiting));
++  } catch {
++    return;
++  }
++  void giveBackOnceClosed(messageId, threadStateAtom, reloadMs);
++}
++
+ /**
+  * A second tab that shows the same unsent text would send it again. When another tab sends exactly
+  * what stands in a field here, the field is emptied. Should that tab close before the answer, the
+- * message is given back here, as on page start. Without locks nobody can tell, so the text stays.
++ * message is given back here, as on page start, and at once when that tab could not send it.
++ * Without locks nobody can tell, so the text stays.
+  */
+ function followOtherTabs(threadStateAtom: ThreadStateAtom, reloadMs: number): void {
+-  window.addEventListener("storage", ({ key, newValue }) => {
++  window.addEventListener("storage", ({ key, newValue, oldValue }) => {
+     if (!key?.startsWith(KEY_PREFIX) || newValue === null || !navigator.locks) return;
++    if (newValue === BACK) {
++      if (oldValue !== null) showAgain(JSON.parse(oldValue), threadStateAtom, reloadMs);
++      return;
++    }
++    // It is written again when it leaves. By then the same words may be typed here anew.
++    if (oldValue !== null) return;
+     // Not what stands there now: a quick answer has taken it away again.
+-    const { draft, draftKey, messageId, threadRef } = JSON.parse(newValue) as WaitingMessage;
+-    const state = readDrafts();
+-    const shown = state.draftsByThreadKey[draftKey];
+-    const target = state.draftThreadsByThreadKey[draftKey] ? DraftId.make(draftKey) : threadRef;
+-    if (
+-      !shown ||
+-      !composerDraftHasUserContent(shown) ||
+-      hasPendingKeys(composerTargetKey(target)) ||
+-      sentContentOf(savedFormOf(state, draftKey, shown)) !== sentContentOf(draft)
+-    ) {
++    const waiting = JSON.parse(newValue) as WaitingMessage;
++    const { draftKey, messageId, threadRef } = waiting;
++    if (shownAgain.has(messageId)) {
++      void holdMessage(messageId, () => forgetOnceChanged(waiting));
+       return;
+     }
+-    clearFieldSentElsewhere(target, draftKey);
++    const target = isDraft(waiting) ? DraftId.make(draftKey) : threadRef;
++    if (hasPendingKeys(composerTargetKey(target)) || !showsMessage(waiting)) return;
++    readDrafts().clearComposerContent(target);
++    takeFieldForSaved(draftKey);
+     void giveBackOnceClosed(messageId, threadStateAtom, reloadMs);
+   });
+@@ -595,4 +737,6 @@ export function restoreWaitingMessages(
+ ): void {
+   followOtherTabs(threadStateAtom, reloadMs);
++  // What was on its way ended with the page before.
++  ownSends.clear();
+   let keys: string[];
+   try {
+diff --git a/apps/web/src/state/waitingSecondTab.browser.test.tsx b/apps/web/src/state/waitingSecondTab.browser.test.tsx
+index a99198f605f1b3b8220629848acbcfa467f4c61b..4556bc2c3145429ecc04cf67f082aabdebebaaf6 100644
+--- a/apps/web/src/state/waitingSecondTab.browser.test.tsx
++++ b/apps/web/src/state/waitingSecondTab.browser.test.tsx
+@@ -4,10 +4,12 @@ import {
+   scopeThreadRef,
+ } from "@t3tools/client-runtime/environment";
+-import { ThreadId } from "@t3tools/contracts/baseSchemas";
++import { EventId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+ import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
+ import { WS_METHODS } from "@t3tools/contracts/rpc";
+ import type * as Context from "effect/Context";
+ import * as Effect from "effect/Effect";
++import * as Option from "effect/Option";
+ import * as Stream from "effect/Stream";
++import * as Atom from "effect/reactivity/Atom";
+ import { expect, it, vi } from "vite-plus/test";
+ import { cdp, page, userEvent } from "vite-plus/test/browser";
+@@ -27,4 +29,6 @@ import {
+   dispatchedCommands,
+   installFakeEnvironment,
++  pushThreadEvent,
++  rejectPendingCommand,
+   threadWithHistory,
+   type FakeDriver,
+@@ -32,4 +36,6 @@ import {
+ } from "../../test/fakeEnvironment";
+ import { openApp } from "../../test/openApp";
++import { appAtomRegistry } from "~/rpc/atomRegistry";
++import { emptyDataUrl, keepPicture } from "~/lib/keptPictures";
+ import { environmentThreadDetails } from "./threads";
+ import { restoreWaitingMessages } from "./waitingMessages";
+@@ -136,4 +142,11 @@ async function sentElsewhere(
+   saveNow();
+   const drafts = savedDrafts();
++  await becomeSecondTab(unsent);
++  expect(draft()?.prompt).toContain(text);
++  return { key, entry, drafts };
++}
++
++/** From here on this page is one that loaded what was stored before the message was sent. */
++async function becomeSecondTab(unsent: ReadonlyArray<[string, string]>) {
+   localStorage.clear();
+   for (const [name, value] of unsent) localStorage.setItem(name, value);
+@@ -141,8 +154,15 @@ async function sentElsewhere(
+   useComposerDraftStore.setState((state) => ({ ...state }));
+   saveNow();
+-  expect(draft()?.prompt).toContain(text);
+-  // What the app does once when it starts.
+-  restoreWaitingMessages(environmentThreadDetails.stateAtom, RELOAD_MS);
+-  return { key, entry, drafts };
++  startPage();
++}
++
++let closePage = () => {};
++/** What the app does once when it starts. The page before it is closed and hears nothing any more. */
++function startPage(threadStateAtom = environmentThreadDetails.stateAtom) {
++  closePage();
++  using listen = vi.spyOn(window, "addEventListener");
++  restoreWaitingMessages(threadStateAtom, RELOAD_MS);
++  const [, heard] = listen.mock.calls.find(([name]) => name === "storage")!;
++  closePage = () => window.removeEventListener("storage", heard);
+ }
+ 
+@@ -178,7 +198,92 @@ async function openOtherTab(key: string) {
+     });
+   });
+-  return { storage, close: () => frame.remove() };
++  /** What this tab hears of messages, in order. */
++  const heard: Array<[string | null, string | null]> = [];
++  frame.contentWindow!.addEventListener("storage", ({ key: name, newValue, oldValue }) => {
++    if (name?.startsWith("t3code:waiting-message:")) heard.push([oldValue, newValue]);
++  });
++  return { storage, heard, close: () => frame.remove() };
++}
++
++/**
++ * Sends for real while the upload fails, and gives what the other tabs hear of it, step by step.
++ * Then this page is the second tab, and `begin` and `fail` do the same steps from the first one.
++ */
++async function failedElsewhere(
++  thread: FakeThread,
++  text: string,
++  whileOpen?: (other: Awaited<ReturnType<typeof openOtherTab>>, key: string) => Promise<void>,
++) {
++  let fail!: () => void;
++  const failed = new Promise<void>((resolve) => {
++    fail = resolve;
++  });
++  const uploads = answerRpc(WS_METHODS.attachmentsCreateUploadUrl, () =>
++    Effect.flatMap(
++      Effect.promise(() => failed),
++      () => Effect.die("No upload."),
++    ),
++  );
++  const listener = await openOtherTab("nobody holds this");
++  let unsent: ReadonlyArray<[string, string]>;
++  let sentKey: string;
++  {
++    await using _app = await openApp(inThread(thread).path);
++    await expect.element(page.getByText(inThread(thread).ready).first()).toBeVisible();
++    await pastePicture(thread);
++    await type(text);
++    await vi.waitFor(() => expect(draftOf(thread)?.persistedAttachments).toHaveLength(1));
++    saveNow();
++    unsent = Object.entries({ ...localStorage });
++    await userEvent.keyboard("{Enter}");
++    await vi.waitFor(() => expect(listener.heard).toHaveLength(1));
++    sentKey = waitingKeys()[0]!;
++    fail();
++    await vi.waitFor(() => expect(draftOf(thread)?.prompt).toContain(text));
++    await vi.waitFor(() => expect(listener.heard.at(-1)?.[1]).toBeNull());
++    await whileOpen?.(listener, sentKey);
++  }
++  listener.close();
++  // This page remembers its own messages, so the one of the first tab gets another name.
++  const messageId = `${sentKey.split(":").at(-1)!}-there`;
++  const renamed = (value: string) => value.replaceAll(sentKey.split(":").at(-1)!, messageId);
++  const [first, ...rest] = listener.heard.map(([, value]) => value && renamed(value));
++  const key = renamed(sentKey);
++  await becomeSecondTab(unsent);
++  return {
++    key,
++    messageId,
++    entry: first!,
++    fail: (storage: Storage) => {
++      for (const value of rest) {
++        if (value === null) storage.removeItem(key);
++        else storage.setItem(key, value);
++      }
++    },
++    [Symbol.dispose]: () => uploads[Symbol.dispose](),
++  };
+ }
+ 
++/** Here again at once: the first tab is still open, and nobody waits for a server. */
++const expectShownAgain = (thread: FakeThread, text: string) =>
++  vi.waitFor(() => expect(draftOf(thread)?.prompt ?? "").toContain(text), { timeout: 4_000 });
++
++/** Resolves once this page has heard that the message's entry is gone. */
++const heardThatItWent = (key: string) =>
++  new Promise<void>((resolve) => {
++    const look = (event: StorageEvent) => {
++      if (event.key !== key || event.newValue !== null) return;
++      window.removeEventListener("storage", look);
++      resolve();
++    };
++    window.addEventListener("storage", look);
++  });
++
++/** What the other tabs hear when a message is back in a field, which an answered one never says. */
++const shownAgain = (entry: string) => [
++  [entry, JSON.stringify({ back: true })],
++  [JSON.stringify({ back: true }), null],
++];
++
+ /** The notice comes, and no save of this tab until then takes the other text away. */
+ async function expectNoticeAndSaved(newer: string) {
+@@ -212,8 +317,333 @@ it("empties the field when another tab sends what stands there, and gives it bac
+   expect(waitingKeys()).toEqual([key]);
+ 
++  const thirdTab = await openOtherTab("nobody holds this");
++  const savedBefore: string[] = [];
++  const { setItem } = Storage.prototype;
++  using _storage = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
++    this: Storage,
++    name,
++    value,
++  ) {
++    if (name === key) savedBefore.push(savedDrafts());
++    setItem.call(this, name, value);
++  });
+   otherTab.close();
+   await expect.element(editor).toHaveTextContent("sent in the first tab");
+   expect(picturesOf(thread)).toEqual(["shot.png"]);
+   await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
++  expect(savedBefore).toEqual([expect.stringContaining("sent in the first tab")]);
++  // It was emptied as well.
++  await vi.waitFor(() => expect(thirdTab.heard).toEqual(shownAgain(entry)));
++  thirdTab.close();
++});
++
++it("shows a message again as soon as the other tab could not send it, and never loses it", async () => {
++  const thread = threadWithHistory("tab-failed", 1);
++  using _environment = installFakeEnvironment([thread], hangingLine);
++  using there = await failedElsewhere(thread, "not sent over there");
++  await using _app = await openApp(inThread(thread).path);
++  await expect.element(editor).toHaveTextContent("not sent over there");
++  const otherTab = await openOtherTab(there.key);
++  otherTab.storage.setItem(there.key, there.entry);
++  await expect.element(editor).toHaveTextContent("");
++
++  there.fail(otherTab.storage);
++  await expectShownAgain(thread, "not sent over there");
++  await expect.element(editor).toHaveTextContent("not sent over there");
++  expect(picturesOf(thread)).toEqual(["shot.png"]);
++  // That was no edit here, so what the other tab goes on typing stays saved.
++  const before = savedDrafts();
++  otherTab.storage.setItem(COMPOSER_DRAFT_STORAGE_KEY, draftsWith(thread, "goes on over there"));
++  await vi.waitFor(() => expect(savedDrafts()).toContain("goes on over there"));
++  saveNow();
++  expect(savedDrafts()).toContain("goes on over there");
++  otherTab.storage.setItem(COMPOSER_DRAFT_STORAGE_KEY, before);
++  await vi.waitFor(() => expect(savedDrafts()).toBe(before));
++
++  // What destroyed it: the next letters typed here, and then the other tab is reloaded or closed.
++  otherTab.close();
++  await userEvent.click(editor);
++  await userEvent.keyboard("{End}");
++  await cdp().send("Input.insertText", { text: " and another thought" });
++  await vi.waitFor(() => expect(draftOf(thread)?.prompt).toContain("another thought"));
++  saveNow();
++  for (const part of ["not sent over there", "another thought", "shot.png"]) {
++    expect(savedDrafts()).toContain(part);
++  }
++  expect(dispatchedCommands().filter(({ type }) => type === "message.dispatch")).toEqual([]);
++});
++
++it("brings back a picture too large for the saved draft with the message", async () => {
++  const thread = threadWithHistory("tab-failed-large", 1);
++  using _environment = installFakeEnvironment([thread], hangingLine);
++  using there = await failedElsewhere(thread, "look at the large one");
++  await using _app = await openApp(inThread(thread).path);
++  await expect.element(editor).toHaveTextContent("look at the large one");
++  const [image] = draftOf(thread)!.images;
++  expect(await keepPicture(image!)).toBe(true);
++  const otherTab = await openOtherTab(there.key);
++  const waiting = JSON.parse(there.entry);
++  waiting.draft.attachments[0].dataUrl = emptyDataUrl("image/png");
++  otherTab.storage.setItem(there.key, JSON.stringify(waiting));
++  await expect.element(editor).toHaveTextContent("");
++  there.fail(otherTab.storage);
++  await expectShownAgain(thread, "look at the large one");
++  await vi.waitFor(() => expect(draftOf(thread)!.images[0]?.file.size).toBe(image!.sizeBytes));
++  otherTab.close();
++});
++
++it("stays empty when the message was answered, though the saved draft still has it", async () => {
++  const thread = threadWithHistory("tab-answered", 1);
++  using _environment = installFakeEnvironment([thread], hangingLine);
++  const { key, entry } = await sentElsewhere(inThread(thread), "answered at once");
++  await using _app = await openApp(inThread(thread).path);
++  await expect.element(editor).toHaveTextContent("answered at once");
++  const otherTab = await openOtherTab(key);
++  otherTab.storage.setItem(key, entry);
++  await expect.element(editor).toHaveTextContent("");
++  expect(savedDrafts()).toContain("answered at once");
++
++  const went = heardThatItWent(key);
++  otherTab.storage.setItem(key, JSON.stringify({ ...JSON.parse(entry), sentAt: 1 }));
++  otherTab.storage.removeItem(key);
++  await went;
++  expect(draftOf(thread)?.prompt ?? "").toBe("");
++  otherTab.close();
++});
++
++it("stays empty when the thread has the message and only its answer was lost", async () => {
++  const thread = threadWithHistory("tab-arrived", 1);
++  using _environment = installFakeEnvironment([thread], hangingLine);
++  using there = await failedElsewhere(thread, "there after all");
++  await using _app = await openApp(inThread(thread).path);
++  await expect.element(editor).toHaveTextContent("there after all");
++  const otherTab = await openOtherTab(there.key);
++  otherTab.storage.setItem(there.key, there.entry);
++  await expect.element(editor).toHaveTextContent("");
++  const item = thread.items[0]!;
++  pushThreadEvent({
++    id: EventId.make("event-there"),
++    type: "turn-item.updated",
++    threadId: thread.id,
++    occurredAt: item.updatedAt,
++    payload: {
++      ...item,
++      id: TurnItemId.make("item-there"),
++      messageId: there.messageId,
++      text: "the server has it",
++      ordinal: 9,
++    },
++  } as never);
++  await expect.element(page.getByText("the server has it")).toBeVisible();
++
++  const went = heardThatItWent(there.key);
++  there.fail(otherTab.storage);
++  await went;
++  expect(draftOf(thread)?.prompt ?? "").toBe("");
++  expect(waitingKeys()).toEqual([]);
++  otherTab.close();
++});
++
++it("keeps what was typed here meanwhile, and the failed message too", async () => {
++  const thread = threadWithHistory("tab-failed-typed", 1);
++  using _environment = installFakeEnvironment([thread], hangingLine);
++  using there = await failedElsewhere(thread, "not sent over there");
++  await using _app = await openApp(inThread(thread).path);
++  await expect.element(editor).toHaveTextContent("not sent over there");
++  const otherTab = await openOtherTab(there.key);
++  otherTab.storage.setItem(there.key, there.entry);
++  await expect.element(editor).toHaveTextContent("");
++
++  // Somebody who goes on typing has saved nothing yet when it fails.
++  useComposerDraftStore.getState().setPrompt(refOf(thread), "begun here since");
++  const went = heardThatItWent(there.key);
++  there.fail(otherTab.storage);
++  await went;
++  expect(draftOf(thread)?.prompt).toBe("begun here since");
++  expect(localStorage.getItem(there.key)).toBe(there.entry);
++
++  otherTab.close();
++  await expectNoticeAndSaved("begun here since");
++  expect(draftOf(thread)?.prompt).toBe("begun here since");
++  using copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
++  await page.getByText("Copy message", { exact: true }).click();
++  expect(copy).toHaveBeenCalledWith("not sent over there");
++  await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
++});
++
++it.each([
++  ["fails", "own-send-back"],
++  ["is closed", "own-send-closed"],
++])("keeps a message of its own that is refused after the one of a tab that %s", async (end, id) => {
++  const thread = threadWithHistory(id, 1);
++  using _environment = installFakeEnvironment([thread], hangingLine);
++  using there = await failedElsewhere(thread, "not sent over there");
++  await using _app = await openApp(inThread(thread).path);
++  await expect.element(editor).toHaveTextContent("not sent over there");
++  const otherTab = await openOtherTab(there.key);
++  otherTab.storage.setItem(there.key, there.entry);
++  await expect.element(editor).toHaveTextContent("");
++  await type("sent from here");
++  await userEvent.keyboard("{Enter}");
++  await vi.waitFor(inThread(thread).expectSent);
++  await expect.element(editor).toHaveTextContent("");
++
++  if (end === "fails") {
++    const went = heardThatItWent(there.key);
++    there.fail(otherTab.storage);
++    await went;
++  } else {
++    otherTab.close();
++    // The tab is not coming back: this one takes its message, and then keeps it for as long as its
++    // own is on its way.
++    let held = 0;
++    await vi.waitFor(
++      async () => {
++        const { held: locks } = await navigator.locks.query();
++        held = locks?.some(({ name }) => name === there.key) ? held + 1 : 0;
++        expect(held > 3 || localStorage.getItem(there.key) === null).toBe(true);
++      },
++      { timeout: 8_000 },
++    );
++  }
++  expect(draftOf(thread)?.prompt ?? "").toBe("");
++  expect(localStorage.getItem(there.key)).toBe(there.entry);
++
++  await rejectPendingCommand("The message was refused.");
++  await expectShownAgain(thread, "sent from here");
++  saveNow();
++  // What a reload finds.
++  const stored = JSON.stringify({ ...localStorage });
++  expect(stored).toContain("sent from here");
++  expect(stored).toContain("not sent over there");
++  otherTab.close();
++  await vi.waitFor(() => expect(page.getByText("Message not sent").query()).not.toBeNull(), {
++    timeout: 8_000,
++  });
++  expect(draftOf(thread)?.prompt).toBe("sent from here");
++  for (const key of waitingKeys()) localStorage.removeItem(key);
++});
++
++it("goes on showing a message that a third tab writes down again, and holds it after the first", async () => {
++  const thread = threadWithHistory("tab-third", 1);
++  using _environment = installFakeEnvironment([thread], hangingLine);
++  using there = await failedElsewhere(thread, "not sent over there");
++  await using _app = await openApp(inThread(thread).path);
++  await expect.element(editor).toHaveTextContent("not sent over there");
++  const firstTab = await openOtherTab(there.key);
++  firstTab.storage.setItem(there.key, there.entry);
++  await expect.element(editor).toHaveTextContent("");
++  there.fail(firstTab.storage);
++  await expectShownAgain(thread, "not sent over there");
++
++  const thirdTab = await openOtherTab("nobody holds this");
++  const heard = new Promise((resolve) =>
++    window.addEventListener("storage", resolve, { once: true }),
++  );
++  thirdTab.storage.setItem(there.key, there.entry);
++  await heard;
++  expect(draftOf(thread)?.prompt).toBe("not sent over there");
++
++  firstTab.close();
++  const holds = async () =>
++    (await navigator.locks.query()).held?.some(({ name }) => name === there.key) ?? false;
++  await vi.waitFor(async () => expect(await holds()).toBe(true));
++  expect(localStorage.getItem(there.key)).toBe(there.entry);
++  useComposerDraftStore.getState().setPrompt(refOf(thread), "changed here");
++  await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
++  thirdTab.close();
++});
++
++it("takes a message out again that the server turns out to have after a long time away", async () => {
++  const thread = threadWithHistory("tab-away", 1);
++  using _environment = installFakeEnvironment([thread], hangingLine);
++  using there = await failedElsewhere(thread, "there after all");
++  await using _app = await openApp(inThread(thread).path);
++  await expect.element(editor).toHaveTextContent("there after all");
++  const live = appAtomRegistry.get(environmentThreadDetails.stateAtom(refOf(thread)));
++  const away = Atom.make<typeof live>({ ...live, status: "synchronizing" });
++  startPage(() => away);
++  const otherTab = await openOtherTab(there.key);
++  otherTab.storage.setItem(there.key, there.entry);
++  await expect.element(editor).toHaveTextContent("");
++
++  const afterTwoMinutes: Array<() => void> = [];
++  const { setTimeout: startTimer } = window;
++  using _clock = vi
++    .spyOn(window, "setTimeout")
++    .mockImplementation(((handler: () => void, delay?: number, ...args: unknown[]) =>
++      delay === 2 * 60_000
++        ? afterTwoMinutes.push(handler)
++        : startTimer(handler, delay, ...args)) as typeof startTimer);
++  there.fail(otherTab.storage);
++  await expectShownAgain(thread, "there after all");
++  for (const passed of afterTwoMinutes) passed();
++  await expect.element(editor).toHaveTextContent("there after all");
++  appAtomRegistry.set(away, {
++    ...live,
++    data: Option.map(live.data, (data) => ({
++      ...data,
++      messages: [
++        ...data.messages,
++        { ...data.messages[0]!, id: there.messageId as never, role: "user" as const },
++      ],
++    })),
++  });
++  await vi.waitFor(() => expect(draftOf(thread)?.prompt ?? "").toBe(""), { timeout: 4_000 });
++  otherTab.close();
++  startPage();
++});
++
++it("holds its own failed message while another tab has something newer, until its field changes", async () => {
++  const thread = threadWithHistory("tab-failed-here", 1);
++  using _environment = installFakeEnvironment([thread], hangingLine);
++  using _there = await failedElsewhere(thread, "not sent here", async (otherTab, key) => {
++    const [, entry] = otherTab.heard[0]!;
++    otherTab.storage.setItem(key, entry!);
++    const holds = async () =>
++      (await navigator.locks.query()).held?.some(({ name }) => name === key) ?? false;
++    await vi.waitFor(async () => expect(await holds()).toBe(true));
++    // It is no message of another tab, so the field stays.
++    expect(draftOf(thread)?.prompt).toContain("not sent here");
++    expect(waitingKeys()).toEqual([key]);
++
++    useComposerDraftStore.getState().setPrompt(refOf(thread), "not sent here, changed");
++    await vi.waitFor(async () => expect(await holds()).toBe(false));
++    expect(waitingKeys()).toEqual([]);
++  });
++});
++
++it("tells the other tabs when a reload finds the message in its field, as it never left", async () => {
++  const thread = threadWithHistory("tab-never-left", 1);
++  using _environment = installFakeEnvironment([thread], hangingLine);
++  const { key, entry } = await sentElsewhere(inThread(thread), "never left");
++  const otherTab = await openOtherTab("nobody holds this");
++  localStorage.setItem(key, entry);
++  restoreWaitingMessages(environmentThreadDetails.stateAtom, RELOAD_MS);
++  await vi.waitFor(() => expect(otherTab.heard.slice(1)).toEqual(shownAgain(entry)));
++  expect(draftOf(thread)?.prompt).toContain("never left");
++  otherTab.close();
++});
++
++it("empties the field once for a message, not again when it leaves the other tab", async () => {
++  const thread = threadWithHistory("tab-again", 1);
++  using _environment = installFakeEnvironment([thread], hangingLine);
++  const { key, entry } = await sentElsewhere(inThread(thread), "yes");
++  await using _app = await openApp(inThread(thread).path);
++  await expect.element(editor).toHaveTextContent("yes");
++  const otherTab = await openOtherTab(key);
++  otherTab.storage.setItem(key, entry);
++  await expect.element(editor).toHaveTextContent("");
++
++  await type("yes");
++  const heard = new Promise<StorageEvent>((resolve) =>
++    window.addEventListener("storage", resolve, { once: true }),
++  );
++  const leaves = JSON.stringify({ ...JSON.parse(entry), sentAt: Number.MAX_SAFE_INTEGER });
++  otherTab.storage.setItem(key, leaves);
++  expect(await heard).toMatchObject({ key, oldValue: entry, newValue: leaves });
++  expect(draftOf(thread)?.prompt).toBe("yes");
++  otherTab.storage.removeItem(key);
++  otherTab.close();
+ });
+ 

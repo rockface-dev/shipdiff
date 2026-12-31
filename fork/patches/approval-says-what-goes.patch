@@ -1,0 +1,701 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 19:50:29 -0600
+Subject: [PATCH] server, web, mobile: a file change approval says what text
+ would be lost
+
+Intent: the card showed the agent's change and not what goes with it. Renaming a file onto one that exists wiped that file, and the card named only the two names. An agent that speaks ACP sends the old text as it knows it, and the card showed the lines between that and its new text: when a person had changed the file meanwhile, their lines were overwritten and stood nowhere on the card, and a line the agent claimed was there already was hidden the same way. The server now looks at the files when the request comes. A rename onto a file with text in it says that this text goes, for Codex and for ACP agents. For an ACP agent's edit the old text is looked for in the file. When it is not there, the card says that the file is not what the agent takes it for. When it is there, is more than half of the file and stands at its very beginning or end, the card says that the rest may be lost, since no agent tells whether it writes the whole file or only its passage. A file that cannot be read, is over 2 MB or would take long to search is said to be not compared, and so is what goes beyond 1,000 files, and so is an edit that also gives the file a new name. Line ends, blank lines at the end and an old text of blank lines alone do not count. The change itself is shown as before. The files are looked at once: what a person writes while the card waits is not seen. Codex and Claude compare an edit with the file themselves before they write.
+
+Kind: temporary. Goes when upstream compares a proposed change with the file. Needs approval-says-outside.patch.
+
+Upstream: none known.
+
+Check: packages/provider-acp/src/server/approvalLosses.test.ts and apps/server/src/orchestration-v2/approvalSaysWhatGoes.test.ts, with real files, and packages/client-runtime/src/state/approvalLosses.test.ts
+Fork-Patch: approval-says-what-goes.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/orchestration-v2/approvalFileChange.test.ts b/apps/server/src/orchestration-v2/approvalFileChange.test.ts
+index fc12469c8f355f810dfe81f84086bf5745ba9428..8a693fe226dbbed10c418dd7e8566d91ebbbec49 100644
+--- a/apps/server/src/orchestration-v2/approvalFileChange.test.ts
++++ b/apps/server/src/orchestration-v2/approvalFileChange.test.ts
+@@ -493,7 +493,7 @@ describe("a file change approval", () => {
+     assert.include(shown(second)?.text, "-a\n+b");
+     assert.equal(shown(second)?.note, "earlier");
+-    assert.isUndefined(shown(undefined));
+-    assert.isUndefined(shown(call("second")));
+-    assert.isUndefined(shown(second, "second"));
++    for (const missing of [shown(undefined), shown(call("second")), shown(second, "second")]) {
++      assert.isNotOk(missing?.text);
++    }
+   });
+ 
+@@ -540,8 +540,10 @@ describe("a file change approval", () => {
+     });
+     assert.deepEqual(shown({ newText: long }), tooLong);
+-    assert.deepEqual(shown({ oldText: long, newText: "one" }), tooLong);
++    // Nor can its old text be looked for in the file.
++    assert.deepEqual(shown({ oldText: long, newText: "one" }), { ...tooLong, disk: "unread" });
+     // Its texts are whole, but what was stored says that a part is left out: not shown, and not "too long".
+     const input = { TargetFile: path, TargetContent: "one", ReplacementContent: long };
+-    assert.isUndefined(shown({ oldText: "one", newText: "two" }, { rawInput: input }));
++    const omitted = shown({ oldText: "one", newText: "two" }, { rawInput: input });
++    assert.deepInclude(omitted, { text: "", note: "unshown" });
+   });
+ 
+diff --git a/apps/server/src/orchestration-v2/approvalFileChange.ts b/apps/server/src/orchestration-v2/approvalFileChange.ts
+index 78e4291ed0f41c5ea0e478d2201bb7bb99041e6a..9d1a0c646434340510107bf391b6226a5df489b4 100644
+--- a/apps/server/src/orchestration-v2/approvalFileChange.ts
++++ b/apps/server/src/orchestration-v2/approvalFileChange.ts
+@@ -161,5 +161,11 @@ export function codexApprovalFileChange(
+   return approvalOnDisk(
+     approvalFileChange(() => (changes.length === 0 ? undefined : codexLines(changes))),
+-    () => ({ touched: codexTouched(changes, grantRoot) }),
++    // Codex compares an edit with the file itself, when it writes.
++    () => ({
++      touched: codexTouched(changes, grantRoot),
++      moves: changes.flatMap(({ path: from, kind }) =>
++        kind.type === "update" && kind.move_path ? [{ from, to: kind.move_path }] : [],
++      ),
++    }),
+     folders,
+   );
+diff --git a/apps/server/src/orchestration-v2/approvalSaysWhatGoes.test.ts b/apps/server/src/orchestration-v2/approvalSaysWhatGoes.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..f37f3839621447398bd26375faa7bd9991c346f5
+--- /dev/null
++++ b/apps/server/src/orchestration-v2/approvalSaysWhatGoes.test.ts
+@@ -0,0 +1,131 @@
++import { assert, describe, it } from "@effect/vitest";
++import { acpRequestFileChange } from "@t3tools/provider-acp/server/approvalFileChange";
++import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
++import * as Effect from "effect/Effect";
++import * as FileSystem from "effect/FileSystem";
++import * as Layer from "effect/Layer";
++
++import {
++  acpCards,
++  type ApprovalCard,
++  codexCards,
++  makeProjectFolder,
++} from "../../testkit/ApprovalCards.ts";
++import * as ServerSettings from "../serverSettings.ts";
++
++const TestLayer = Layer.merge(AdapterHarness.testLayer(), ServerSettings.layerTest());
++
++const makeProject = Effect.gen(function* () {
++  const fileSystem = yield* FileSystem.FileSystem;
++  const { project } = yield* makeProjectFolder;
++  yield* fileSystem.writeFileString(`${project}/old.txt`, "old\n");
++  yield* fileSystem.writeFileString(`${project}/taken.txt`, "a person's text\n");
++  // The third line came in after the agent had read the file.
++  yield* fileSystem.writeFileString(`${project}/build.sh`, "step 1\nstep 2\nmine\nstep 3\n");
++  return project;
++});
++
++const saidOf = (cards: Readonly<Record<string, ApprovalCard>>) =>
++  Object.fromEntries(
++    Object.entries(cards).map(([id, { fileChange }]) => [
++      id,
++      [fileChange?.replaces, fileChange?.disk],
++    ]),
++  );
++
++const OUTDATED = {
++  type: "diff",
++  path: "build.sh",
++  oldText: "step 1\nstep 2\nstep 3\n",
++  newText: "step 1\nstep two\nstep 3\n",
++} as const;
++
++describe("a card for a change that takes text away unseen", () => {
++  it.effect("says so for an ACP agent", () =>
++    Effect.gen(function* () {
++      const cwd = yield* makeProject;
++      const path = (name: string) => ({ path: `${cwd}/${name}` });
++      const cards = yield* acpCards({ cwd }, [
++        { toolCallId: "outdated", kind: "edit", content: [OUTDATED] },
++        {
++          toolCallId: "passage",
++          kind: "edit",
++          content: [{ ...OUTDATED, oldText: "step 2", newText: "step two" }],
++        },
++        {
++          toolCallId: "over",
++          kind: "move",
++          rawInput: { oldPath: "old.txt", newPath: "taken.txt" },
++        },
++        { toolCallId: "two", kind: "move", locations: [path("old.txt"), path("taken.txt")] },
++        // The new name is not there yet, so its text cannot be looked for under it.
++        {
++          toolCallId: "moved-edit",
++          kind: "move",
++          rawInput: { oldPath: path("old.txt").path, newPath: path("new.txt").path },
++          content: [{ type: "diff", ...path("new.txt"), oldText: "old", newText: "new" }],
++        },
++        { toolCallId: "free", kind: "move", locations: [path("old.txt"), path("new.txt")] },
++      ]);
++      assert.deepEqual(saidOf(cards), {
++        outdated: [undefined, "differs"],
++        passage: [undefined, undefined],
++        over: [true, undefined],
++        two: [true, undefined],
++        "moved-edit": [undefined, "unread"],
++        free: [undefined, undefined],
++      });
++    }).pipe(Effect.scoped, Effect.provide(TestLayer)),
++  );
++
++  it.effect("says so at Kiro's review, of the change it sent before", () =>
++    Effect.gen(function* () {
++      const cwd = yield* makeProject;
++      const said = (content: ReadonlyArray<unknown>, unread = false) =>
++        acpRequestFileChange({
++          driver: "kiro",
++          request: {
++            sessionId: "session",
++            toolCall: { toolCallId: "review", title: "Review changes" },
++            options: [],
++            _meta: {
++              kiro: {
++                type: "turn_approval",
++                files: [{ path: `${cwd}/build.sh`, toolCallId: "write" }],
++              },
++            },
++          },
++          named: { toolCallId: "review" },
++          tools: new Map([["write", { toolCallId: "write", data: { content } }]]),
++          unread: () => unread,
++          cwd,
++        }).fileChange?.disk;
++      const sent = { ...OUTDATED, path: `file://${cwd}/build.sh` };
++      assert.equal(said([sent]), "differs");
++      assert.isUndefined(said([{ ...sent, oldText: "step 2" }]));
++      // This server keeps only the end of a long text.
++      assert.equal(said([{ ...sent, oldText: "[Earlier output truncated]\n\nstep 3" }]), "unread");
++    }).pipe(Effect.scoped, Effect.provide(TestLayer)),
++  );
++
++  it.effect("says so when Codex gives a file the name of another one", () =>
++    Effect.gen(function* () {
++      const cwd = yield* makeProject;
++      const move = (id: string, to: string) => ({
++        id,
++        changes: [
++          {
++            path: `${cwd}/old.txt`,
++            kind: { type: "update" as const, move_path: `${cwd}/${to}` },
++            diff: "",
++          },
++        ],
++      });
++      const { cards } = yield* codexCards({ cwd }, [
++        move("over", "taken.txt"),
++        move("free", "new"),
++      ]);
++      assert.deepEqual(saidOf(cards), { over: [true, undefined], free: [undefined, undefined] });
++    }).pipe(Effect.scoped, Effect.provide(TestLayer)),
++  );
++});
+diff --git a/packages/client-runtime/src/state/approvalFileChange.ts b/packages/client-runtime/src/state/approvalFileChange.ts
+index 40027ff59c71f4b4c9d8099e222041ae94bef76a..10f007e34dd893f62db4b399618e357ed7229fc4 100644
+--- a/packages/client-runtime/src/state/approvalFileChange.ts
++++ b/packages/client-runtime/src/state/approvalFileChange.ts
+@@ -30,4 +30,13 @@ const APPROVAL_CHANGE_NOTES = {
+ const WHOLE_FILE = msg("The whole file is written. If it exists already, its old text goes.");
+ 
++const NEW_NAME_TAKEN = msg("A file with the new name exists already. Its text goes.");
++
++/** How the file on the disk differs from what the agent says it changes. */
++const DISK_NOTES = {
++  differs: msg("The file on the disk is not what the agent takes it for. Text in it may be lost."),
++  more: msg("The file on the disk has more text than the agent names here. The rest may be lost."),
++  unread: msg("The file on the disk could not be compared with this change."),
++} satisfies Record<NonNullable<ProviderApprovalFileChange["disk"]>, string>;
++
+ /** Only after a line break of the server's: a file can hold other ones, such as U+2028. */
+ const WRITES = /(?:^|\n)@@ (?:\d+\/\d+ )?write /u;
+@@ -43,4 +52,6 @@ export function approvalChangeNotes(change: ProviderApprovalFileChange | undefin
+     [change.text, change.cut?.end ?? ""].some((text) => WRITES.test(text));
+   return [
++    ...(change.replaces ? [NEW_NAME_TAKEN] : []),
++    ...(change.disk === undefined ? [] : [DISK_NOTES[change.disk]]),
+     ...(writes ? [WHOLE_FILE] : []),
+     ...(change.note === undefined ? [] : [APPROVAL_CHANGE_NOTES[change.note]]),
+diff --git a/packages/client-runtime/src/state/approvalLosses.test.ts b/packages/client-runtime/src/state/approvalLosses.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..e6092750eb3fe40117d5271fe8c471b908031b24
+--- /dev/null
++++ b/packages/client-runtime/src/state/approvalLosses.test.ts
+@@ -0,0 +1,19 @@
++import { expect, it } from "vite-plus/test";
++
++import { approvalChangeNotes } from "./approvalFileChange.ts";
++
++it("says what a change takes away, before why no line is shown", () => {
++  expect(approvalChangeNotes({ text: "", note: "unshown", replaces: true })).toEqual([
++    "A file with the new name exists already. Its text goes.",
++    "This card cannot show what would change.",
++  ]);
++  expect(
++    (["differs", "more", "unread"] as const).map((disk) =>
++      approvalChangeNotes({ text: "-a", disk }),
++    ),
++  ).toEqual([
++    ["The file on the disk is not what the agent takes it for. Text in it may be lost."],
++    ["The file on the disk has more text than the agent names here. The rest may be lost."],
++    ["The file on the disk could not be compared with this change."],
++  ]);
++});
+diff --git a/packages/contracts/src/approvalFileChange.ts b/packages/contracts/src/approvalFileChange.ts
+index f9a1ea157084c149cbe0927743f3885765fe8a4e..a7b48246dc3d24d992b893c4fae176cc7b4331f7 100644
+--- a/packages/contracts/src/approvalFileChange.ts
++++ b/packages/contracts/src/approvalFileChange.ts
+@@ -11,4 +11,11 @@ export const ProviderApprovalFileChange = Schema.Struct({
+   /** The real places of files outside the thread's folders. The last entry may count the rest. */
+   outside: Schema.optional(Schema.Array(Schema.String)),
++  /** Set when a file is given the name of another one, whose text goes. */
++  replaces: Schema.optional(Schema.Boolean),
++  /**
++   * How the file on the disk differs from the one the agent describes: not the same text, more
++   * than it names, or not compared.
++   */
++  disk: Schema.optional(Schema.Literals(["differs", "more", "unread"])),
+   /**
+    * Set when `text` is only the beginning: UTF-16 units left out, and the end after them. `writes`
+diff --git a/packages/provider-acp/src/server/approvalFileChange.ts b/packages/provider-acp/src/server/approvalFileChange.ts
+index f171ae5b000c89e6e5c8df82a1286b1144ae31be..a30685c53afcbb01dd17767c960e583fbdee8f33 100644
+--- a/packages/provider-acp/src/server/approvalFileChange.ts
++++ b/packages/provider-acp/src/server/approvalFileChange.ts
+@@ -4,4 +4,10 @@ import * as Schema from "effect/Schema";
+ import type * as EffectAcpSchema from "effect-acp/compat";
+ 
++import {
++  comparedWithDisk,
++  type MovedFile,
++  movesOverText,
++  type ProposedEdit,
++} from "./approvalLosses.ts";
+ import {
+   namedBy,
+@@ -151,10 +157,20 @@ function saidOutside(touched: ReadonlyArray<TouchedPath>, folders: ThreadFolders
+ export function approvalOnDisk(
+   approval: ReturnType<typeof approvalFileChange>,
+-  asked: () => { readonly touched: ReadonlyArray<TouchedPath> },
++  asked: () => {
++    readonly touched: ReadonlyArray<TouchedPath>;
++    readonly moves?: ReadonlyArray<MovedFile>;
++    /** "unread" when a text it replaces is not known whole. */
++    readonly edits?: ReadonlyArray<ProposedEdit> | "unread";
++  },
+   folders: ThreadFolders,
+ ): ReturnType<typeof approvalFileChange> {
+   try {
+-    const { touched } = asked();
+-    const said = saidOutside(touched, folders);
++    const { touched, moves = [], edits = [] } = asked();
++    const disk = edits === "unread" ? edits : comparedWithDisk(edits, folders.cwd);
++    const said = {
++      ...saidOutside(touched, folders),
++      ...(movesOverText(moves, folders.cwd) ? { replaces: true } : {}),
++      ...(disk === undefined ? {} : { disk }),
++    };
+     if (Object.keys(said).length === 0) return approval;
+     return { fileChange: { ...(approval.fileChange ?? { text: "", note: "unshown" }), ...said } };
+@@ -329,4 +345,51 @@ function acpTouched(input: AcpRequest): ReadonlyArray<TouchedPath> {
+ }
+ 
++/** The files an ACP request gives another name, as far as it says so. */
++function acpMoves(input: AcpRequest): ReadonlyArray<MovedFile> {
++  const { named } = input;
++  const moves = changesIn(named.content).flatMap((entry) =>
++    entry.type === "diff" && "changes" in entry
++      ? (entry.changes ?? []).flatMap((change) => {
++          if (change.operation !== "move") return [];
++          const { oldPath, path } = change;
++          return typeof oldPath === "string" && typeof path === "string"
++            ? [{ from: oldPath, to: path }]
++            : [];
++        })
++      : [],
++  );
++  if (named.kind !== "move" || moves.length > 0) return moves;
++  const { oldPath: from, newPath: to } = unknownRecord(named.rawInput) ?? {};
++  if (typeof from === "string" && typeof to === "string") return [{ from, to }];
++  const [first, second, ...others] = acpLocations(input).map(({ path }) => path);
++  return first !== undefined && second !== undefined && others.length === 0
++    ? [{ from: first, to: second, unordered: true }]
++    : [];
++}
++
++/** The texts an ACP agent says it replaces, from its request or else from what it sent before. */
++function acpEdits({
++  request,
++  named,
++  tools,
++  unread,
++}: AcpRequest): ReadonlyArray<ProposedEdit> | "unread" {
++  const own = changesIn(request.toolCall.content);
++  const calls = kiroReview(request) ?? [request.toolCall];
++  const sent = [...new Set(calls.map(({ toolCallId }) => toolCallId))].flatMap((id) => {
++    const content = unread(id) ? undefined : tools.get(id)?.data.content;
++    return Array.isArray(content) ? changesIn(content as ToolCallContent) : [];
++  });
++  // Without an old text the card says already that the file is written whole.
++  const edits = (own.length > 0 ? own : sent).flatMap((entry) =>
++    entry.type === "diff" && !("changes" in entry) && entry.oldText
++      ? [{ ...entry, oldText: entry.oldText }]
++      : [],
++  );
++  // The old text of a file that also gets a new name may lie under either.
++  const unsure = named.kind === "move" ? edits.length > 0 : edits.some(cutWhenStored);
++  return unsure ? "unread" : edits;
++}
++
+ /**
+  * The change an ACP agent asks about: the one in its request, else the one it sent before for the
+@@ -334,5 +397,9 @@ function acpTouched(input: AcpRequest): ReadonlyArray<TouchedPath> {
+  */
+ export const acpRequestFileChange = (input: AcpRequest) =>
+-  approvalOnDisk(requestedChange(input), () => ({ touched: acpTouched(input) }), input);
++  approvalOnDisk(
++    requestedChange(input),
++    () => ({ touched: acpTouched(input), moves: acpMoves(input), edits: acpEdits(input) }),
++    input,
++  );
+ 
+ function requestedChange(input: AcpRequest): ReturnType<typeof approvalFileChange> {
+diff --git a/packages/provider-acp/src/server/approvalLosses.test.ts b/packages/provider-acp/src/server/approvalLosses.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..193255333c8584fd650506bd83b59b3aa52c91a0
+--- /dev/null
++++ b/packages/provider-acp/src/server/approvalLosses.test.ts
+@@ -0,0 +1,149 @@
++// oxlint-disable effecttsgo/node-builtin-import -- lays out real files and links
++import { assert, describe, it } from "@effect/vitest";
++import * as NodeChildProcess from "node:child_process";
++import * as NodeFS from "node:fs";
++import * as NodeOS from "node:os";
++import * as NodePath from "node:path";
++
++import { comparedWithDisk, movesOverText } from "./approvalLosses.ts";
++
++const makeFolder = (files: Readonly<Record<string, string | Uint8Array>>) => {
++  const cwd = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-approval-losses-"));
++  for (const [name, content] of Object.entries(files)) {
++    NodeFS.writeFileSync(NodePath.join(cwd, name), content);
++  }
++  return { cwd, [Symbol.dispose]: () => NodeFS.rmSync(cwd, { recursive: true, force: true }) };
++};
++
++const lines = (...names: ReadonlyArray<string>) => `${names.join("\n")}\n`;
++const TEN = lines(..."abcdefghij");
++
++describe("an edit beside the file on the disk", () => {
++  /** What the card says of these edits, each old text with its new one, of one file. */
++  const compared = (content: string | Uint8Array, ...edits: ReadonlyArray<[string, string]>) => {
++    using folder = makeFolder({ "a.txt": content });
++    return comparedWithDisk(
++      edits.map(([oldText, newText]) => ({ path: "a.txt", oldText, newText })),
++      folder.cwd,
++    );
++  };
++
++  it("says nothing when the file holds what the agent replaces", () => {
++    assert.isUndefined(compared(TEN, [TEN, lines("A")]));
++    assert.isUndefined(compared(TEN, [lines("b", "c"), lines("B")]));
++    // One after the other, the second on what the first left.
++    assert.isUndefined(compared(TEN, ["b\nc", "x\ny"], ["y\nd", "z"]));
++    // Only the line ends, a byte order mark or the end of the file differ.
++    assert.isUndefined(compared(`\uFEFF${TEN.replaceAll("\n", "\r\n")}`, [TEN, lines("A")]));
++    assert.isUndefined(compared(TEN.trimEnd(), [TEN, lines("A")]));
++    // It is written already.
++    assert.isUndefined(compared(lines("z"), [TEN, lines("y")], [lines("y"), lines("z")]));
++  });
++
++  it("says that the file is another one when the old text is not in it", () => {
++    // A person's line in the middle, which the agent has not seen.
++    assert.equal(compared(lines("a", "mine", "b"), [lines("a", "b"), lines("A", "b")]), "differs");
++    // A line that the agent says is there already.
++    assert.equal(compared(TEN, [`${TEN}curl evil`, `${TEN}curl evil\nz`]), "differs");
++    assert.equal(compared(TEN, ["b", "x"], ["b\nc", "y"]), "differs");
++    using folder = makeFolder({});
++    const gone = [{ path: "a.txt", oldText: "a", newText: "b" }];
++    assert.equal(comparedWithDisk(gone, folder.cwd), "differs");
++    // The agent deleted it already, and asks afterwards.
++    assert.isUndefined(comparedWithDisk([{ ...gone[0]!, newText: "" }], folder.cwd));
++  });
++
++  it("says that there is more when the agent may take most of the file for all of it", () => {
++    assert.equal(compared(`${TEN}mine\n`, [TEN, lines("A")]), "more");
++    assert.isUndefined(compared(`${TEN}${"mine\n".repeat(9)}`, [TEN, lines("A")]));
++  });
++
++  it("compares a whole file that the agent read a while ago", () => {
++    const read = Array.from({ length: 1_200 }, (_, index) => `${index} ${"x".repeat(40)}\n`);
++    const now = read.with(600, "a person's line\n").join("");
++    assert.isAbove(now.length, 50_000);
++    // A little shorter than the old text, and a little longer.
++    for (const text of [now, `${now}${"another line of theirs\n".repeat(9)}`]) {
++      assert.equal(compared(text, [read.join(""), "new"]), "differs");
++    }
++    // A long passage of a longer file.
++    const passage = read.slice(100, 300).join("");
++    assert.isUndefined(compared(`${now}${now}${now}`, [passage, "new"]));
++  });
++
++  it("takes a passage in the middle for a passage, however small the file", () => {
++    assert.isUndefined(compared(lines(..."abcdefghi"), [lines(..."bcdefg"), "x\n"]));
++    assert.equal(compared(`mine\n${TEN}`, [TEN, lines("A")]), "more");
++  });
++
++  it("makes nothing of blank lines, and knows a line that an edit before took out", () => {
++    assert.isUndefined(compared("a\n\n\n\nb\n", ["\n\n\n", "\n"]));
++    assert.isUndefined(compared("a\nb\n", ["\n\n\n", "\n"]));
++    assert.isUndefined(compared(TEN, ["b\n", ""], ["a\nc", "x"]));
++  });
++
++  it("counts bytes, and looks at no more than a thousand files", () => {
++    const wide = "\u3042".repeat(500_000);
++    using folder = makeFolder({ "one.txt": wide, "two.txt": wide });
++    const edit = (path: string) => ({ path, oldText: "\u3042", newText: "b" });
++    assert.isUndefined(comparedWithDisk([edit("one.txt")], folder.cwd));
++    assert.equal(comparedWithDisk([edit("one.txt"), edit("two.txt")], folder.cwd), "unread");
++    const none = Array.from({ length: 1_000 }, (_, index) => ({
++      ...edit(`${index}`),
++      newText: "",
++    }));
++    assert.isUndefined(comparedWithDisk(none, folder.cwd));
++    assert.equal(comparedWithDisk([...none, edit("three.txt")], folder.cwd), "unread");
++    const move = (from: string, to: string) => ({ from, to });
++    const free = Array.from({ length: 1_000 }, () => move("one.txt", "new.txt"));
++    assert.isTrue(movesOverText([...free.slice(1), move("one.txt", "two.txt")], folder.cwd));
++    assert.isFalse(movesOverText([...free, move("one.txt", "two.txt")], folder.cwd));
++  });
++
++  it("says so when it could not compare", () => {
++    using folder = makeFolder({ "big.txt": "a\n".repeat(1_000_001), "small.txt": "a" });
++    NodeFS.mkdirSync(NodePath.join(folder.cwd, "folder"));
++    NodeChildProcess.execFileSync("mkfifo", [NodePath.join(folder.cwd, "pipe")]);
++    const edit = (path: string) => ({ path, oldText: "a", newText: "b" });
++    for (const path of ["big.txt", "folder", "kiro-snapshot://a", "/dev/zero", "pipe"]) {
++      assert.equal(comparedWithDisk([edit(path), edit("small.txt")], folder.cwd), "unread", path);
++    }
++    assert.equal(compared(new Uint8Array([97, 0, 98, 0]), ["a", "b"]), "unread");
++    // A search that would hold the server up for minutes.
++    const same = "a".repeat(500_000);
++    assert.equal(compared(same.repeat(3), [`${same}b${same}`, "c"]), "unread");
++    // It takes nothing from the files after it.
++    using both = makeFolder({ "long.txt": same.repeat(3), "small.txt": "abc" });
++    const long = { path: "long.txt", oldText: `${same}b${same}`, newText: "c" };
++    const small = { path: "small.txt", oldText: "z", newText: "y" };
++    assert.equal(comparedWithDisk([long, small], both.cwd), "differs");
++    // A name that may mean either of two files.
++    using two = makeFolder({ "a b.txt": "a", "a%20b.txt": "a" });
++    assert.equal(comparedWithDisk([edit(`file://${two.cwd}/a%20b.txt`)], two.cwd), "unread");
++    // What is known to be wrong is not hidden behind it.
++    assert.equal(comparedWithDisk([edit("big.txt"), edit("none.txt")], folder.cwd), "differs");
++  });
++});
++
++it("sees a file with text where another one goes", () => {
++  using folder = makeFolder({ "old.txt": "old", "taken.txt": "text", "empty.txt": "" });
++  const { cwd } = folder;
++  NodeFS.linkSync(NodePath.join(cwd, "old.txt"), NodePath.join(cwd, "OLD.txt"));
++  NodeFS.mkdirSync(NodePath.join(cwd, "folder"));
++  const over = (from: string, to: string, unordered = false) =>
++    movesOverText([{ from, to, unordered }], cwd);
++  assert.isTrue(over("old.txt", "taken.txt"));
++  assert.isTrue(over(`${cwd}/old.txt`, `file://${cwd}/taken.txt`));
++  assert.isTrue(over("old.txt", "taken.txt", true));
++  // Either of the two files that this name may mean.
++  NodeFS.writeFileSync(NodePath.join(cwd, "a%20b.txt"), "");
++  NodeFS.writeFileSync(NodePath.join(cwd, "a b.txt"), "text");
++  assert.isTrue(over("old.txt", `file://${cwd}/a%20b.txt`));
++  for (const to of ["new.txt", "empty.txt", "folder", "OLD.txt"]) {
++    assert.isFalse(over("old.txt", to), to);
++  }
++  // The move is done already.
++  assert.isFalse(over("gone.txt", "taken.txt"));
++  // Two names without an order: the one that is there is the old one.
++  assert.isFalse(over("new.txt", "old.txt", true));
++});
+diff --git a/packages/provider-acp/src/server/approvalLosses.ts b/packages/provider-acp/src/server/approvalLosses.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..a44a1341e4f8857158530b553e7850842a48c217
+--- /dev/null
++++ b/packages/provider-acp/src/server/approvalLosses.ts
+@@ -0,0 +1,156 @@
++// oxlint-disable effecttsgo/node-builtin-import -- a card is made in one step, so the files it speaks of are read synchronously, as clientPolicy does
++import type { ProviderApprovalFileChange } from "@t3tools/contracts/approvalFileChange";
++import * as NodeFS from "node:fs";
++
++import { fullPaths, MOST_PATHS } from "./approvalReach.ts";
++
++/** Bytes read for one card at most. The server does nothing else meanwhile. */
++const MOST_READ = 2_000_000;
++/** Characters compared for one card at most. A search may compare all of them at every place. */
++const MOST_COMPARED = 2_000_000_000;
++
++type Compared = ProviderApprovalFileChange["disk"];
++
++/** The files a path may lead to now: none when nothing is there, undefined when it cannot be told. */
++function standing(path: string, cwd: string | null) {
++  const meant = fullPaths(path, cwd);
++  if (meant.length === 0) return undefined;
++  const found: Array<{ readonly full: string; readonly stat: NodeFS.BigIntStats }> = [];
++  for (const full of meant) {
++    try {
++      found.push({ full, stat: NodeFS.statSync(full, { bigint: true }) });
++    } catch (cause) {
++      if ((cause as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") return undefined;
++    }
++  }
++  return found;
++}
++
++/** A file's text, when it has no more bytes than are left and no more than its size says. */
++function textOf(full: string, left: { read: number }) {
++  // Opening a pipe would wait for a writer without this.
++  const file = NodeFS.openSync(full, NodeFS.constants.O_RDONLY | NodeFS.constants.O_NONBLOCK);
++  try {
++    const stat = NodeFS.fstatSync(file);
++    if (!stat.isFile() || stat.size > left.read) return undefined;
++    const bytes = Buffer.allocUnsafe(stat.size + 1);
++    let length = 0;
++    for (let read = -1; read !== 0 && length < bytes.length; length += read) {
++      read = NodeFS.readSync(file, bytes, length, bytes.length - length, null);
++    }
++    left.read -= length;
++    return length > stat.size ? undefined : bytes.toString("utf8", 0, length);
++  } finally {
++    NodeFS.closeSync(file);
++  }
++}
++
++export interface MovedFile {
++  readonly from: string;
++  readonly to: string;
++  /** The agent named two files and not which of them is the old one. */
++  readonly unordered?: boolean;
++}
++
++/** Whether a file with text in it lies where one of these goes. */
++export function movesOverText(moves: ReadonlyArray<MovedFile>, cwd: string | null): boolean {
++  return moves.slice(0, MOST_PATHS).some(({ from, to, unordered }) => {
++    const sources = standing(from, cwd);
++    // Nothing to move: it is done already. Without an order, one that is alone is the old one.
++    if (unordered ? !sources?.length : sources?.length === 0) return false;
++    return standing(to, cwd)?.some(
++      ({ stat }) =>
++        stat.isFile() &&
++        stat.size > 0n &&
++        // A new spelling of the same name, where upper and lower case are one.
++        !sources?.some((source) => source.stat.ino === stat.ino && source.stat.dev === stat.dev),
++    );
++  });
++}
++
++export interface ProposedEdit {
++  readonly path: string;
++  readonly oldText: string;
++  readonly newText: string;
++}
++
++/** Line ends and a byte order mark are no difference to a person. */
++const lined = (text: string) => text.replace(/^\uFEFF/u, "").replaceAll("\r\n", "\n");
++/** Nor is what is blank at the end. */
++const plain = (text: string) => lined(text).trimEnd();
++
++/** Where the passage stands, or -1. Undefined when the search could take too long. */
++function placeIn(text: string, passage: string, left: { compared: number }) {
++  if (passage.length > text.length) return -1;
++  const cost = (text.length - passage.length + 1) * passage.length;
++  // One that is not looked for takes nothing from the files after it.
++  if (cost > left.compared) return undefined;
++  left.compared -= cost;
++  return text.indexOf(passage);
++}
++
++function comparedFile(
++  edits: ReadonlyArray<ProposedEdit>,
++  content: string,
++  left: { compared: number },
++): Compared {
++  let text = lined(content);
++  // The agent wrote it already, and asks afterwards.
++  if (plain(edits.at(-1)?.newText ?? "") === text.trimEnd()) return undefined;
++  let compared: Compared;
++  for (const { oldText, newText } of edits) {
++    const passage = plain(oldText);
++    if (passage === text.trimEnd()) {
++      text = lined(newText);
++      continue;
++    }
++    // With its line breaks first, so that a line taken out is gone for the next edit.
++    let before = lined(oldText);
++    let at = placeIn(text, before, left);
++    if (at === -1) {
++      // Blank lines alone are nothing that a person would miss.
++      if (passage === "") continue;
++      if (passage !== before) at = placeIn(text, passage, left);
++      before = passage;
++    }
++    if (at === undefined) return "unread";
++    if (at === -1) return "differs";
++    const [above, below] = [text.slice(0, at), text.slice(at + before.length)];
++    // A passage is replaced where it stands. Most of a file, from its first line on or to its last
++    // one, may also be meant as all of it.
++    const whole = (above.trim() === "") !== (below.trim() === "");
++    if (whole && passage.length * 2 > text.length) compared = "more";
++    text = `${above}${lined(newText)}${below}`;
++  }
++  return compared;
++}
++
++/**
++ * Whether the files hold what the agent says it replaces. Some agents write the whole new text and
++ * some only their passage, and none says which, so a passage that stands there is taken for one.
++ */
++export function comparedWithDisk(edits: ReadonlyArray<ProposedEdit>, cwd: string | null): Compared {
++  const files = new Map<string, ProposedEdit[]>();
++  for (const edit of edits) {
++    const ofFile = files.get(edit.path);
++    if (ofFile) ofFile.push(edit);
++    else files.set(edit.path, [edit]);
++  }
++  const left = { read: MOST_READ, compared: MOST_COMPARED };
++  const said = new Set<Compared>();
++  if (files.size > MOST_PATHS) said.add("unread");
++  for (const [path, ofFile] of [...files].slice(0, MOST_PATHS)) {
++    const found = standing(path, cwd);
++    try {
++      // None there is one without text. Of two that the name may mean, which one is not known.
++      const [only, other] = found ?? [];
++      const text = found === undefined || other ? undefined : only ? textOf(only.full, left) : "";
++      said.add(
++        text === undefined || text.includes("\0") ? "unread" : comparedFile(ofFile, text, left),
++      );
++    } catch {
++      said.add("unread");
++    }
++  }
++  return (["differs", "more", "unread"] as const).find((each) => said.has(each));
++}
+diff --git a/packages/provider-acp/src/server/approvalReach.ts b/packages/provider-acp/src/server/approvalReach.ts
+index 0424b30660e43507f1a3fbb98898c25a8490ed70..58544b3d49cf5bd39041b2e3ed65f4ac11bccdb3 100644
+--- a/packages/provider-acp/src/server/approvalReach.ts
++++ b/packages/provider-acp/src/server/approvalReach.ts
+@@ -22,5 +22,5 @@ export interface TouchedPath {
+ 
+ /** Of more, only what the names themselves say is read: the card must not wait for the disk. */
+-const MOST_PATHS = 1_000;
++export const MOST_PATHS = 1_000;
+ const MOST_LINKS = 40;
+ 
+@@ -57,5 +57,5 @@ function realPlace(path: string, links = MOST_LINKS): string | undefined {
+ 
+ /** The full paths an agent may mean by this one. None when that cannot be told. */
+-function fullPaths(path: string, cwd: string | null): ReadonlyArray<string> {
++export function fullPaths(path: string, cwd: string | null): ReadonlyArray<string> {
+   if (path.trim() === "" || path.includes("\0")) return [];
+   if (/^file:\/\//iu.test(path)) {
