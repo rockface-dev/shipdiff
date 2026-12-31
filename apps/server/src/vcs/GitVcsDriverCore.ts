@@ -210,11 +210,15 @@ const truncateReviewSubject = (subject: string) =>
 const REVIEW_BRANCH_COMMIT_MAX_OUTPUT_BYTES = 128 * 1024;
 // Client patch parsers require a/ and b/ prefixes; override user diff prefix settings.
 export const PATCH_RENDER_PREFIX_ARGS = ["--src-prefix=a/", "--dst-prefix=b/"] as const;
+// `git diff` against files on the disk saves refreshed times into the index, whatever
+// GIT_OPTIONAL_LOCKS says. Stopped in that step, it leaves index.lock, and Git refuses every commit.
+const NO_INDEX_REFRESH_ARGS = ["-c", "diff.autoRefreshIndex=false"] as const;
 // Client patch parsers drop blank context lines under diff.suppressBlankEmpty and summaries under diff.submodule.
 const REVIEW_DIFF_ARGS = [
   ...WORKSPACE_GIT_HARDENED_CONFIG_ARGS,
   "-c",
   "diff.suppressBlankEmpty=false",
+  ...NO_INDEX_REFRESH_ARGS,
   "diff",
   "--find-renames",
   "--no-color",
@@ -6447,7 +6451,15 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       const unmergedPaths = (yield* runGitStdoutWithOptions(
         "GitVcsDriver.commit.unmergedPaths",
         cwd,
-        ["-c", "diff.relative=false", "diff", "--name-only", "--diff-filter=U", "-z"],
+        [
+          ...NO_INDEX_REFRESH_ARGS,
+          "-c",
+          "diff.relative=false",
+          "diff",
+          "--name-only",
+          "--diff-filter=U",
+          "-z",
+        ],
         env ? { env } : {},
       ))
         .split("\0")
@@ -6478,6 +6490,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             operation,
             cwd,
             [
+              ...NO_INDEX_REFRESH_ARGS,
               "-c",
               "diff.relative=false",
               "diff",
@@ -10022,6 +10035,43 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       ...REVIEW_DIFF_ARGS,
       ...(input.ignoreWhitespace ? ["--ignore-all-space"] : []),
     ];
+    // Without a refreshed index, Git counts a binary or `-diff` file as changed when only its
+    // times are new. Its content decides: a file whose hash cannot be read stays listed.
+    const parseWorktreeStats = Effect.fnUntraced(function* (
+      stdout: string,
+      env?: NodeJS.ProcessEnv,
+    ) {
+      const parsed = parseReviewNumstatWithMeta(stdout);
+      const suspects = parsed.files.flatMap(({ path: file }) => {
+        const meta = parsed.binaryPaths.has(file) ? parsed.rawByPath.get(file) : undefined;
+        return meta?.status === "M" &&
+          meta.oldMode === meta.newMode &&
+          meta.newMode.startsWith("100") &&
+          ZERO_GIT_OID_PATTERN.test(meta.newOid) &&
+          // Git reads one path a line and would take these names for another file's.
+          !/["\r\n\uFFFD]/.test(file)
+          ? [{ file, oid: meta.oldOid }]
+          : [];
+      });
+      if (suspects.length === 0) return parsed;
+      const hashes = yield* executeGit(
+        "GitVcsDriver.getReviewDiffPreview.touchedFiles",
+        cwd,
+        [...WORKSPACE_GIT_HARDENED_CONFIG_ARGS, "hash-object", "--stdin-paths"],
+        {
+          stdin: suspects.map(({ file }) => `${file}\n`).join(""),
+          env,
+          maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES,
+        },
+      ).pipe(
+        Effect.map((result) => result.stdout.split("\n")),
+        Effect.orElseSucceed((): string[] => []),
+      );
+      const touched = new Set(
+        suspects.filter(({ oid }, index) => hashes[index] === oid).map(({ file }) => file),
+      );
+      return { ...parsed, files: parsed.files.filter((file) => !touched.has(file.path)) };
+    });
     const readStats = Effect.fn("GitVcsDriver.getReviewDiffPreview.stat")(function* (
       ref: string,
       env?: NodeJS.ProcessEnv,
@@ -10035,7 +10085,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         { allowNonZeroExit: true, maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES, env },
       );
       if (result.exitCode === 0) {
-        const parsed = parseReviewNumstatWithMeta(result.stdout);
+        const parsed = yield* parseWorktreeStats(result.stdout, env);
         return {
           ref,
           parsed,
@@ -10054,7 +10104,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           [...args, emptyTree, "--", ...pathArgs],
           { maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES, env },
         );
-        const parsed = parseReviewNumstatWithMeta(stdout);
+        const parsed = yield* parseWorktreeStats(stdout, env);
         return {
           ref: emptyTree,
           parsed,
