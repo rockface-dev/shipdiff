@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import { mSource, useGT, useMessages, select } from "gt-react-native";
 
 import * as Dialog from "../../components/ui/Dialog";
@@ -28,6 +29,7 @@ import { useThreadShell } from "../../state/entities";
 import { useReconciledThreadPullRequests } from "../../state/pull-request-observations";
 import { useEnvironmentScope } from "../../state/session";
 import { useRemoteEnvironmentRuntime } from "../../state/use-remote-environment-registry";
+import { useSelectedThreadWorktree } from "../../state/use-selected-thread-worktree";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
 import { buildThreadTerminalMenu, type TerminalMenuSession } from "../terminal/terminalMenu";
 import {
@@ -35,6 +37,7 @@ import {
   linkedPullRequestMenuIcon,
   linkedPullRequestMenuSubtitle,
 } from "./ThreadGitControls.logic";
+import { opensCommitSheet, retainedCommitDraftAtom } from "./git/retainedCommitDraft";
 
 const NO_LINKED_PULL_REQUESTS: ReadonlyArray<ThreadPullRequestLink> = [];
 
@@ -49,6 +52,8 @@ export type ThreadGitMenuProps = {
   readonly threadId: ThreadId | string;
   readonly currentBranch: string | null;
   readonly hasThread?: boolean;
+  /** The folder of a new thread's draft, which no selected thread stands for. */
+  readonly draftCwd?: string | null;
   /** The project tracks repositories besides its folder, which then need not be one itself. */
   readonly tracksRepositories?: boolean;
   readonly gitStatus: VcsStatusResult | null;
@@ -87,6 +92,8 @@ function useThreadGitControlModel(props: ThreadGitMenuProps) {
       ? { environmentId: resolvedEnvironmentId, threadId: ThreadId.make(String(threadId)) }
       : null;
   const thread = useThreadShell(threadRef);
+  const { selectedThreadCwd } = useSelectedThreadWorktree();
+  const commitDrafts = useAtomValue(retainedCommitDraftAtom);
   const runtime = useRemoteEnvironmentRuntime(resolvedEnvironmentId);
   const supportsPullRequestLinks = (runtime?.serverConfig ?? null) !== null;
   const reconciledPullRequests = useReconciledThreadPullRequests(
@@ -255,7 +262,16 @@ function useThreadGitControlModel(props: ThreadGitMenuProps) {
       return;
     }
     if (quickAction.kind === "run_action" && quickAction.action) {
-      await runActionWithPrompt({ action: quickAction.action });
+      const { action } = quickAction;
+      const cwd = props.hasThread === false ? (props.draftCwd ?? null) : selectedThreadCwd;
+      const root = cwd === null ? null : (gitStatus?.workingTree.rootPath ?? cwd);
+      if (opensCommitSheet(action, commitDrafts, String(environmentId), root)) {
+        // A draft has no commit sheet yet, and says so as for its other thread actions.
+        if (threadRef === null) props.onOpenGitInspector?.();
+        else navigation.navigate("GitCommit", threadRef);
+        return;
+      }
+      await runActionWithPrompt({ action });
     }
   };
 

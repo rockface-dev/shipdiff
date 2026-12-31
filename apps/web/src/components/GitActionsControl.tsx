@@ -1,7 +1,7 @@
 import { changesBaseRefLabel } from "@t3tools/client-runtime/state/vcs";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { sourceControlInstallHintText } from "@t3tools/client-runtime/contract-labels";
-import { gitActionDoneTitle } from "@t3tools/client-runtime/state/vcs";
+import { gitActionDoneTitle, isLeftOut, toggleLeftOut } from "@t3tools/client-runtime/state/vcs";
 import { mSource, msg, T, useGT, useMessages, Var, select } from "gt-react";
 import type { MessageResolver } from "../i18n/messages";
 import { changeRequestTermKind } from "./pullRequest/changeRequestTerm";
@@ -1071,7 +1071,6 @@ function CheckoutGitActionsControl({
   const [isCommitDialogOpen, setIsCommitDialogOpen] = useState(false);
   const [dialogCommitMessage, setDialogCommitMessage] = useState("");
   const [excludedFiles, setExcludedFiles] = useState<ReadonlySet<string>>(new Set());
-  const failedCommitKey = JSON.stringify([activeEnvironmentId, gitCwd]);
   const [featureCommitSelection, setFeatureCommitSelection] = useState<{
     readonly createdBranch: string | null;
   } | null>(null);
@@ -1103,6 +1102,11 @@ function CheckoutGitActionsControl({
   const isRepo = gitStatus?.isRepo ?? true;
   const hasPrimaryRemote = gitStatus?.hasPrimaryRemote ?? false;
   const gitStatusForActions = gitStatus;
+  // A commit takes the whole repository, so two projects inside one share what waits for it.
+  const failedCommitKey = JSON.stringify([
+    activeEnvironmentId,
+    gitStatus?.workingTree.rootPath ?? gitCwd,
+  ]);
   const ignoreWhitespaceSetting = useClientSettings((settings) => settings.diffIgnoreWhitespace);
   const ignoreWhitespace =
     useDiffPanelSessionStore((state) => state.ignoreWhitespace) ?? ignoreWhitespaceSetting;
@@ -1183,9 +1187,7 @@ function CheckoutGitActionsControl({
   ) {
     setSelectionBranch(commitFilesStatus.refName);
     setFeatureCommitSelection(null);
-    if (featureCommitSelection?.createdBranch !== commitFilesStatus.refName) {
-      setExcludedFiles(new Set());
-    }
+    // Files left out stay out on any branch: an agent can switch it while the window is open.
   }
   const rawCommitFilesError = isCommitDialogOpen
     ? (commitFilesStatusQuery.error ?? (!hasFullCommitFiles ? gitStatusError : null) ?? null)
@@ -1201,8 +1203,9 @@ function CheckoutGitActionsControl({
   // Changed-file paths are repository-relative, so they must resolve against
   // the worktree root from the same status snapshot, not the project cwd.
   const workingTreeRoot = commitFilesStatus?.workingTree.rootPath ?? null;
-  // A stash can temporarily hide excluded paths. Only current files affect the commit.
-  const selectedFiles = allFiles.filter((f) => !excludedFiles.has(f.path));
+  // A stash can temporarily hide excluded paths, and they can be back before the list shows them.
+  const leavesFilesOut = excludedFiles.size > 0;
+  const selectedFiles = allFiles.filter((f) => !isLeftOut(excludedFiles, f.path));
   const allSelected = selectedFiles.length === allFiles.length;
   const noneSelected = selectedFiles.length === 0;
   const selectedInsertions = selectedFiles.reduce((sum, f) => sum + f.insertions, 0);
@@ -1348,6 +1351,11 @@ function CheckoutGitActionsControl({
       },
     });
 
+    // Then what was left out is still for the next commit, as after a refused one.
+    const nothingCommitted =
+      result._tag === "Success" && result.value.commit.status === "skipped_no_changes";
+    if (nothingCommitted) createdBranch = result.value.branch.name;
+
     if (submittedSelection) {
       setFeatureCommitSelection((current) =>
         current === submittedSelection
@@ -1395,8 +1403,17 @@ function CheckoutGitActionsControl({
     const actionResult = result.value;
     if (actionResult.commit.status === "created") {
       failedCommits.delete(failedCommitKey);
+      // The files this commit left out would go with the next press of the quick action.
+      if (filePaths)
+        failedCommits.set(failedCommitKey, {
+          message: "",
+          excludedFiles,
+          selectionBranch,
+          createdBranch: undefined,
+        });
       setExcludedFiles((current) => (current === excludedFiles ? new Set() : current));
     }
+    if (nothingCommitted) onFailed?.(submittedSelection ? createdBranch : undefined);
     const branchUpdate = resolveThreadBranchUpdate(actionResult);
     if (branchUpdate) branchFollower?.follow(branchUpdate.branch);
     const createdPullRequest = actionResult.pr.status === "created";
@@ -1414,7 +1431,7 @@ function CheckoutGitActionsControl({
       description: createdPullRequest ? null : (actionResult.toast.description ?? null),
       expiresAtMs: inlineSuccessExpiresAt(),
     });
-    return true;
+    return !nothingCommitted;
   }
 
   const continuePendingDefaultBranchAction = (featureBranch: boolean) => {
@@ -1447,7 +1464,7 @@ function CheckoutGitActionsControl({
     const committed = await runGitActionWithToast({
       action: "commit",
       ...(commitMessage ? { commitMessage } : {}),
-      ...(!allSelected ? { filePaths: selectedFiles.map((f) => f.path) } : {}),
+      ...(leavesFilesOut ? { filePaths: selectedFiles.map((f) => f.path) } : {}),
       ...(commitFilesStatus?.refName ? { expectedBranch: commitFilesStatus.refName } : {}),
       statusOverride: commitFilesStatus,
       featureBranch,
@@ -1473,6 +1490,20 @@ function CheckoutGitActionsControl({
     setDialogCommitMessage("");
     setExcludedFiles(new Set());
     setIsEditingFiles(false);
+  };
+
+  const openCommitDialog = () => {
+    const saved = failedCommits.get(failedCommitKey);
+    if (saved) {
+      setDialogCommitMessage(saved.message);
+      setExcludedFiles(saved.excludedFiles);
+      setSelectionBranch(saved.selectionBranch);
+      setFeatureCommitSelection(
+        saved.createdBranch ? { createdBranch: saved.createdBranch } : null,
+      );
+    }
+    setIsEditingFiles(false);
+    setIsCommitDialogOpen(true);
   };
 
   const runQuickAction = () => {
@@ -1530,6 +1561,11 @@ function CheckoutGitActionsControl({
       });
       return;
     }
+    // Files left out and a typed message are for a commit that the user looks at first.
+    if (quickAction.action?.startsWith("commit") && failedCommits.has(failedCommitKey)) {
+      openCommitDialog();
+      return;
+    }
     if (quickAction.action) {
       void runGitActionWithToast({ action: quickAction.action });
     }
@@ -1545,17 +1581,7 @@ function CheckoutGitActionsControl({
       void runGitActionWithToast({ action: "create_pr" });
       return;
     }
-    const saved = failedCommits.get(failedCommitKey);
-    if (saved && !dialogCommitMessage && excludedFiles.size === 0) {
-      setDialogCommitMessage(saved.message);
-      setExcludedFiles(saved.excludedFiles);
-      setSelectionBranch(saved.selectionBranch);
-      setFeatureCommitSelection(
-        saved.createdBranch ? { createdBranch: saved.createdBranch } : null,
-      );
-    }
-    setIsEditingFiles(false);
-    setIsCommitDialogOpen(true);
+    openCommitDialog();
   };
 
   const openChangedFileInEditor = (filePath: string) => {
@@ -2018,7 +2044,9 @@ function CheckoutGitActionsControl({
                         indeterminate={!allSelected && !noneSelected}
                         onCheckedChange={() => {
                           setExcludedFiles(
-                            allSelected ? new Set(allFiles.map((f) => f.path)) : new Set(),
+                            allSelected
+                              ? new Set([...excludedFiles, ...allFiles.map((f) => f.path)])
+                              : new Set(),
                           );
                         }}
                       />
@@ -2077,17 +2105,9 @@ function CheckoutGitActionsControl({
                       <ScrollArea>
                         <div className="space-y-1 p-1">
                           {allFiles.map((file) => {
-                            const isExcluded = excludedFiles.has(file.path);
+                            const isExcluded = isLeftOut(excludedFiles, file.path);
                             const toggleExcluded = () => {
-                              setExcludedFiles((prev) => {
-                                const next = new Set(prev);
-                                if (next.has(file.path)) {
-                                  next.delete(file.path);
-                                } else {
-                                  next.add(file.path);
-                                }
-                                return next;
-                              });
+                              setExcludedFiles((prev) => toggleLeftOut(prev, file.path, allFiles));
                             };
                             return (
                               <div
