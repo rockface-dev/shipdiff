@@ -193,7 +193,7 @@ function acpPolicyRequiresApproval(runtimePolicy: AcpRuntimePolicy): boolean {
     : runtimePolicy.approvalPolicy !== "never";
 }
 
-function isAcpReadKind(toolKind: string): boolean {
+export function isAcpReadKind(toolKind: string): boolean {
   return toolKind === "read" || toolKind === "search" || toolKind === "think";
 }
 
@@ -306,12 +306,24 @@ function isAcpMutationKind(toolKind: string): boolean {
   return toolKind === "edit" || toolKind === "delete" || toolKind === "move";
 }
 
+/** Whether the call carries a change to a file, whatever the agent calls it. */
+export function acpCarriesDiff({ content }: { readonly content?: unknown }): boolean {
+  return Array.isArray(content) && content.some((entry) => unknownRecord(entry)?.type === "diff");
+}
+
+/** Reads never ask, so one that carries a change is an edit. Other kinds ask as they are. */
+function acpAskedKind(toolCall: EffectAcpSchema.ToolCallUpdate): string | null | undefined {
+  return isAcpReadKind(toolCall.kind ?? "other") && acpCarriesDiff(toolCall)
+    ? "edit"
+    : toolCall.kind;
+}
+
 export function acpPermissionDisposition(
   runtimePolicy: AcpRuntimePolicy,
   request: EffectAcpSchema.RequestPermissionRequest,
 ): AcpPermissionDisposition {
   return acpOperationDisposition(runtimePolicy, {
-    kind: request.subject?.type === "command" ? "execute" : request.toolCall.kind,
+    kind: request.subject?.type === "command" ? "execute" : acpAskedKind(request.toolCall),
     changedPaths: acpChangedPathsOfToolCall(request.toolCall),
   });
 }
