@@ -1789,6 +1789,7 @@ export default function ChatView(props: ChatViewProps) {
     activeLatestRun,
     latestUserMessageId:
       serverProjection?.messages.findLast((message) => message.role === "user")?.id ?? null,
+    serverRuns: serverProjection?.runs,
     phase,
     activePendingApproval: activePendingApproval?.requestId ?? null,
     activePendingUserInput: activePendingUserInput?.requestId ?? null,

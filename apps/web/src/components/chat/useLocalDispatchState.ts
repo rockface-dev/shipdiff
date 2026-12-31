@@ -1,7 +1,9 @@
 import type { EnvironmentId, MessageId, RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { useState } from "react";
 import { type ComposerSubmissionIntent } from "../../composer-logic";
+import { holdsLastSent } from "../../state/waitingMessages";
 import { type SessionPhase, type Thread } from "../../types";
 import {
   createLocalDispatchSnapshot,
@@ -16,6 +18,7 @@ export function useLocalDispatchState(input: {
   activeThread: Thread | undefined;
   activeLatestRun: Thread["latestRun"] | null;
   latestUserMessageId: MessageId | null;
+  serverRuns: OrchestrationV2ThreadProjection["runs"] | undefined;
   phase: SessionPhase;
   activePendingApproval: RuntimeRequestId | null;
   activePendingUserInput: RuntimeRequestId | null;
@@ -37,6 +40,7 @@ export function useLocalDispatchState(input: {
     phase: input.phase,
     latestRun: input.activeLatestRun,
     latestUserMessageId: input.latestUserMessageId,
+    sentMessageHeld: holdsLastSent(input.serverRuns),
     runtime: input.activeThread?.runtime ?? null,
     hasPendingApproval: input.activePendingApproval !== null,
     hasPendingUserInput: input.activePendingUserInput !== null,

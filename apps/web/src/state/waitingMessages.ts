@@ -46,6 +46,8 @@ const MAX_WITH_PICTURES = 1_000_000;
 const BACK = JSON.stringify({ back: true });
 /** Messages that a field of this page shows again. Another tab that writes one down did not send it. */
 const shownAgain = new Set<MessageId>();
+/** The message that this page sent last into each thread. */
+const lastSent = new Map<ThreadId, MessageId>();
 /** Sends of this page that have not ended, by the field that a failed one comes back to. */
 const ownSends = new Map<string, Promise<void>>();
 
@@ -211,6 +213,7 @@ export function keepFromEnter(
   threadStateAtom: ThreadStateAtom,
 ): () => void {
   const ended = makeSignal();
+  lastSent.set(threadRef.threadId, messageId);
   // Before other tabs hear of the message: they wait for this one to let go of it.
   void holdMessage(messageId, () => ended.given);
   saveWaitingMessage(messageId, threadRef, appAtomRegistry.get(threadStateAtom(threadRef)));
@@ -227,6 +230,14 @@ export function keepFromEnter(
     } else forgetWaitingMessage(messageId);
     ended.give();
   };
+}
+
+/** Whether a restart holds the message that this page sent last, as its run had not begun. */
+export function holdsLastSent(runs: OrchestrationV2ThreadProjection["runs"] | undefined): boolean {
+  return (runs ?? []).some(
+    ({ queueHeld, status, threadId, userMessageId }) =>
+      status === "queued" && queueHeld === true && lastSent.get(threadId) === userMessageId,
+  );
 }
 
 /**
