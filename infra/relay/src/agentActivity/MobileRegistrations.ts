@@ -10,6 +10,8 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
+import * as RelayConfiguration from "../Config.ts";
+import { servedRegistration } from "./apnsTargets.ts";
 import * as AgentActivityRows from "./AgentActivityRows.ts";
 import * as Devices from "./Devices.ts";
 import * as LiveActivities from "./LiveActivities.ts";
@@ -48,6 +50,7 @@ export class MobileRegistrations extends Context.Service<
 >()("t3code-relay/agentActivity/MobileRegistrations") {}
 
 const make = Effect.gen(function* () {
+  const config = yield* RelayConfiguration.RelayConfiguration;
   const rows = yield* AgentActivityRows.AgentActivityRows;
   const devices = yield* Devices.Devices;
   const liveActivities = yield* LiveActivities.LiveActivities;
@@ -59,7 +62,8 @@ const make = Effect.gen(function* () {
         "relay.mobile.device_id": input.payload.deviceId,
         "relay.mobile.platform": input.payload.platform,
       });
-      yield* devices.register({ userId: input.userId, registration: input.payload });
+      const registration = yield* servedRegistration(config.apns, input.payload);
+      yield* devices.register({ userId: input.userId, registration });
       yield* publisher
         .replayForLiveActivityRegistration({
           userId: input.userId,
