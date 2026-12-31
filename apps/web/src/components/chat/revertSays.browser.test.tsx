@@ -35,7 +35,7 @@ vi.mock(
   },
 );
 
-it("says before a revert that earlier edits can go when a folder was not kept", async () => {
+it("says before a revert what can go with it, and what can stay", async () => {
   const history = threadWithHistory("revert-says", 1);
   const run = history.runs[0]!;
   const at = run.requestedAt;
@@ -83,6 +83,7 @@ it("says before a revert that earlier edits can go when a folder was not kept", 
   const capture = (
     ordinal: number,
     note: { startSaved?: true; scopeId?: string; status?: "missing" } = {},
+    files: ReadonlyArray<string> = [],
   ) =>
     push(`checkpoint-${captures++}`, "checkpoint.captured", {
       id: `${note.scopeId ?? "revert-says"}-${ordinal}`,
@@ -92,7 +93,7 @@ it("says before a revert that earlier edits can go when a folder was not kept", 
       ordinalWithinScope: ordinal,
       appRunOrdinal: ordinal || null,
       status: "ready",
-      files: [],
+      files: files.map((path) => ({ path, kind: "modified", additions: 1, deletions: 0 })),
       ...note,
       capturedAt: at,
     });
@@ -100,6 +101,7 @@ it("says before a revert that earlier edits can go when a folder was not kept", 
   capture(1);
 
   const says = page.getByText(/This time earlier edits can be lost too/);
+  const saysIgnore = page.getByText(/An ignore file .* stays if it hides files of yours/);
   const revert = page.getByRole("button", { name: "Revert files too" });
   const ask = async () => {
     await page.getByRole("button", { name: "Edit from here" }).click();
@@ -111,10 +113,12 @@ it("says before a revert that earlier edits can go when a folder was not kept", 
   };
   await ask();
   await expect.element(says).toBeVisible();
+  await expect.element(saysIgnore).not.toBeInTheDocument();
   await cancel();
 
-  capture(1, { startSaved: true });
+  capture(1, { startSaved: true }, [".gitignore"]);
   await ask();
+  await expect.element(saysIgnore).toBeVisible();
   await expect.element(says).not.toBeInTheDocument();
   await cancel();
 
