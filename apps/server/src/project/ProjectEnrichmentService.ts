@@ -13,6 +13,7 @@ import * as Ref from "effect/Ref";
 import type * as Scope from "effect/Scope";
 
 import { withoutParentSpan } from "../serverActivation.ts";
+import { GIT_IS_MISSING, isGitMissing } from "./gitIsMissing.ts";
 import * as ProjectFaviconResolver from "./ProjectFaviconResolver.ts";
 import * as RepositoryIdentityResolver from "./RepositoryIdentityResolver.ts";
 
@@ -206,18 +207,25 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
       return [true, next] as const;
     });
 
+  let saidGitIsMissing = false;
   const logFailure = <A, E>(
     workspaceRoot: string,
     field: "repositoryIdentity" | "faviconPath",
     result: Exit.Exit<A, E>,
   ) =>
-    Exit.isFailure(result)
-      ? Effect.logWarning("Failed to enrich optional project metadata", {
-          workspaceRoot,
-          field,
-          cause: Cause.pretty(result.cause),
-        })
-      : Effect.void;
+    Effect.suspend(() => {
+      if (Exit.isSuccess(result)) return Effect.void;
+      if (isGitMissing(result)) {
+        if (saidGitIsMissing) return Effect.void;
+        saidGitIsMissing = true;
+        return Effect.logWarning(GIT_IS_MISSING);
+      }
+      return Effect.logWarning("Failed to enrich optional project metadata", {
+        workspaceRoot,
+        field,
+        cause: Cause.pretty(result.cause),
+      });
+    });
 
   const resolveRepositoryIdentity = Effect.fn("ProjectEnrichmentService.resolveRepositoryIdentity")(
     function* (workspaceRoot: string) {
