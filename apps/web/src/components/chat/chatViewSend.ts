@@ -558,6 +558,7 @@ export function prepareTurnAttachments(input: {
   return Promise.all(
     input.attachments.map(async (attachment) => {
       const m = await getMessages();
+      const failure = m(msg`Attachment '${{ name: attachment.name }}' failed to upload.`);
       if (usesAttachmentUploads) {
         await refreshExpiredAttachmentUploads({
           environmentId,
@@ -566,7 +567,6 @@ export function prepareTurnAttachments(input: {
         });
         const uploaded = getUploadedAttachments({ environmentId, images: [attachment] })?.[0];
         if (!uploaded) {
-          const failure = m(msg`Attachment '${{ name: attachment.name }}' failed to upload.`);
           const upload = readAttachmentUpload(attachment.id);
           throw new Error(
             upload?.status === "failed"
@@ -578,6 +578,10 @@ export function prepareTurnAttachments(input: {
       }
       if (attachment.type !== "image") {
         throw new Error(m(msg("This server does not support file attachments.")));
+      }
+      // Stands in for a picture whose bytes were not found.
+      if (attachment.file.size === 0) {
+        throw new Error(`${failure} ${m(msg("Original file is no longer available"))}`);
       }
       return {
         type: "image" as const,

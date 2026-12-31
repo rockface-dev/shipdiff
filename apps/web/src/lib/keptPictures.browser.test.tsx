@@ -22,7 +22,7 @@ import {
   removePreparingComposerImages,
 } from "~/components/chat/preparingComposerImages";
 import { snapshotComposerSend } from "~/components/ChatView.logic";
-import { restoreComposerDraft } from "~/components/chat/chatViewSend";
+import { prepareTurnAttachments, restoreComposerDraft } from "~/components/chat/chatViewSend";
 import { usePromptStashStore } from "~/promptStashStore";
 import {
   ENVIRONMENT_ID,
@@ -37,7 +37,7 @@ import { useAttachmentUploadStore } from "./attachmentUploadQueue";
 import { environmentThreadDetails } from "../state/threads";
 import { restoreWaitingMessages } from "../state/waitingMessages";
 import { readFileAsDataUrl } from "./imageCompression";
-import { keepPicture, pictureKey, readKeptPicture } from "./keptPictures";
+import { emptyDataUrl, keepPicture, pictureKey, readKeptPicture } from "./keptPictures";
 import { forgetVoiceRecording, saveVoiceRecording } from "./voiceRecordingStore";
 
 // The socket is the only fake layer, as in upstream's own tests of the whole app.
@@ -188,6 +188,19 @@ it("brings pictures that do not fit into the saved draft back after a reload, an
   );
 });
 
+it("does not send a picture without its bytes to a server that takes no uploads", async () => {
+  const mimeType = "image/png";
+  const record = { id: "picture-no-bytes", name: "shot.png", mimeType, sizeBytes: 30_000 };
+  await expect(
+    prepareTurnAttachments({
+      environmentId: ENVIRONMENT_ID,
+      attachments: hydrateImagesFromPersisted([{ ...record, dataUrl: emptyDataUrl(mimeType) }]),
+      usesAttachmentUploads: false,
+      draftTarget: scopeThreadRef(ENVIRONMENT_ID, ThreadId.make("picture-no-bytes")),
+    }),
+  ).rejects.toThrow("'shot.png' failed to upload. Original file is no longer available");
+});
+
 it("sends nothing without a picture whose bytes are gone, until the person removes it", async () => {
   using test = await unsentPictures("picture-is-gone");
   const [gone] = test.draft()!.images;
@@ -325,6 +338,23 @@ it("brings an edited picture back that does not fit either", async () => {
   await eventually(async () => {
     expect(await digest(draft().images[0]!.file)).toBe(await digest(edited));
   });
+});
+
+it("keeps a picture whose entry another tab has replaced, and finds its bytes again", async () => {
+  const { ref, store, draft, reload } = await savedPicture("picture-entry-gone", true);
+  const [image] = draft().images;
+  const before = await digest(image!.file);
+  // As a message does that is written down without the bytes of its pictures.
+  expect(await keepPicture(image!)).toBe(true);
+  const saved = localStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY)!;
+  const elsewhere = saved.replace(/draft-image:v1:[\w-]+/, "draft-image:v1:gone");
+  expect(elsewhere).not.toBe(saved);
+  localStorage.setItem(COMPOSER_DRAFT_STORAGE_KEY, elsewhere);
+  await useComposerDraftStore.persist.rehydrate();
+  store.setPrompt(ref, "first text and more");
+  await reload();
+  expect(draft().prompt).toBe("first text and more");
+  await eventually(async () => expect(await digest(draft().images[0]!.file)).toBe(before));
 });
 
 it("leaves a newer text of another tab alone when it only reads a picture back", async () => {
