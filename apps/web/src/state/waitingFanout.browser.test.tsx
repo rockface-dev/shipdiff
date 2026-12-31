@@ -200,6 +200,19 @@ it("gives a text for several models back when none of its threads was started", 
   await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
 });
 
+it("leaves a text that was changed since to the field that shows it", async () => {
+  const draftId = await sendToTwoModels("fanout-changed");
+  const [key] = waitingKeys();
+  const waiting = JSON.parse(localStorage.getItem(key!)!);
+  waiting.draft.prompt += " and more";
+  localStorage.setItem(key!, JSON.stringify({ ...waiting, changed: true }));
+  useComposerDraftStore.getState().setPrompt(draftId, waiting.draft.prompt);
+  window.dispatchEvent(new Event("beforeunload"));
+  await reloadPage();
+  await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
+  expect(promptOf(draftId)).toBe(`${TEXT} and more`);
+});
+
 it("offers it for copying when only some of its threads were started", async () => {
   const draftId = await sendToTwoModels("fanout-some");
   const [started, lost] = startedThreads();
