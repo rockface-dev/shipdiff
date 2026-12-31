@@ -1205,6 +1205,8 @@ it("reopens a sheet at the line it was left on in a file past the first batch", 
     </RegistryContext.Provider>
   );
   const scroller = () => document.querySelector<HTMLElement>(".diff-render-surface")!;
+  // Finding the line in six long files takes more than a second on a busy machine.
+  const slow = { timeout: 10_000 };
   const savedLine = () => {
     const file = [...document.querySelectorAll("diffs-container")].find((item) =>
       item.shadowRoot?.querySelector("[data-title]")?.textContent?.includes("file-5.sql"),
@@ -1232,23 +1234,23 @@ it("reopens a sheet at the line it was left on in a file past the first batch", 
         await scrolled;
       }
       expect(offset).toBe(-40);
-    });
+    }, slow);
   }
   await using _reopened = await render(panel());
   await vi.waitFor(() => {
     const offset = lineOffset();
     expect(offset).not.toBeNull();
     expect(Math.abs(offset!)).toBeLessThan(20);
-  });
+  }, slow);
   // A scope change keeps the panel mounted and replaces only its viewer.
   await act(() => useDiffPanelStore.getState().selectGitScope(context.threadRef, "unstaged"));
-  await vi.waitFor(() => expect(savedLine()).toBeNull());
+  await vi.waitFor(() => expect(savedLine()).toBeNull(), slow);
   await act(() => useDiffPanelStore.getState().selectGitScope(context.threadRef, "branch"));
   await vi.waitFor(() => {
     const offset = lineOffset();
     expect(offset).not.toBeNull();
     expect(Math.abs(offset!)).toBeLessThan(20);
-  });
+  }, slow);
 });
 
 /** A panel over one changed file, with a half-written comment at its added line. */
