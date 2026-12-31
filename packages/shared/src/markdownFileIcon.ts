@@ -321,6 +321,11 @@ const FILE_ICON_BY_EXTENSION: Readonly<Record<string, MarkdownFileIcon>> = {
   zsh: "bash",
 };
 
+// No extension above has more parts, so a name with thousands of dots is not joined again at each.
+const EXTENSION_PARTS = Math.max(
+  ...Object.keys(FILE_ICON_BY_EXTENSION).map((extension) => extension.split(".").length),
+);
+
 /** The icon of a file link or path, by its name and then its longest known extension. */
 export function resolveMarkdownFileIcon(value: string): MarkdownFileIcon {
   const basename = fileBasename(value).replace(POSITION_SUFFIX_PATTERN, "").toLowerCase();
@@ -330,7 +335,8 @@ export function resolveMarkdownFileIcon(value: string): MarkdownFileIcon {
     return "typescript";
   }
   const segments = basename.split(".");
-  for (let index = 1; index < segments.length; index += 1) {
+  const first = Math.max(1, segments.length - EXTENSION_PARTS);
+  for (let index = first; index < segments.length; index += 1) {
     const extension = segments.slice(index).join(".");
     if (Object.hasOwn(FILE_ICON_BY_EXTENSION, extension)) return FILE_ICON_BY_EXTENSION[extension]!;
   }
