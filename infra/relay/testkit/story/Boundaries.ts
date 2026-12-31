@@ -57,6 +57,7 @@ import * as HookInboxStore from "../../src/hooks/HookInboxStore.ts";
 import * as Upstream from "../../src/hooks/upstream.ts";
 import * as CloudMintSigner from "../../src/auth/CloudMintSigner.ts";
 import { refreshDeliveryProof } from "../../src/hooks/deliveryProof.ts";
+import * as DailyTotal from "../../src/mobileTelemetry/DailyTotal.ts";
 import * as MobileTelemetry from "../../src/mobileTelemetry/MobileTelemetry.ts";
 import * as RelayRuntime from "../../src/runtime.ts";
 import * as SharedCache from "../../src/SharedCache.ts";
@@ -954,6 +955,17 @@ export const makeRelayTestContext = Effect.fn("RelayStory.makeContext")(function
   const sentEmails: Array<AccountEmails.AccountEmailMessage> = [];
   let emailFailNext: Error | null = null;
   const sourceMaps = new Map<string, string>();
+  const keptTotal = new Map<string, unknown>();
+  const totalStorage: DailyTotal.TotalStorage = {
+    get: (key) => keptTotal.get(key),
+    put: (key, value) => void keptTotal.set(key, value),
+  };
+  const dailyTotal = {
+    storage: totalStorage,
+    /** What the Durable Object answers; a story can replace it. */
+    spend: (bytes: number): Effect.Effect<DailyTotal.Spent> =>
+      Effect.map(Clock.currentTimeMillis, (now) => DailyTotal.spend(totalStorage, bytes, now)),
+  };
   const rateLimits = {
     allowHook: (_key: string) => true,
     allowEndpoint: (_key: string) => true,
@@ -1047,6 +1059,9 @@ export const makeRelayTestContext = Effect.fn("RelayStory.makeContext")(function
         ),
         Layer.succeed(MobileTelemetry.MobileTelemetryRateLimiter, {
           allow: (key) => Effect.sync(() => rateLimits.allowMobileTelemetry(key)),
+        }),
+        Layer.succeed(DailyTotal.MobileTelemetryDailyTotal, {
+          spend: (bytes) => Effect.suspend(() => dailyTotal.spend(bytes)),
         }),
         MobileTelemetry.layerSourceMaps.pipe(
           Layer.provide(
@@ -1212,6 +1227,7 @@ export const makeRelayTestContext = Effect.fn("RelayStory.makeContext")(function
     },
     sourceMaps,
     rateLimits,
+    dailyTotal,
     spans,
     boundaryCalls,
     runtimeContext,

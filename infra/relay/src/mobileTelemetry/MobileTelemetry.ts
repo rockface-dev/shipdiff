@@ -17,6 +17,7 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import { RelayApi, type RelayMobileTelemetrySignal } from "@t3tools/contracts/relay";
 
+import * as DailyTotal from "./DailyTotal.ts";
 import {
   applySymbolication,
   bundleSourceMapKey,
@@ -26,8 +27,11 @@ import {
 } from "./otlpLogs.ts";
 import { decodeSourceMap, type CompactSourceMap } from "./sourceMap.ts";
 
-/** Observe splits batches the endpoint answers 413 for, so this only bounds one request. */
-export const MOBILE_TELEMETRY_MAX_BODY_BYTES = 2 * 1024 * 1024;
+/**
+ * Observe splits batches the endpoint answers 413 for, so this only bounds one request. Its largest
+ * batch of measurements is about 160 KB, a crash with the longest stack it keeps about 70 KB.
+ */
+export const MOBILE_TELEMETRY_MAX_BODY_BYTES = 256 * 1024;
 /** Per client IP. An app flushes a few batches per launch and background. */
 export const MOBILE_TELEMETRY_RATE_LIMIT = { limit: 120, periodSeconds: 60 } as const;
 /** Inside the relay's 9 s request deadline, so a slow Axiom answers as `upstream_timeout`. */
@@ -192,6 +196,7 @@ const hasNoBody = (request: HttpServerRequest.HttpServerRequest) =>
 const make = Effect.gen(function* () {
   const settings = yield* MobileTelemetrySettings;
   const rateLimiter = yield* MobileTelemetryRateLimiter;
+  const dailyTotal = yield* DailyTotal.MobileTelemetryDailyTotal;
   const sourceMaps = yield* SourceMaps;
   const httpClient = yield* HttpClient.HttpClient;
 
@@ -299,6 +304,12 @@ const make = Effect.gen(function* () {
             ),
           )) ?? read.success)
         : read.success;
+
+    const refusal = yield* DailyTotal.refusal(dailyTotal, body.length);
+    if (refusal !== undefined) {
+      yield* outcome(refusal.error);
+      return errorResponse(refusal.status, refusal.error, { "retry-after": refusal.retryAfter });
+    }
 
     const upstream = yield* forward(settings.destinations[signal], body).pipe(Effect.result);
     if (Result.isFailure(upstream)) {
