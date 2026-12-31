@@ -6,7 +6,11 @@ import { useState } from "react";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
-import { ApprovalChangeLines, ApprovalChangeNote } from "./ApprovalChangeLines";
+import {
+  ApprovalChangeLines,
+  ApprovalChangeNote,
+  ApprovalOutsideNote,
+} from "./ApprovalChangeLines";
 
 /**
  * What an approval asks to run, as it will run: characters a screen would not draw are shown by
@@ -32,6 +36,7 @@ export function ApprovalText({
   const cut = hiddenLength > 0;
   return (
     <>
+      <ApprovalOutsideNote change={change} />
       <ApprovalTextBox
         parts={parts}
         lined={Boolean(change?.text)}

@@ -22,7 +22,11 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
 import type { PendingApproval } from "@t3tools/client-runtime/work-log/thread-feed";
 import { useEnvironmentScope } from "../../state/session";
-import { ApprovalChangeLines, ApprovalChangeNote } from "./ApprovalChangeLines";
+import {
+  ApprovalChangeLines,
+  ApprovalChangeNote,
+  ApprovalOutsideNote,
+} from "./ApprovalChangeLines";
 
 export interface PendingApprovalCardProps {
   readonly environmentId: EnvironmentId;
@@ -71,6 +75,7 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
           ? m(PUSH_HOOKS_APPROVAL_QUESTION)
           : (props.approval.appName ?? props.approval.requestKind)}
       </Text>
+      <ApprovalOutsideNote change={props.approval.fileChange} />
       {pushHooks ? (
         <View className="gap-1.5">
           {pushHooksApprovalRows(pushHooks, m).map((row, index) => (

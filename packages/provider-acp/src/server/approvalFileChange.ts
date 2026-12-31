@@ -3,6 +3,13 @@ import { diffArrays } from "diff";
 import * as Schema from "effect/Schema";
 import type * as EffectAcpSchema from "effect-acp/compat";
 
+import {
+  namedBy,
+  namedIn,
+  reachOf,
+  type ThreadFolders,
+  type TouchedPath,
+} from "./approvalReach.ts";
 import { ACP_RAW_INPUT_PATH_KEYS, unknownRecord } from "./clientPolicy.ts";
 import {
   type AcpPermissionRequest,
@@ -126,6 +133,36 @@ export function approvalFileChange(
   }
 }
 
+const MOST_NAMED = 3;
+
+/** The real places of those files that lie outside the thread's folders. */
+function saidOutside(touched: ReadonlyArray<TouchedPath>, folders: ThreadFolders) {
+  const { outside } = reachOf(touched, folders);
+  if (outside.length === 0) return {};
+  const named = outside.slice(0, MOST_NAMED).map(nameOnOneLine);
+  const others = outside.length - named.length;
+  return { outside: others === 0 ? named : [...named, `… +${others}`] };
+}
+
+/**
+ * The approval with what only the disk tells. A path alone does not say where it leads: it may go
+ * through a link, or up and out. This must never cost the approval either.
+ */
+export function approvalOnDisk(
+  approval: ReturnType<typeof approvalFileChange>,
+  asked: () => { readonly touched: ReadonlyArray<TouchedPath> },
+  folders: ThreadFolders,
+): ReturnType<typeof approvalFileChange> {
+  try {
+    const { touched } = asked();
+    const said = saidOutside(touched, folders);
+    if (Object.keys(said).length === 0) return approval;
+    return { fileChange: { ...(approval.fileChange ?? { text: "", note: "unshown" }), ...said } };
+  } catch {
+    return approval;
+  }
+}
+
 const CONTEXT_LINES = 3;
 
 /** An agent may send whole files. Only the lines around a change stay, so no cut can hide it. */
@@ -226,16 +263,12 @@ function kiroReview(request: EffectAcpSchema.RequestPermissionRequest) {
   const kiro = unknownRecord(unknownRecord(request._meta)?.kiro);
   if (kiro?.type !== "turn_approval" || !Array.isArray(kiro.files)) return undefined;
   return kiro.files.map((file) => ({
-    path: String(unknownRecord(file)?.path ?? ""),
+    path: typeof file === "string" ? file : String(unknownRecord(file)?.path ?? ""),
     toolCallId: String(unknownRecord(file)?.toolCallId ?? ""),
   }));
 }
 
-/**
- * The change an ACP agent asks about: the one in its request, else the one it sent before for the
- * same call, which the card then says.
- */
-export function acpRequestFileChange(input: {
+interface AcpRequest extends ThreadFolders {
   readonly driver: string;
   /** As it came, without what earlier updates said of the call. */
   readonly request: EffectAcpSchema.RequestPermissionRequest;
@@ -245,8 +278,64 @@ export function acpRequestFileChange(input: {
   readonly tools: ReadonlyMap<string, AcpToolCallState>;
   /** Whether an update of a call could not be read. */
   readonly unread: (toolCallId: string) => boolean;
-  readonly cwd: string | null;
-}): ReturnType<typeof approvalFileChange> {
+}
+
+/** A field no schema vouches for, when it holds a path. */
+const touchedAt = (path: unknown, removed = false): ReadonlyArray<TouchedPath> =>
+  typeof path === "string" ? [{ path, removed }] : [];
+
+/** The paths that the request and the updates before it name. Policy may know them as one unknown. */
+function acpLocations({ request: { toolCall }, tools }: AcpRequest) {
+  const paths = [
+    ...namedIn({ locations: toolCall.locations }),
+    ...namedBy(tools.get(toolCall.toolCallId)),
+  ];
+  return [...new Set(paths)].map((path) => ({ path }));
+}
+
+/** Every file an ACP request names, in its fields or in its change. */
+function acpTouched(input: AcpRequest): ReadonlyArray<TouchedPath> {
+  const { request, named } = input;
+  const { oldPath, newPath } = unknownRecord(named.rawInput) ?? {};
+  const from = named.kind === "move" && newPath !== oldPath ? oldPath : undefined;
+  const consent = unknownRecord(unknownRecord(unknownRecord(request._meta)?.kiro)?.consent);
+  const deletes = named.kind === "delete";
+  const changes = changesIn(named.content).flatMap((entry) => {
+    if (entry.type !== "diff") return [];
+    // A call that says "delete" and brings a text writes it.
+    if (!("changes" in entry)) {
+      return touchedAt(entry.path, deletes && entry.newText === "");
+    }
+    return (entry.changes ?? []).flatMap((change) => [
+      ...touchedAt(change.path, change.operation === "delete"),
+      ...(change.operation === "move" ? touchedAt(change.oldPath, true) : []),
+    ]);
+  });
+  return [
+    ...(kiroReview(request) ?? []).map(({ path }) => ({ path })),
+    ...(consent?.capability === "fs_write" ? [{ path: String(consent.resource ?? "") }] : []),
+    // Without its kind and its diffs, no two names come back as one "old -> new".
+    ...extractPermissionFilePaths({
+      ...named,
+      kind: null,
+      content: null,
+      locations: acpLocations(input),
+    }).map((path) => ({
+      path,
+      removed: deletes || path === from,
+    })),
+    ...changes,
+  ];
+}
+
+/**
+ * The change an ACP agent asks about: the one in its request, else the one it sent before for the
+ * same call, which the card then says.
+ */
+export const acpRequestFileChange = (input: AcpRequest) =>
+  approvalOnDisk(requestedChange(input), () => ({ touched: acpTouched(input) }), input);
+
+function requestedChange(input: AcpRequest): ReturnType<typeof approvalFileChange> {
   const { request, named, tools, cwd } = input;
   const own = (input.driver === "fx" && fxWrite(request.toolCall)) || request.toolCall.content;
   if (changesIn(own).length > 0) return acpApprovalFileChange(own, named, cwd);
@@ -273,8 +362,17 @@ export function acpRequestFileChange(input: {
   }, "earlier");
 }
 
-/** A line break in a file's name would pass for the end of it. */
-export const nameOnOneLine = (name: string) => name.replaceAll("\n", "⏎");
+/** The box of a card shows about this much of one name, and the end of a path says the most. */
+const LONGEST_NAME = 200;
+
+const withEndInSight = (name: string) =>
+  name.length <= LONGEST_NAME
+    ? name
+    : `${name.slice(0, 90).replace(/[\uD800-\uDBFF]$/u, "")} … ${name.slice(-100).replace(/^[\uDC00-\uDFFF]/u, "")}`;
+
+/** A line break in a file's name would pass for the end of it. `name` may be "old -> new". */
+export const nameOnOneLine = (name: string) =>
+  name.replaceAll("\n", "⏎").split(" -> ").map(withEndInSight).join(" -> ");
 
 /** A name alone on its line. `+page.svelte` would look like an added line, `./+page.svelte` not. */
 const nameAlone = (name: string) => (/^(?:@@|[-+ ])/u.test(name) ? `./${name}` : name);
