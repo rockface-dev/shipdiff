@@ -655,15 +655,15 @@ function ProjectDetail({
             }
             description={
               hasOtherMembers
-                ? gt`Deletes the selected machine's checkout entries and their threads. Other machines and files on disk are not touched.`
+                ? gt`Deletes the selected machine's checkout entries and their threads. Other machines are not touched. The project folder stays on disk.`
                 : group.memberProjects.length > 1
                   ? gt`${plural(
                       { count: group.memberProjects.length },
                       {
-                        other: part`Deletes all ${{ count: group.memberProjects.length }} checkout entries and their threads on every machine. Files on disk are not touched.`,
+                        other: part`Deletes all ${{ count: group.memberProjects.length }} checkout entries and their threads on every machine. The project folders stay on disk.`,
                       },
                     )}`
-                  : gt`Deletes the project entry and its threads. Files on disk are not touched.`
+                  : gt`Deletes the project entry and its threads. The project folder stays on disk.`
             }
             control={
               <Button

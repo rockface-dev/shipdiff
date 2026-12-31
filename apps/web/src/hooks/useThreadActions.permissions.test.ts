@@ -5,6 +5,11 @@ import {
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { LocalApi } from "@t3tools/contracts/ipc";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  type ServerSettings,
+  type WorktreeKeepWhen,
+} from "@t3tools/contracts/settings";
 import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -20,7 +25,10 @@ import {
 } from "../threadDetailsExpandedStore";
 
 const state = vi.hoisted(() => ({
-  serverConfig: { shellThreadFamilies: false },
+  serverConfig: { shellThreadFamilies: false } as {
+    shellThreadFamilies: boolean;
+    settings?: ServerSettings;
+  },
   familyLookupFails: false,
   scheduledTasks: [] as { title: string; threadId: string | null }[],
   scopes: new Map<string, Set<string>>(),
@@ -63,6 +71,7 @@ const state = vi.hoisted(() => ({
   sessionLookupFails: false,
   uncommittedFiles: [] as { path: string }[],
   ignoredFiles: [] as { path: string }[],
+  ownEnvFiles: undefined as string[] | undefined,
   ignoredFolders: [] as string[] | undefined,
   commits: undefined as object | undefined,
   taskFolder: null as object | null,
@@ -140,6 +149,7 @@ vi.mock("../state/use-atom-query-runner", () => ({
                 truncated: false,
                 ...(state.ignoredFolders === undefined ? {} : { folders: state.ignoredFolders }),
                 ...(state.commits === undefined ? {} : { commits: state.commits }),
+                ...(state.ownEnvFiles === undefined ? {} : { ownEnvFiles: state.ownEnvFiles }),
                 taskFolder: state.taskFolder,
               }),
 }));
@@ -400,6 +410,8 @@ beforeEach(() => {
   state.sessionLookupFails = false;
   state.uncommittedFiles = [];
   state.ignoredFiles = [];
+  state.ownEnvFiles = undefined;
+  delete state.serverConfig.settings;
   state.ignoredFolders = [];
   state.commits = { onNoBranch: 0, submodules: [] };
   state.taskFolder = null;
@@ -759,6 +771,32 @@ describe("thread action permissions", () => {
       "",
       "Delete the worktree too?",
     ]);
+  });
+
+  it.each<[string, WorktreeKeepWhen, string[] | undefined, boolean]>([
+    ["an .env of its own", "uncommitted-changes", [".env"], true],
+    ["none", "uncommitted-changes", [], false],
+    ["an older server", "uncommitted-changes", undefined, false],
+    ["an .env that the chosen rule deletes", "tracked-changes", [".env"], false],
+  ])("with cleanup on, asks about a worktree only for %s", async (_, keepWhen, own, asks) => {
+    seedWorktreeThread();
+    state.serverConfig.settings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      storageCleanup: {
+        ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+        worktreeOnDelete: true,
+        worktreeKeepWhen: keepWhen,
+      },
+    };
+    state.ignoredFiles = [{ path: ".env" }];
+    state.ownEnvFiles = own;
+    await useThreadActions().deleteThread(target);
+    expect(state.confirm).toHaveBeenCalledTimes(asks ? 1 : 0);
+    if (asks)
+      expect(state.confirm.mock.calls[0]?.[0]).toContain(
+        "Ignored files that will be deleted: 1 (.env)",
+      );
+    expect(state.requests.some(({ action }) => action === "removeWorktree")).toBe(asks);
   });
 
   it("keeps an archived thread's worktree when another thread or project uses it", async () => {

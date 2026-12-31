@@ -26,6 +26,7 @@ import { useThreadTitle } from "../../state/threadTitles";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { WORKTREE_KEEP_WHEN } from "@t3tools/client-runtime/worktree-cleanup-settings";
+import { deletedThreadWorktreeNote } from "@t3tools/client-runtime/worktree-deletion-notes";
 import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useDebouncedValue } from "../../state/queries";
@@ -696,6 +697,10 @@ export function WorktreeCleanupSection() {
     ...scopedSettings.storageCleanup,
     ...resolveWorktreeCleanup(scopedSettings, null),
   };
+  const keepNote = messages(WORKTREE_KEEP_WHEN[settings.worktreeKeepWhen].description);
+  const keepsOwnEnv = connectedEnvironments.every(
+    ({ serverConfig }) => serverConfig?.environment.capabilities.keepsOwnEnvFiles === true,
+  );
   const projectMode = (entry: ScopedSettingsTarget | null) =>
     entry?.sources.worktreeCleanup === "project"
       ? (entry.settings.worktreeCleanup?.mode ?? "inherit")
@@ -804,7 +809,7 @@ export function WorktreeCleanupSection() {
               title={gt`Delete worktrees with deleted threads`}
               status={ruleStatus("worktreeOnDelete")}
               managedPaths={lockablePath("worktreeOnDelete")}
-              description={gt`Remove unused worktrees when active or archived threads are deleted. Worktrees with local changes are kept.`}
+              description={`${gt`Remove unused worktrees when active or archived threads are deleted.`} ${messages(deletedThreadWorktreeNote(settings.worktreeKeepWhen, keepsOwnEnv))}`}
               serverScoped={!isProjectScope}
               control={
                 <Switch
@@ -818,7 +823,7 @@ export function WorktreeCleanupSection() {
               title={gt`Delete merged worktrees`}
               status={ruleStatus("worktreeOnMerge")}
               managedPaths={lockablePath("worktreeOnMerge")}
-              description={gt`Remove worktrees whose pull request is merged and whose commits are included in the default branch.`}
+              description={`${gt`Remove worktrees whose pull request is merged and whose commits are included in the default branch.`} ${keepNote}`}
               serverScoped={!isProjectScope}
               control={
                 <Switch
@@ -832,7 +837,7 @@ export function WorktreeCleanupSection() {
               title={gt`Delete inactive worktrees`}
               status={ruleStatus("worktreeAfterDays")}
               managedPaths={lockablePath("worktreeAfterDays")}
-              description={gt`Remove worktrees after their threads have been inactive for this many days. Branches and thread history are kept.`}
+              description={`${gt`Remove worktrees after their threads have been inactive for this many days. Branches and thread history are kept.`} ${keepNote}`}
               serverScoped={!isProjectScope}
               control={
                 <RetentionControl
@@ -865,7 +870,7 @@ export function WorktreeCleanupSection() {
                     ]
                       .filter(Boolean)
                       .join(". ")}
-                    description={gt`Remove worktrees this many days after their thread settles. Set 0 days to remove them at the next cleanup. Branches and thread history are kept.`}
+                    description={`${gt`Remove worktrees this many days after their thread settles. Set 0 days to remove them at the next cleanup. Branches and thread history are kept.`} ${keepNote}`}
                     serverScoped={!isProjectScope}
                     control={
                       <RetentionControl

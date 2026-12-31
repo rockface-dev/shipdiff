@@ -325,6 +325,9 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
           truncated: false,
           folders: ["data/", "secrets/"],
         });
+        const { ownEnvFiles } = yield* workspaceEntries.listIgnoredFiles({ cwd, withOwnEnv: true });
+        // The main checkout itself, whose files are nobody's copies.
+        expect(ownEnvFiles).toEqual([".env", "apps/web/.env.local"]);
       }),
     );
 

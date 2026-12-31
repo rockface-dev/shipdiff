@@ -30,6 +30,7 @@ import { moveUnsentNewChats } from "../../state/newChat.ts";
 import { projectEnvironment, projectGroupsAtom } from "../../state/projects.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { environmentSession, sessionHasScope } from "../../state/server.ts";
+import { environmentServerConfigsAtom } from "../../state/threadList.ts";
 import { environmentThreadShells, readUnloadedThreadCount } from "../../state/threads.ts";
 import { ContextMenu } from "../../ui/ContextMenu.tsx";
 import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
@@ -95,6 +96,7 @@ function planRemoval(
         members,
       }),
       threads,
+      serverConfigs: appAtomRegistry.get(environmentServerConfigsAtom),
       unloadedThreadCount: readUnloadedThreadCount(targets, threads),
       snapshotSequence: (environmentId) =>
         shellSnapshotSequence(appAtomRegistry.get(environmentShell.stateValueAtom(environmentId))),
