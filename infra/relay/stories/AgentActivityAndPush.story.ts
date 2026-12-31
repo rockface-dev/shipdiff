@@ -175,7 +175,7 @@ describe("Spec: Agent Activity, Mobile Devices, APNs, FCM, and Pruning", () => {
       });
       const pushOnlyPad = Story.Device.ios("ios-push-only", {
         label: "Push-only iPad",
-        bundleId: "com.t3tools.t3code.dev",
+        bundleId: "com.t3tools.t3code",
         apsEnvironment: "sandbox",
         pushToken: "push-only-1",
         preferences: { liveActivitiesEnabled: false },
