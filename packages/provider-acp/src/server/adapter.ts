@@ -107,6 +107,7 @@ import {
   offerablePromptSuggestion,
 } from "@t3tools/provider-core/server/promptSuggestion";
 import { acpApprovalPrompt, acpRequestFileChange } from "./approvalFileChange.ts";
+import { namedBy, namedField, namedIn } from "./approvalReach.ts";
 import {
   makeAcpMcpOverAcpBridge,
   toAcpRequestError,
@@ -8787,6 +8788,11 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   ? {
                       ...stored,
                       changedPaths: mergeAcpChangedPaths(stored.changedPaths, chunkPaths),
+                      ...namedField(
+                        mergeAcpChangedPaths(stored.changedPaths, chunkPaths),
+                        namedBy(stored),
+                        namedIn({ content: [update.content] }),
+                      ),
                       ...(update.content.type === "diff" ? { carriedDiff: true as const } : {}),
                     }
                   : stored;
@@ -9996,6 +10002,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                           tools,
                           unread: (id) => unreadToolCalls.has(params.sessionId, id),
                           cwd: approvalContext.input.runtimePolicy.cwd,
+                          workspace: approvalContext.input.runtimePolicy.workspace,
                         }),
                     ),
                   };

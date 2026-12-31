@@ -6,12 +6,14 @@ import {
 import type { ProviderApprovalFileChange } from "@t3tools/contracts/approvalFileChange";
 import {
   approvalFileChange,
+  approvalOnDisk,
   COMPARED,
   comparedLines,
   heading,
   linesOf,
   signed,
 } from "@t3tools/provider-acp/server/approvalFileChange";
+import type { ThreadFolders, TouchedPath } from "@t3tools/provider-acp/server/approvalReach";
 import type * as CodexSchema from "effect-codex-app-server/schema";
 
 const textOf = (value: unknown) => (typeof value === "string" ? value : undefined);
@@ -74,12 +76,21 @@ function changedLines(
   }
 }
 
+const CLAUDE_FILE_TOOLS = new Set(["write", "edit", "multiedit", "notebookedit"]);
+const NO_FOLDERS: ThreadFolders = { cwd: null };
+
 /** What Claude's file tools would write, read from the input the user is asked to approve. */
 export function claudeApprovalFileChange(
   tool: string,
   toolInput: Record<string, unknown>,
+  folders: ThreadFolders = NO_FOLDERS,
 ): { readonly fileChange?: ProviderApprovalFileChange } {
-  return approvalFileChange(() => changedLines(tool, toolInput));
+  const paths = CLAUDE_FILE_TOOLS.has(tool) ? [toolInput.file_path, toolInput.notebook_path] : [];
+  return approvalOnDisk(
+    approvalFileChange(() => changedLines(tool, toolInput)),
+    () => ({ touched: paths.flatMap((path) => (typeof path === "string" ? [{ path }] : [])) }),
+    folders,
+  );
 }
 
 /**
@@ -123,11 +134,55 @@ function codexLines(
   return lines;
 }
 
+interface CodexChange {
+  readonly path: string;
+  readonly kind: { readonly type: string; readonly move_path?: string | null };
+}
+
+/** The files a change of Codex touches, and the folder it wants to write to besides. */
+function codexTouched(
+  changes: ReadonlyArray<CodexChange>,
+  grantRoot: string | null | undefined,
+): ReadonlyArray<TouchedPath> {
+  const files = changes.flatMap(({ path, kind }) =>
+    kind.move_path
+      ? [{ path, removed: true }, { path: kind.move_path }]
+      : [{ path, removed: kind.type === "delete" }],
+  );
+  return grantRoot?.trim() ? [...files, { path: grantRoot }] : files;
+}
+
 /** What Codex would write: the changes of the item an approval names, as they were proposed. */
 export function codexApprovalFileChange(
   changes: ReadonlyArray<CodexSchema.V2FileUpdateChange> = [],
+  folders: ThreadFolders = NO_FOLDERS,
+  grantRoot?: string | null,
 ): { readonly fileChange?: ProviderApprovalFileChange } {
-  return approvalFileChange(() => (changes.length === 0 ? undefined : codexLines(changes)));
+  return approvalOnDisk(
+    approvalFileChange(() => (changes.length === 0 ? undefined : codexLines(changes))),
+    () => ({ touched: codexTouched(changes, grantRoot) }),
+    folders,
+  );
+}
+
+/** The place a grant begins at. The project's own folder and unnamed ones have none to look up. */
+function codexGrantedFolder(path: CodexSchema.V2FileSystemPath): ReadonlyArray<string> {
+  if (path.type === "path") return [path.path];
+  if (path.type === "glob_pattern") return [path.pattern.replace(/[^\\/]*[*?[{].*$/su, "") || "."];
+  if (path.value.kind === "root") return ["/"];
+  return path.value.kind === "slash_tmp" ? ["/tmp"] : [];
+}
+
+/** The folders Codex asks to write to. */
+export function codexAccessFileChange(
+  { fileSystem }: CodexSchema.PermissionsRequestApprovalParams["permissions"],
+  folders: ThreadFolders,
+): { readonly fileChange?: ProviderApprovalFileChange } {
+  const entries = (fileSystem?.entries ?? []).flatMap(({ access, path }) =>
+    access === "write" ? codexGrantedFolder(path) : [],
+  );
+  const touched = [...(fileSystem?.write ?? []), ...entries].map((path) => ({ path }));
+  return approvalOnDisk({}, () => ({ touched }), folders);
 }
 
 /** Keeps what Codex made of a change it has announced, for an approval it asks for after this. */

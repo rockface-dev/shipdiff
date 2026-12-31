@@ -13,6 +13,13 @@ const WHOLE = {
   tailNamedRuns: 0,
 };
 
+/** What a card says first of all, once for each of these files. */
+export const APPROVAL_OUTSIDE = msg("Outside this thread's folder:");
+
+/** The real places of files outside the thread's folder, undrawn characters by name. */
+export const approvalOutsidePaths = (change: ProviderApprovalFileChange | undefined) =>
+  (change?.outside ?? []).map((path) => approvalTextParts(path).parts);
+
 /** What a card says below the change, or in place of it. */
 const APPROVAL_CHANGE_NOTES = {
   unshown: msg("This card cannot show what would change."),

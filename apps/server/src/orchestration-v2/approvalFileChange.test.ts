@@ -170,6 +170,9 @@ type ShownCard = readonly [
   note: string | undefined,
 ];
 
+/** Of files outside the thread's folder, as these are: that is said also where no line is shown. */
+const UNSHOWN = ["", "unshown"] as const;
+
 /** What each approval shows, by the id the agent gave the request. */
 const shownCards = (harness: AdapterHarness.AdapterHarness): Record<string, ShownCard> =>
   Object.fromEntries(
@@ -424,7 +427,7 @@ describe("a file change approval", () => {
           undefined,
         ],
         // No text is better than the old one.
-        unreadable: ["update /w/b.ts", undefined, undefined],
+        unreadable: ["update /w/b.ts", ...UNSHOWN],
         "never-started": [undefined, undefined, undefined],
         "broken-name": ["delete /w/e⏎+x.ts", "-gone", undefined],
       });
@@ -452,7 +455,7 @@ describe("a file change approval", () => {
       const file = "kiro_permission_modes/kiro_supervised_transcript.ndjson";
       const [first, review] = yield* playRecording("kiro", file);
       // At its first question Kiro has sent the change only in a form of its own.
-      assert.deepEqual(first, ["/w/kiro-permission-probe.txt", undefined, undefined]);
+      assert.deepEqual(first, ["/w/kiro-permission-probe.txt", ...UNSHOWN]);
       assert.deepEqual(review, [
         "/w/kiro-permission-probe.txt",
         "@@ write file:///w/kiro-permission-probe.txt @@\n+kiro permission probe",
@@ -701,12 +704,12 @@ describe("a file change approval", () => {
         ],
         "id-only": ["/w/a.ts", edit, "earlier"],
         command: ["npm run format", undefined, undefined],
-        "one-of-two": ["/w/a.ts", undefined, undefined],
-        unread: ["/w/a.ts", undefined, undefined],
+        "one-of-two": ["/w/a.ts", ...UNSHOWN],
+        unread: ["/w/a.ts", ...UNSHOWN],
         "all-of-one": ["/w/a.ts", edit, undefined],
-        delete: ["delete /w/a.ts", undefined, undefined],
-        rename: ["move /w/a.ts -> /w/b.ts", undefined, undefined],
-        move: ["move /w/a.ts\nmove /w/b⏎+c.ts", undefined, undefined],
+        delete: ["delete /w/a.ts", ...UNSHOWN],
+        rename: ["move /w/a.ts -> /w/b.ts", ...UNSHOWN],
+        move: ["move /w/a.ts\nmove /w/b⏎+c.ts", ...UNSHOWN],
         untold: ["Delete the old notes", undefined, undefined],
         signs: [
           "./+page.svelte\n./-draft.txt",
@@ -714,7 +717,7 @@ describe("a file change approval", () => {
           undefined,
         ],
         "sign-deleted": ["delete +page.svelte", undefined, undefined],
-        private: ["/w/a.ts", undefined, undefined],
+        private: ["/w/a.ts", ...UNSHOWN],
       });
     }).pipe(Effect.scoped, Effect.provide(AdapterHarness.testLayer())),
   );
@@ -972,6 +975,27 @@ describe("a file change approval", () => {
     assert.isTrue(between.fileChange!.cut!.writes);
   });
 
+  it.effect("keeps the end of a long name in sight on Claude's card", () =>
+    Effect.gen(function* () {
+      const { harness, claude } = yield* makeSupervisedThread;
+      const file_path = `/workspace/${"deep/".repeat(100)}.ssh/config`;
+      yield* claude
+        .requestToolPermission({
+          toolName: "Write",
+          toolInput: { file_path, content: "x" },
+          toolUseID: "tool-write",
+        })
+        .pipe(Effect.forkScoped);
+      yield* harness.awaitRequest();
+      const { turnItem } = yield* harness.awaitEventOf(
+        "turn_item.updated",
+        (event) => event.turnItem.type === "approval_request",
+      );
+      const prompt = turnItem.type === "approval_request" ? turnItem.prompt : undefined;
+      assert.match(prompt ?? "", /^Write: \/workspace\/deep.* … .*\/deep\/\.ssh\/config$/u);
+    }).pipe(Effect.scoped, Effect.provide(AdapterHarness.testLayer())),
+  );
+
   it.effect("carries what Claude would write while it waits", () =>
     Effect.gen(function* () {
       const { harness, claude } = yield* makeSupervisedThread;
@@ -997,6 +1021,7 @@ describe("a file change approval", () => {
       const waiting = decodeItem(projectTurnItemForWire(turnItem));
       assert.deepEqual(waiting.type === "approval_request" ? waiting.fileChange : undefined, {
         text: " # Notes\n-old line\n+new line",
+        outside: ["/workspace/notes.md"],
       });
 
       assert.notProperty(withoutApprovalFileChange(turnItem), "fileChange");

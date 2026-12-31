@@ -6,6 +6,7 @@
     "./server/AcpSessionRuntime": "./src/server/AcpSessionRuntime.ts",
     "./server/adapter": "./src/server/adapter.ts",
     "./server/approvalFileChange": "./src/server/approvalFileChange.ts",
+    "./server/approvalReach": "./src/server/approvalReach.ts",
     "./server/capabilities": "./src/server/capabilities.ts",
     "./server/clientPolicy": "./src/server/clientPolicy.ts",
     "./server/clientTerminals": "./src/server/clientTerminals.ts",

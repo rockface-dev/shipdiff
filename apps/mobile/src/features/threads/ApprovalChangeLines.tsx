@@ -1,6 +1,8 @@
 import {
+  APPROVAL_OUTSIDE,
   approvalChangeLines,
   approvalChangeNotes,
+  approvalOutsidePaths,
 } from "@t3tools/client-runtime/state/approval-file-change";
 import type { ApprovalTextPart } from "@t3tools/client-runtime/state/thread-requests";
 import type { ProviderApprovalFileChange } from "@t3tools/contracts/approvalFileChange";
@@ -34,6 +36,23 @@ export function ApprovalChangeLines(props: { readonly parts: ReadonlyArray<Appro
       </View>
     );
   });
+}
+
+/** Files that lie outside the thread's folder, by their real place, above all else on the card. */
+export function ApprovalOutsideNote(props: {
+  readonly change: ProviderApprovalFileChange | undefined;
+}) {
+  const m = useMessages();
+  return approvalOutsidePaths(props.change).map((parts, index) => (
+    <Text
+      // oxlint-disable-next-line react/no-array-index-key -- places never reorder and two may read alike
+      key={index}
+      selectable
+      className="font-sans text-xs leading-normal text-warning-foreground"
+    >
+      {`${m(APPROVAL_OUTSIDE)} ${parts.map((part) => part.text).join("")}`}
+    </Text>
+  ));
 }
 
 /** Why the card shows no line, or what must be known about those it shows. */
