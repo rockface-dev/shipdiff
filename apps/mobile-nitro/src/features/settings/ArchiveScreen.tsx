@@ -1,6 +1,7 @@
 import { foldSearchText } from "@t3tools/shared/path";
 import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { failureAlert } from "@t3tools/client-runtime/state/failure-alert";
 import { createOrchestrationEnvironmentAtoms } from "@t3tools/client-runtime/state/orchestration";
 import { orderPinnedEnvironmentsFirst } from "@t3tools/client-runtime/state/presentation";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
@@ -168,12 +169,11 @@ async function runThreadAction(
       : action === "unarchive"
         ? mNow(msg("The thread could not be unarchived."))
         : mNow(msg("The thread could not be deleted."));
-  void showAlert(
+  const title =
     action === "unarchive"
       ? mNow(msg("Could not unarchive thread"))
-      : mNow(msg("Could not delete thread")),
-    message,
-  );
+      : mNow(msg("Could not delete thread"));
+  void showAlert(...failureAlert(result, title, message));
   return false;
 }
 

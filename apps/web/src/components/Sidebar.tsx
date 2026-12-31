@@ -279,6 +279,7 @@ import {
   useActiveRowReveal,
 } from "./sidebar/routeReveal";
 import { stackedThreadToast, toastManager } from "./ui/toast";
+import { toastLostReply } from "./toastLostReply";
 import { titleRegenerationToast } from "./threadTitleRegenerationToast";
 import { copyThreadReference } from "../lib/copyThreadReference";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
@@ -1927,6 +1928,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         environmentId: threadRef.environmentId,
         input: { threadId: threadRef.threadId, title: trimmed },
       });
+      if (toastLostReply(result, messages)) return;
       if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
         const error = squashAtomCommandFailure(result);
         toastManager.add(
@@ -3527,7 +3529,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           });
         },
       });
-      if (firstFailure !== null) {
+      if (firstFailure !== null && !toastLostReply(firstFailure, messages)) {
         const firstError = squashAtomCommandFailure(firstFailure);
         toastManager.add(
           stackedThreadToast({
@@ -3536,7 +3538,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             description: thrownErrorMessage(firstError, messages) ?? gt`An error occurred.`,
           }),
         );
-      } else tellStoppedDelete(deletedThreadKeys.size, count, messages);
+      } else if (firstFailure === null) tellStoppedDelete(deletedThreadKeys.size, count, messages);
       removeFromSelection(
         getThreadKeysToDeselectAfterDelete(selectedThreadKeys, deletedThreadKeys, (threadKey) => {
           const threadRef = parseScopedThreadKey(threadKey);
@@ -3865,6 +3867,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 didArchive = true;
               },
             });
+            if (toastLostReply(result, messages)) return;
             if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
               const error = squashAtomCommandFailure(result);
               toastManager.add(
@@ -3895,6 +3898,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               if (confirmed._tag === "Failure" || !confirmed.value) return;
             }
             const result = await deleteThread(threadRef);
+            if (toastLostReply(result, messages)) return;
             if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
               const error = squashAtomCommandFailure(result);
               toastManager.add(

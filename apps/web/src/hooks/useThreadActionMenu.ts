@@ -37,6 +37,7 @@ import {
 } from "../components/threadActionMenu.logic";
 import { titleRegenerationToast } from "../components/threadTitleRegenerationToast";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
+import { toastLostReply } from "../components/toastLostReply";
 import { copyThreadReference } from "../lib/copyThreadReference";
 import { popOutThread } from "../threadPopoutActions";
 import { closeThreadPopout, isThreadPoppedOut, threadPopoutsSupported } from "../threadPopoutStore";
@@ -468,6 +469,7 @@ export function useThreadActionMenu(input: {
               didArchive = true;
             },
           });
+          if (toastLostReply(result, m)) return;
           if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
             failureToast(
               didArchive
@@ -498,7 +500,8 @@ export function useThreadActionMenu(input: {
             deleted._tag === "Failure" &&
             !isAtomCommandInterrupted(deleted) &&
             // A missing thread means cleanup failed after deletion; deleteThread already toasted that failure.
-            readThreadShell(threadRef) !== null
+            readThreadShell(threadRef) !== null &&
+            !toastLostReply(deleted, m)
           ) {
             failureToast(m(msg("Failed to delete thread")), squashAtomCommandFailure(deleted), m);
           }

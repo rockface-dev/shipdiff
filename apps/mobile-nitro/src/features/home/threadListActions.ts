@@ -1,4 +1,5 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { failureAlert, isLostReply } from "@t3tools/client-runtime/state/failure-alert";
 import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
@@ -182,7 +183,8 @@ async function executeAction(
             { reportFailure: false },
           );
     if (result._tag === "Failure") {
-      alert(title, failureText(result.cause, m(ACTION_FAILURES[action])));
+      const text = failureText(result.cause, m(ACTION_FAILURES[action]));
+      alert(...failureAlert(result, title, text));
       return false;
     }
     options.onSucceeded?.(result.value);
@@ -703,10 +705,8 @@ export async function renameThread(input: Thread) {
     { reportFailure: false },
   );
   if (result._tag === "Failure") {
-    alert(
-      m(msg("Could not rename thread")),
-      failureText(result.cause, m(msg("The thread could not be renamed."))),
-    );
+    const text = failureText(result.cause, m(msg("The thread could not be renamed.")));
+    alert(...failureAlert(result, m(msg("Could not rename thread")), text));
   }
 }
 
@@ -1490,6 +1490,7 @@ export async function archiveThreads(inputThreads: ReadonlyArray<Thread>): Promi
   const threads = deduplicateLiveThreads(inputThreads);
   if (threads.length === 0) return 0;
   const failures: string[] = [];
+  const lost: string[] = [];
   const eligible: Thread[] = [];
   for (const thread of threads) {
     if (!hasPermission(thread)) {
@@ -1514,7 +1515,9 @@ export async function archiveThreads(inputThreads: ReadonlyArray<Thread>): Promi
         { reportFailure: false },
       );
       if (result._tag === "Failure") {
-        failures.push(failureText(result.cause, m(ACTION_FAILURES.archive)));
+        (isLostReply(result) ? lost : failures).push(
+          failureText(result.cause, m(ACTION_FAILURES.archive)),
+        );
         return;
       }
       for (const kind of ["settle", "snooze", "pin"]) ThreadUndo.invalidate(kind, key);
@@ -1537,7 +1540,7 @@ export async function archiveThreads(inputThreads: ReadonlyArray<Thread>): Promi
           ),
       failures[0]!,
     );
-  }
+  } else if (lost.length > 0) alert(lost[0]!, "");
   return succeededCount;
 }
 
@@ -1590,6 +1593,7 @@ export async function confirmDeleteThreads(
     if (!confirmed) return new Set();
     const liveTargets = deduplicateLiveThreads(targets);
     const failures: string[] = [];
+    const lost: string[] = [];
     const permitted: Thread[] = [];
     for (const thread of liveTargets) {
       if (!hasPermission(thread)) {
@@ -1610,7 +1614,9 @@ export async function confirmDeleteThreads(
           { reportFailure: false },
         );
         if (result._tag === "Failure") {
-          failures.push(failureText(result.cause, m(ACTION_FAILURES.delete)));
+          (isLostReply(result) ? lost : failures).push(
+            failureText(result.cause, m(ACTION_FAILURES.delete)),
+          );
           return;
         }
         for (const kind of ["settle", "snooze", "pin"]) ThreadUndo.invalidate(kind, key);
@@ -1633,7 +1639,7 @@ export async function confirmDeleteThreads(
             ),
         failures[0]!,
       );
-    }
+    } else if (lost.length > 0) alert(lost[0]!, "");
     return deletedKeys;
   } finally {
     bulkDeleteInFlight = false;
