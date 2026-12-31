@@ -123,7 +123,7 @@ import { readLocalApi } from "../localApi";
 import { closeMobileSidebar } from "../mobileSidebar";
 import { configuredHostedAppUrl } from "../hostedPairing";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
-import { tellStoppedDelete, threadNameLines } from "./sidebar/bulkDelete";
+import { askToStayUntil, tellStoppedDelete, threadNameLines } from "./sidebar/bulkDelete";
 import { SidebarFolderDrop } from "./sidebar/SidebarFolderDrop";
 import {
   pickableProjectGroups,
@@ -3521,7 +3521,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         )
       )
         return;
-      const { deletedThreadKeys, firstFailure } = await deleteSelectedThreadEntries({
+      const deleting = deleteSelectedThreadEntries({
         entries: threadKeys.map((threadKey) => ({ threadKey })),
         delete: async ({ threadKey }, deletedThreadKeys) => {
           const thread = threadByKeyRef.current.get(threadKey);
@@ -3532,6 +3532,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           });
         },
       });
+      askToStayUntil(deleting);
+      const { deletedThreadKeys, firstFailure } = await deleting;
       if (firstFailure !== null && !toastLostReply(firstFailure, messages)) {
         const firstError = squashAtomCommandFailure(firstFailure);
         toastManager.add(
