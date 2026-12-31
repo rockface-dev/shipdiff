@@ -11,7 +11,7 @@ import { useState } from "react";
 
 import { useOrderWhileOpen } from "../../hooks/useOrderWhileOpen";
 import { reportProjectFailure, useProjectPin } from "../../hooks/useProjectGroupUpdate";
-import { readProject, useProject } from "../../state/entities";
+import { readProject, readThreadShell, useProject } from "../../state/entities";
 import { projectEnvironment } from "../../state/projects";
 import { primaryServerKeybindingsAtom } from "../../state/server";
 import { environmentThreadShells } from "../../state/threads";
@@ -139,7 +139,12 @@ export function ThreadProjectPicker(props: {
           footerActionLabel={gt`Move`}
           footerTrailing={
             <span className="text-muted-foreground text-xs">
-              <T>Files don't move</T>
+              {/* A folder without a branch is a plain one of its own, not a worktree. */}
+              {shell?.worktreePath && readThreadShell(thread)?.branch ? (
+                <T>Files don't move. The thread leaves its worktree.</T>
+              ) : (
+                <T>Files don't move</T>
+              )}
             </span>
           }
           inputProps={{
