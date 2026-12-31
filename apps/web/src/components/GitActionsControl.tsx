@@ -73,6 +73,7 @@ import {
   resolveQuickAction,
   resolveThreadBranchUpdate,
 } from "./GitActionsControl.logic";
+import { KeptCommits } from "./keptCommits";
 import { toBranchActionErrorMessage } from "./BranchToolbar.logic";
 import { WizardPopup, WizardHeader, WizardSteps, WizardPanel, WizardFooter } from "./ui/wizard";
 import { StartTruncatedPath } from "./StartTruncatedPath";
@@ -1010,15 +1011,8 @@ function PublishRepositoryDialog(props: PublishRepositoryDialogProps) {
   );
 }
 
-interface FailedCommit {
-  readonly message: string;
-  readonly excludedFiles: ReadonlySet<string>;
-  readonly selectionBranch: string | null;
-  readonly createdBranch: string | undefined;
-}
-
 // Outlives the control, which unmounts when you open a thread in another folder.
-const failedCommits = new Map<string, FailedCommit>();
+const failedCommits = new KeptCommits();
 
 // Local state belongs to one checkout; a new key drops it when the target changes.
 export const GitActionsControl = memo(function GitActionsControl(props: GitActionsControlProps) {
@@ -1456,7 +1450,15 @@ function CheckoutGitActionsControl({
     if (!isCommitDialogOpen || !hasCurrentCommitFiles || noneSelected) return;
     const commitMessage = dialogCommitMessage.trim();
 
-    failedCommits.delete(failedCommitKey);
+    // The page can be reloaded while the commit runs, and files left out must stay out then too.
+    if (leavesFilesOut)
+      failedCommits.set(failedCommitKey, {
+        message: commitMessage,
+        excludedFiles,
+        selectionBranch,
+        createdBranch: undefined,
+      });
+    else failedCommits.delete(failedCommitKey);
     setIsCommitDialogOpen(false);
     setDialogCommitMessage("");
     setIsEditingFiles(false);
