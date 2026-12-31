@@ -33,6 +33,8 @@ import * as ManagedTunnelBinding from "./environments/ManagedTunnelBinding.ts";
 import * as HookForwarder from "./hooks/HookForwarder.ts";
 import * as HookInbox from "./hooks/HookInbox.ts";
 import * as HookInboxObject from "./hooks/HookInboxObject.ts";
+import * as DailyTotal from "./mobileTelemetry/DailyTotal.ts";
+import * as DailyTotalObject from "./mobileTelemetry/DailyTotalObject.ts";
 import * as MobileTelemetry from "./mobileTelemetry/MobileTelemetry.ts";
 import * as Observability from "./observability.ts";
 import { RelayObservability } from "./observability.ts";
@@ -185,6 +187,7 @@ export const layer = Api.make(
       },
     });
     const hookInboxes = yield* HookInboxObject.HookInboxObject;
+    const mobileTelemetryDailyTotal = yield* DailyTotalObject.MobileTelemetryDailyTotalObject;
     const mobileTelemetryRateLimit = yield* Cloudflare.RateLimit("MOBILE_TELEMETRY_RATE_LIMIT", {
       namespaceId: 1003,
       simple: {
@@ -452,6 +455,14 @@ export const layer = Api.make(
               "relay.mobile_telemetry.rate_limiter_failed_open",
             ),
           }),
+          Layer.succeed(DailyTotal.MobileTelemetryDailyTotal, {
+            spend: Effect.fnUntraced(
+              function* (bytes: number) {
+                return yield* mobileTelemetryDailyTotal.getByName("all").spend(bytes);
+              },
+              Effect.provideService(Alchemy.RuntimeContext, alchemyRuntimeContext),
+            ),
+          }),
           Layer.succeed(MobileTelemetry.SourceMaps, mobileSourceMapLookups),
         ),
       ),
@@ -587,6 +598,7 @@ export const layer = Api.make(
         Layer.provideMerge(Cloudflare.Workers.VersionMetadataBinding),
         Layer.provideMerge(Cloudflare.R2.ReadBucketBinding),
         Layer.provideMerge(HookInboxObject.layer),
+        Layer.provideMerge(DailyTotalObject.layer),
         // Disable the duplicate runtime span; ours applies route/header/token redaction and rejects sender traceparent.
         Layer.provideMerge(
           Alchemy.Telemetry.layer(Layer.succeed(HttpMiddleware.TracerDisabledWhen)(() => true)),
