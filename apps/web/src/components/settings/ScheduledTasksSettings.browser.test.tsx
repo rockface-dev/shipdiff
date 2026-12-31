@@ -10,7 +10,8 @@ import {
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
-import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { ScheduledTask, ScheduledTaskUpsertInput } from "@t3tools/contracts/scheduledTask";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { DEFAULT_UNIFIED_SETTINGS, type UnifiedSettings } from "@t3tools/contracts/settings";
 import { useSyncExternalStore } from "react";
@@ -81,6 +82,7 @@ const state = vi.hoisted(() => ({
   providers: null as unknown as Atom.Writable<ReadonlyArray<ServerProvider>>,
   settings: null as unknown as UnifiedSettings,
   projectId: "",
+  threadShell: null as object | null,
   upsert: vi.fn(),
 }));
 const secondaryId = EnvironmentId.make("secondary");
@@ -107,6 +109,7 @@ function setup() {
   state.providers = Atom.make<ReadonlyArray<ServerProvider>>([]);
   state.settings = DEFAULT_UNIFIED_SETTINGS;
   state.projectId = projectId;
+  state.threadShell = null;
   state.upsert.mockReset().mockReturnValue(Effect.succeed({ id: task.id }));
   permissions.clear();
   taskLists.clear();
@@ -225,6 +228,8 @@ vi.mock(import("../../state/entities"), async (original) => ({
     { id: state.projectId, environmentId, title: "Project" },
     { id: otherProjectId, environmentId, title: "Other project" },
   ]) as never,
+  useQuietThreadShellSelector: ((_ref: unknown, select: (shell: object | null) => unknown) =>
+    select(state.threadShell)) as never,
 }));
 vi.mock(import("../../hooks/useSettings"), async (original) => ({
   ...(await original()),
@@ -609,6 +614,119 @@ describe("ScheduledTasksSettings", () => {
     await page.getByRole("button", { name: "Save task" }).click();
     await vi.waitFor(() => expect(state.upsert).toHaveBeenCalledOnce());
     expect(state.upsert.mock.lastCall?.[1].input).toMatchObject({ title: "Daily summary" });
+  });
+
+  it("gives a new task the default permissions of its project until a mode is picked", async () => {
+    setupEffortTask();
+    const defaults = (mode: RuntimeMode) => ({
+      ...state.settings,
+      defaultRuntimeMode: mode,
+      projectSettingsOverrides: { [otherProjectId]: { defaultRuntimeMode: "auto" as const } },
+    });
+    state.settings = defaults("approval-required");
+    await using screen = await render(<ScheduledTasksSettings />);
+    const permission = page.getByRole("combobox", { name: "Permissions" });
+    const choose = async (field: string, option: RegExp) => {
+      await page.getByRole("combobox", { name: field }).click();
+      await page.getByRole("option", { name: option }).click();
+    };
+    const create = async (runtimeMode: RuntimeMode) => {
+      await fillTitleAndPrompt();
+      await page.getByRole("button", { name: "Create task" }).click();
+      await vi.waitFor(() =>
+        expect(state.upsert).toHaveBeenLastCalledWith(expect.anything(), {
+          environmentId,
+          input: expect.objectContaining({ runtimeMode }),
+        }),
+      );
+      await expect.element(permission).not.toBeInTheDocument();
+      await screen.getByRole("button", { name: "New task" }).click();
+    };
+    await screen.getByRole("button", { name: "New task" }).click();
+    await choose("Workspace", /^Use the project checkout/);
+    await expect.element(permission).toHaveTextContent("Supervised");
+    await expect.element(permission).toHaveAccessibleDescription(/waits for your answer/);
+    await create("approval-required");
+
+    await choose("Workspace", /^Use the project checkout/);
+    await choose("Project", /^Other project/);
+    await expect.element(permission).toHaveTextContent("Auto");
+    // The default changes while the form is open.
+    await choose("Project", /^Project/);
+    state.settings = defaults("full-access");
+    await fillTitleAndPrompt();
+    await expect.element(permission).toHaveTextContent("Full access");
+    await expect.element(permission).not.toHaveAccessibleDescription();
+    await create("full-access");
+
+    await choose("Workspace", /^Use the project checkout/);
+    await choose("Permissions", /^Auto-accept edits/);
+    await choose("Project", /^Other project/);
+    await create("auto-accept-edits");
+  });
+
+  it("shows a task's permissions and changes them only when a mode is picked", async () => {
+    setupEffortTask();
+    state.tasks = [{ ...state.tasks[0]!, runtimeMode: "auto" }];
+    state.settings = { ...state.settings, defaultRuntimeMode: "approval-required" };
+    await using screen = await render(<ScheduledTasksSettings />);
+    await expect.element(screen.getByText("Permissions: Auto")).toBeVisible();
+    const permission = page.getByRole("combobox", { name: "Permissions" });
+    const save = async (sent: Partial<ScheduledTaskUpsertInput>) => {
+      await page.getByRole("button", { name: "Save task" }).click();
+      await vi.waitFor(() =>
+        expect(state.upsert).toHaveBeenLastCalledWith(expect.anything(), {
+          environmentId,
+          input: expect.objectContaining(sent),
+        }),
+      );
+      await screen.rerender(<ScheduledTasksSettings />);
+      await screen.rerender(<ScheduledTasksSettings taskId={task.id} />);
+    };
+    const pick = async (mode: RegExp) => {
+      await permission.click();
+      await page.getByRole("option", { name: mode }).click();
+    };
+    await screen.rerender(<ScheduledTasksSettings taskId={task.id} />);
+    await expect.element(permission).toHaveTextContent("Auto");
+    await userEvent.fill(page.getByRole("textbox", { name: "Name" }), "New title");
+    await save({ title: "New title", runtimeMode: "auto", unedited: ["enabled", "runtimeMode"] });
+
+    // Another device lowers it between two picks; the second one is still the person's choice.
+    await pick(/^Full access/);
+    await act(() => {
+      state.tasks = [{ ...state.tasks[0]!, runtimeMode: "approval-required" }];
+    });
+    await expect.element(permission).toHaveTextContent("Full access");
+    await pick(/^Auto Supported/);
+    await save({ runtimeMode: "auto", unedited: ["enabled"] });
+  });
+
+  it("shows the permission of the thread a task continues, locked", async () => {
+    setup();
+    state.threadShell = { title: "Bound", runtimeMode: "approval-required" };
+    await using _screen = await render(<ScheduledTasksSettings taskId={task.id} />);
+    const permission = page.getByRole("combobox", { name: "Permissions" });
+    await expect.element(permission).toHaveTextContent("Supervised");
+    await expect.element(permission).toBeDisabled();
+    await expect.element(permission).toHaveAccessibleDescription(/waits for your answer/);
+  });
+
+  it("says that a run waits where the continued thread's provider lacks full access", async () => {
+    setupEffortTask();
+    // The thread runs on "codex", the task's own model is another provider's.
+    const [codex] = AtomRegistry.make().get(state.providers);
+    const instanceId = ProviderInstanceId.make("other");
+    state.providers = Atom.make<ReadonlyArray<ServerProvider>>([
+      { ...codex!, supportedRuntimeModes: ["approval-required"] },
+      { ...codex!, instanceId },
+    ]);
+    state.tasks = [{ ...task, modelSelection: { ...task.modelSelection, instanceId } }];
+    state.threadShell = { title: "Bound", runtimeMode: "full-access" };
+    await using _screen = await render(<ScheduledTasksSettings taskId={task.id} />);
+    const permission = page.getByRole("combobox", { name: "Permissions" });
+    await expect.element(permission).toHaveTextContent("Full access");
+    await expect.element(permission).toHaveAccessibleDescription(/waits for your answer/);
   });
 
   it("shows loading instead of disconnected while a machine's config is pending", async () => {
