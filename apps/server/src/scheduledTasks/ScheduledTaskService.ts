@@ -90,6 +90,15 @@ import {
 import { MAX_OVERDUE_ARM_MS } from "../orchestration-v2/usageLimitRecovery.ts";
 import { projectWasRemoved } from "./removedProject.ts";
 import {
+  backgroundAgentsEnded,
+  deliveriesWait,
+  keepDelivery,
+  noteSkippedRun,
+  noteWaitingDelivery,
+  sharesLastRunFolder,
+  WebhookDeliveryWaits,
+} from "./sharedFolderRun.ts";
+import {
   currentFixedTimeSlot,
   isMissedFixedTimeRun,
   isSameSchedule,
@@ -1382,6 +1391,7 @@ export const layer = Layer.effect(
             RETURNING task_id
           `;
           if (cleared || unqueued || removed.length > 0) yield* notifyChanged;
+          yield* backgroundAgentsEnded(sql, threadManagement, { taskId, messageId, threadId });
           return yield* finished;
         }
         // A cancelled queued run never delivered its message, so it fails like any other end.
@@ -1525,6 +1535,23 @@ export const layer = Layer.effect(
         FiberMap.run(outcomeWatches, taskId),
         Effect.asVoid,
       );
+
+    // The watch is what knows that a run ended, also over a restart. One that failed holds nothing.
+    const lastRunHoldsFolder = Effect.fn("ScheduledTaskService.lastRunHoldsFolder")(function* (
+      task: ScheduledTask,
+    ) {
+      if (task.threadId !== null || task.lastRunInProgress !== true) return false;
+      if (!(yield* FiberMap.has(outcomeWatches, task.id))) return false;
+      return yield* resolveWorkspaceStrategy(task.projectId, task.workspaceStrategy).pipe(
+        Effect.flatMap((strategy) => sharesLastRunFolder(sql, threadManagement, task, strategy)),
+        Effect.mapError((cause) =>
+          taskError("Could not check the last run of the schedule task.", {
+            taskId: task.id,
+            cause,
+          }),
+        ),
+      );
+    });
 
     // Passed: exit 0. Skipped: any other exit. A string: the command could not finish.
     const checkGate = Effect.fn("ScheduledTaskService.checkGate")(function* (
@@ -1708,6 +1735,27 @@ export const layer = Layer.effect(
             );
           }
           yield* notifyChanged;
+          return { task: active, threadId: null, dispatchFailed: false };
+        }
+        // A run with a thread of its own would otherwise work beside the last one in one folder.
+        // Asked while this task is reserved, so no other run of it can start after the answer.
+        if (
+          (yield* lastRunHoldsFolder(active)) ||
+          (webhook !== undefined && (yield* deliveriesWait(sql, active.id, webhook.deliveryId)))
+        ) {
+          if (webhook !== undefined) return yield* new WebhookDeliveryWaits();
+          if (trigger !== "scheduled") {
+            return yield* taskError("Schedule task is already running.", { taskId: active.id });
+          }
+          // A one-time task has no later slot, so it stays due and starts once the folder is free.
+          if (active.schedule.type !== "once") {
+            yield* noteSkippedRun(sql, active).pipe(Effect.ignore);
+            yield* rescheduleMissedRun(
+              active,
+              startedAt,
+              "last run still works in the same folder",
+            );
+          }
           return { task: active, threadId: null, dispatchFailed: false };
         }
         // A thread that stays busy would otherwise collect one copy of the
@@ -2081,9 +2129,11 @@ export const layer = Layer.effect(
         (reserved) =>
           reserved
             ? run
-            : trigger !== "scheduled"
-              ? Effect.fail(taskError("Schedule task is already running.", { taskId: task.id }))
-              : Effect.succeed({ task, threadId: null, dispatchFailed: false }),
+            : trigger === "webhook"
+              ? Effect.fail(new WebhookDeliveryWaits())
+              : trigger !== "scheduled"
+                ? Effect.fail(taskError("Schedule task is already running.", { taskId: task.id }))
+                : Effect.succeed({ task, threadId: null, dispatchFailed: false }),
         (reserved) =>
           reserved
             ? Ref.update(activeRuns, (active) => {
@@ -3185,10 +3235,11 @@ export const layer = Layer.effect(
       (effect) => sql.withTransaction(effect).pipe(Effect.mapError(dedupeError)),
     );
 
-    const runWebhookDelivery = Effect.fn("ScheduledTaskService.runWebhookDelivery")(function* (
+    const runWebhookDelivery = Effect.fn("ScheduledTaskService.runWebhookDelivery")(function* <E>(
       task: ScheduledTask,
       deliveryId: string,
       prompt: string,
+      keep: Effect.Effect<void, E>,
     ) {
       const runOutcome = (outcome: "started" | "skipped" | "failed") =>
         Effect.all([
@@ -3213,6 +3264,7 @@ export const layer = Layer.effect(
             ),
         }),
         Effect.as(true),
+        Effect.catchTags({ WebhookDeliveryWaits: () => Effect.as(keep, false) }),
         // Dispatch success owns the replay key even if later bookkeeping fails.
         Effect.catchCause((cause) =>
           Effect.gen(function* () {
@@ -3653,7 +3705,14 @@ export const layer = Layer.effect(
           }
           yield* observe("accepted");
           const permit = yield* webhookPermit(task.id);
-          yield* runWebhookDelivery(task, deliveryId, rendered.prompt).pipe(
+          yield* runWebhookDelivery(
+            task,
+            deliveryId,
+            rendered.prompt,
+            keepDelivery(sql, task, request, deliveryId, DateTime.toEpochMillis(now)).pipe(
+              Effect.andThen(pendingWebhooks.invalidate),
+            ),
+          ).pipe(
             permit.withPermits(1),
             Effect.ensuring(release),
             // A relay-delivered webhook is traced to the relay; the run it starts is local work
@@ -3763,6 +3822,9 @@ export const layer = Layer.effect(
                   continue;
                 }
               }
+              // Spares the writes below on each tick; runTask asks again before it starts.
+              const holder = yield* findTask(taskId);
+              if (holder !== null && (yield* lastRunHoldsFolder(holder))) return;
               const prepared = yield* Effect.gen(function* () {
                 // A running row was already sent, so recovery keeps the prompt it was sent with.
                 const current = entry.state === "dispatching" ? yield* findTask(taskId) : null;
@@ -3799,7 +3861,12 @@ export const layer = Layer.effect(
                 if (taskJson !== null)
                   yield* sql`UPDATE scheduled_task_webhook_pending SET task_json = ${taskJson} WHERE delivery_id = ${entry.delivery_id}`;
                 yield* sql`UPDATE scheduled_task_webhook_deliveries SET outcome = 'accepted', error = NULL, rendered_prompt = ${loggedWebhookPrompt(rendered.prompt)}, missing_fields_json = ${encodeMissingFieldsJson(rendered.missing)} WHERE delivery_id = ${entry.delivery_id}`;
-                if (!(yield* runWebhookDelivery(task, entry.delivery_id, rendered.prompt))) return;
+                // The row is kept already, so a note that cannot be written must not fail the delivery.
+                const keep = noteWaitingDelivery(sql, entry.delivery_id).pipe(
+                  Effect.ignore({ log: true }),
+                );
+                if (!(yield* runWebhookDelivery(task, entry.delivery_id, rendered.prompt, keep)))
+                  return;
               }
               yield* remove;
             }
