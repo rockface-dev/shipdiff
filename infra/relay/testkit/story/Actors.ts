@@ -25,6 +25,7 @@ import * as CloudflareApiPause from "../../src/environments/CloudflareApiPause.t
 import * as ManagedEndpointProvider from "../../src/environments/ManagedEndpointProvider.ts";
 import * as ManagedEndpointReaper from "../../src/environments/ManagedEndpointReaper.ts";
 import * as RelaySchema from "../../src/persistence/schema.ts";
+import { apnsToken } from "./apnsTokens.ts";
 import type * as Boundaries from "./Boundaries.ts";
 import * as Crypto from "./Crypto.ts";
 import * as Match from "./Match.ts";
@@ -617,7 +618,7 @@ export const User = {
     return step("user", `${user.userId} registers Live Activity for ${deviceId}`, (state) =>
       state
         .dpopHttp(user, options?.dpop ?? DEFAULT_DPOP, "POST", "/v1/mobile/live-activities", {
-          body: { deviceId, activityPushToken },
+          body: { deviceId, activityPushToken: apnsToken(activityPushToken) },
         })
         .pipe(Effect.asVoid),
     );
@@ -1101,10 +1102,9 @@ export const Device = {
     ...(options?.appVersion === undefined ? {} : { appVersion: options.appVersion }),
     ...(options?.bundleId === undefined ? {} : { bundleId: options.bundleId }),
     ...(options?.apsEnvironment === undefined ? {} : { apsEnvironment: options.apsEnvironment }),
-    pushToken: options?.pushToken === undefined ? `apns-${deviceId}` : options.pushToken,
-    ...(options?.pushToStartToken === undefined
-      ? {}
-      : { pushToStartToken: options.pushToStartToken }),
+    pushToken:
+      options?.pushToken === null ? null : apnsToken(options?.pushToken ?? `apns-${deviceId}`),
+    ...(options?.pushToStartToken ? { pushToStartToken: apnsToken(options.pushToStartToken) } : {}),
     preferences: { ...Runner.ALL_ENABLED_PREFERENCES, ...options?.preferences },
   }),
 

@@ -29,6 +29,7 @@ import {
 } from "./agentActivityPayloads.ts";
 import { makeAggregateState, statusForPhase } from "./agentActivityAggregate.ts";
 import * as Apns from "./ApnsClient.ts";
+import { servedTarget } from "./apnsTargets.ts";
 import {
   ApnsDeliveryJobLiveActivityAggregateMissing,
   ApnsDeliveryJobPushNotificationMissing,
@@ -414,14 +415,13 @@ interface LiveActivityDeliveryTarget {
   readonly aps_environment?: "sandbox" | "production" | null;
 }
 
-// Bundle ids and APS environments vary by build; route per device to avoid DeviceTokenNotForTopic/BadDeviceToken.
+// APS environments vary by build; route per device to avoid BadDeviceToken. The topic stays the relay's own.
 function credentialsForTarget(
   credentials: RelayConfiguration.ApnsCredentials,
   target: LiveActivityDeliveryTarget,
 ): RelayConfiguration.ApnsCredentials {
   return {
     ...credentials,
-    ...(target.bundle_id ? { bundleId: target.bundle_id } : {}),
     ...(target.aps_environment ? { environment: target.aps_environment } : {}),
   };
 }
@@ -640,7 +640,8 @@ const make = Effect.gen(function* () {
   }) {
     return yield* liveActivities.listTargets({ userId: input.target.user_id }).pipe(
       Effect.map((targets) => {
-        const currentTarget = targets.find((row) => row.device_id === input.target.device_id);
+        const row = targets.find((target) => target.device_id === input.target.device_id);
+        const currentTarget = row && servedTarget(config.apns, row);
         return currentTarget &&
           expectedCurrentToken({ target: currentTarget, kind: input.kind }) === input.token
           ? currentTarget
@@ -1080,8 +1081,10 @@ const make = Effect.gen(function* () {
     sendPushNotification,
     processSignedJob,
     processBatch,
-    sendForTarget: Effect.fnUntraced(function* (input) {
-      if (!config.apns) return null;
+    sendForTarget: Effect.fnUntraced(function* ({ target: row, ...rest }) {
+      const target = servedTarget(config.apns, row);
+      if (!target) return null;
+      const input = { ...rest, target };
       const delivery = chooseDelivery(input);
       if (!delivery) {
         return null;
