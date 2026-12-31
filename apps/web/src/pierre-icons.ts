@@ -74,12 +74,25 @@ export function resolvePierreIconForEntry(
     : icon;
 }
 
+// @pierre/trees joins the rest of the name again at each dot, which is quadratic for a name with
+// thousands. No name or extension it knows has this many, so only the end of such a name counts.
+const KNOWN_NAME_DOTS = 8;
+
+function withoutExtraDots(name: string): string {
+  let at = name.length;
+  for (let dots = 0; dots < KNOWN_NAME_DOTS; dots += 1) {
+    at = name.lastIndexOf(".", at - 1);
+    if (at <= 0) return name;
+  }
+  return `file${name.slice(at)}`;
+}
+
 function resolveFileIcon(pathValue: string) {
   // @pierre/trees only splits paths on `/` and reads extensions from plain objects
   // (so `.constructor` resolves to Object.prototype).
   const icon = completeIconResolver.resolveIcon(
     "file-tree-icon-file",
-    fileBasename(pathValue).replace(INLINE_CODE_POSITION_PATTERN, ""),
+    withoutExtraDots(fileBasename(pathValue).replace(INLINE_CODE_POSITION_PATTERN, "")),
   );
   const token: unknown = icon?.token;
   return token === undefined || typeof token === "string"
