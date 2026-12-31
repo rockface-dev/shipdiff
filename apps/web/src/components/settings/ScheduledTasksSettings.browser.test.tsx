@@ -382,6 +382,61 @@ describe("ScheduledTasksSettings", () => {
     await expect.element(name).toHaveValue("");
   });
 
+  it("asks before Esc drops what was typed into a stored task, and only then", async () => {
+    setup();
+    const form = (taskId?: ScheduledTaskId) => (
+      <>
+        <ScheduledTasksSettings taskId={taskId} />
+        <ConfirmDialogHost />
+      </>
+    );
+    await using screen = await render(form(task.id));
+    const prompt = page.getByRole("textbox", { name: "Prompt", exact: true });
+    const question = page.getByRole("alertdialog", { name: "Discard your changes to this task?" });
+
+    // Nothing typed, or typed and taken back: it closes as before.
+    await userEvent.fill(prompt, "Something else");
+    await userEvent.fill(prompt, task.prompt);
+    await userEvent.keyboard("{Escape}");
+    await expect.element(prompt).not.toBeInTheDocument();
+    expect(question.query()).toBeNull();
+
+    await screen.rerender(form());
+    await screen.rerender(form(task.id));
+    await userEvent.fill(prompt, "A long text");
+    await userEvent.keyboard("{Escape}");
+    await expect.element(question).toBeVisible();
+    // A second Esc answers the question, and no new one follows.
+    await userEvent.keyboard("{Escape}");
+    await expect.element(question).not.toBeInTheDocument();
+    await expect.element(prompt).toHaveValue("A long text");
+
+    await userEvent.click(prompt);
+    await userEvent.keyboard("{Escape}");
+    await page.getByRole("button", { name: "Confirm", exact: true }).click();
+    await expect.element(prompt).not.toBeInTheDocument();
+    expect(state.upsert).not.toHaveBeenCalled();
+
+    // Esc is left alone while the last question fades.
+    await expect.element(question).not.toBeInTheDocument();
+    // Back takes the page away under the question, whose answer then moves nobody.
+    await screen.rerender(form());
+    await screen.rerender(form(task.id));
+    await userEvent.fill(prompt, "A long text");
+    await userEvent.keyboard("{Escape}");
+    await expect.element(question).toBeVisible();
+    await act(() => screen.router?.navigate({ to: "/" }));
+    await screen.rerender(
+      <>
+        {null}
+        <ConfirmDialogHost />
+      </>,
+    );
+    await page.getByRole("button", { name: "Confirm", exact: true }).click();
+    await expect.element(question).not.toBeInTheDocument();
+    expect(screen.router?.state.location.pathname).toBe("/");
+  });
+
   it("saves a changed effort and drops options when switching models", async () => {
     const selection = setupEffortTask();
     await using screen = await render(<ScheduledTasksSettings taskId={task.id} />);
