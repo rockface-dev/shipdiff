@@ -238,6 +238,18 @@ const findPendingRuntimeRequest = (projection: OrchestrationV2ThreadProjection) 
   return pending;
 };
 
+const questionIdsOf = (
+  projection: OrchestrationV2ThreadProjection,
+  requestId: OrchestrationV2RuntimeRequest["id"],
+) =>
+  new Set(
+    projection.turnItems.flatMap((item) =>
+      item.type === "user_input_request" && item.requestId === requestId
+        ? item.questions.map((question) => question.id)
+        : [],
+    ),
+  );
+
 // A run completes before its turn-end checkpoint capture; the scenario settles after both.
 const hasActiveRun = (projection: OrchestrationV2ThreadProjection) =>
   projection.runs.some(
@@ -332,8 +344,10 @@ export function runOrchestratorV2Scenario(
         storedEventGroups.push(events);
       });
 
+      // A request is stored a moment before its question, so an answer waits for both.
       const waitForPendingRuntimeRequest = (
         threadId: ThreadId,
+        withQuestion: boolean,
         attemptsRemaining = SCENARIO_WAIT_ATTEMPTS,
         deadlineAt = scenarioWaitDeadline(),
       ): Effect.Effect<
@@ -344,7 +358,10 @@ export function runOrchestratorV2Scenario(
         Effect.gen(function* () {
           const projection = yield* orchestrator.getThreadProjection(threadId);
           const request = findPendingRuntimeRequest(projection);
-          if (request !== undefined) {
+          if (
+            request !== undefined &&
+            (!withQuestion || questionIdsOf(projection, request.id).size > 0)
+          ) {
             return request;
           }
           if (scenarioWaitExhausted(attemptsRemaining, deadlineAt)) {
@@ -355,7 +372,12 @@ export function runOrchestratorV2Scenario(
             });
           }
           yield* yieldToRuntime;
-          return yield* waitForPendingRuntimeRequest(threadId, attemptsRemaining - 1, deadlineAt);
+          return yield* waitForPendingRuntimeRequest(
+            threadId,
+            withQuestion,
+            attemptsRemaining - 1,
+            deadlineAt,
+          );
         });
 
       const waitForThreadIdle = (
@@ -746,18 +768,18 @@ export function runOrchestratorV2Scenario(
             capturedShellSnapshots.set(step.key, yield* orchestrator.getShellSnapshot());
             break;
           case "respond_to_next_runtime_request": {
-            const request = yield* waitForPendingRuntimeRequest(step.threadId);
+            const request = yield* waitForPendingRuntimeRequest(
+              step.threadId,
+              step.answers !== undefined,
+            );
             // Fixture inputs are shared across providers, so they carry every provider's question ids.
-            const questionIds = new Set(
-              (yield* orchestrator.getThreadProjection(step.threadId)).turnItems.flatMap((item) =>
-                item.type === "user_input_request" && item.requestId === request.id
-                  ? item.questions.map((question) => question.id)
-                  : [],
-              ),
+            const questionIds = questionIdsOf(
+              yield* orchestrator.getThreadProjection(step.threadId),
+              request.id,
             );
             const answers =
-              step.answers === undefined || questionIds.size === 0
-                ? step.answers
+              step.answers === undefined
+                ? undefined
                 : Object.fromEntries(
                     Object.entries(step.answers).filter(([questionId]) =>
                       questionIds.has(questionId),
