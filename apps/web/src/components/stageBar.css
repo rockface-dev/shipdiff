@@ -1,10 +1,10 @@
 /* A test build's bar, in the colors of its app icon: ink, a yellow name and a thin yellow line.
-   It stands in for upstream's night sky, which stays in the code and is never painted. */
-[data-stage-art="nightly"] {
+   It stands in for upstream's night sky and blueprint, which are in the code and never painted. */
+[data-stage-art] {
   display: none;
 }
 
-.sidebar-stage-backdrop:has([data-stage-art="nightly"]) {
+.sidebar-stage-backdrop:has([data-stage-art]) {
   height: 100%;
   background: #17140d;
   box-shadow: inset 0 -3px 0 #ffc21a;
@@ -22,7 +22,7 @@
 }
 
 /* The send button. */
-button:has([data-stage-art="nightly"]) {
+button:has([data-stage-art]) {
   border: 2px solid #ffc21a;
   background: #17140d;
   color: #ffc21a;

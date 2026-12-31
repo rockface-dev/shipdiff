@@ -223,7 +223,6 @@ const DEFAULT_TERMINAL_FONT_SIZE: TerminalFontSize = 12;
 export const EnvironmentIdentificationMode = Schema.Literals([
   "artwork",
   "nightly-artwork",
-  "dev-artwork",
   "pill",
   "none",
 ]);
