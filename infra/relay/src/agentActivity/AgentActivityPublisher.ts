@@ -22,6 +22,7 @@ import * as EnvironmentLinks from "../environments/EnvironmentLinks.ts";
 import * as LiveActivities from "./LiveActivities.ts";
 import * as ApnsDeliveries from "./ApnsDeliveries.ts";
 import * as FcmDeliveries from "./FcmDeliveries.ts";
+import { withPlausibleDate } from "./publishedDate.ts";
 
 export type AgentActivityPublishError =
   | FcmDeliveries.FcmDeliveryError
@@ -234,7 +235,8 @@ const make = Effect.gen(function* () {
         "relay.agent_activity.phase": input.state?.phase ?? "deleted",
       });
       // Retain terminal rows until cron pruning so completed threads remain visible alongside active ones.
-      const applied = yield* rows.write(input);
+      const state = withPlausibleDate(input.state, yield* DateTime.now);
+      const applied = yield* rows.write({ ...input, state });
       if (!applied) {
         return yield* new AgentActivityPublishReplayed({
           environmentId: input.environmentId,
@@ -254,7 +256,7 @@ const make = Effect.gen(function* () {
             environmentId: input.environmentId,
             deliveryUser,
             targets,
-            state: input.state,
+            state,
             nowMs: now.epochMilliseconds,
           }),
         { concurrency: 4 },
