@@ -16,6 +16,7 @@ const state = vi.hoisted(() => ({
   commit: "created" as "created" | "skipped_no_changes" | "refused",
   change: (_files: readonly string[]) => {},
   switchTo: (_refName: string) => {},
+  onStart: () => {},
 }));
 
 vi.mock(import("~/state/server"), async (importOriginal) => {
@@ -76,6 +77,7 @@ vi.mock(import("~/state/vcs"), async (importOriginal) => {
         label: "commit",
         run: (_registry, { action, commitMessage, featureBranch, filePaths }) =>
           Effect.suspend(() => {
+            state.onStart();
             state.sent.push({
               action,
               ...(commitMessage === undefined ? {} : { commitMessage }),
@@ -102,6 +104,7 @@ vi.mock(import("~/state/vcs"), async (importOriginal) => {
 import { render } from "../../test/render";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { GitActionsControl } from "./GitActionsControl";
+import { KeptCommits } from "./keptCommits";
 
 const message = page.getByPlaceholder("Leave empty to auto-generate");
 const quickAction = page.getByRole("button", { name: "Commit, push & PR", exact: true });
@@ -120,14 +123,22 @@ const pressEscape = async () => {
   await userEvent.keyboard("{Escape}");
   await expect.element(message).not.toBeInTheDocument();
 };
-const showFolder = (folder: string, commit: typeof state.commit = "created") => {
+/** The control as a page that has just loaded has it: nothing left in its memory. */
+let loads = 0;
+const reloadControl = async (): Promise<typeof GitActionsControl> =>
+  (await import(/* @vite-ignore */ `./GitActionsControl.tsx?load=${++loads}`)).GitActionsControl;
+const showFolder = (
+  folder: string,
+  commit: typeof state.commit = "created",
+  Control = GitActionsControl,
+) => {
   state.sent = [];
   state.commit = commit;
   state.switchTo("feature");
   state.change(["app.txt", "private.txt"]);
   return render(
     <RegistryContext.Provider value={appAtomRegistry}>
-      <GitActionsControl
+      <Control
         target={{ key: folder, cwd: folder, name: "repo" }}
         threadRef={{
           environmentId: EnvironmentId.make("environment"),
@@ -286,4 +297,38 @@ it("keeps it left out, and shows so, on a branch switched to since", async () =>
   await pressQuickAction();
   await expect.element(excluded).toBeInTheDocument();
   expect(state.sent).toEqual([]);
+});
+
+it("keeps it left out after the page is reloaded", async () => {
+  const folder = "/work/reloaded";
+  {
+    await using _screen = await showFolder(folder);
+    await leaveOutPrivateFile();
+    await message.fill("Explain the change");
+    await pressEscape();
+  }
+
+  await using _screen = await showFolder(folder, "created", await reloadControl());
+  await pressQuickAction();
+  await expect.element(excluded).toBeInTheDocument();
+  await expect.element(message).toHaveValue("Explain the change");
+  expect(state.sent).toEqual([]);
+
+  // Cancel ends it for the next load too.
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect.element(message).not.toBeInTheDocument();
+  expect(new KeptCommits().has(JSON.stringify(["environment", folder]))).toBe(false);
+});
+
+it("has stored the files left out before the commit starts", async () => {
+  const folder = "/work/slow-hook";
+  await using _screen = await showFolder(folder);
+  await leaveOutPrivateFile();
+  let stored: ReadonlySet<string> | undefined;
+  state.onStart = () => {
+    stored = new KeptCommits().get(JSON.stringify(["environment", folder]))?.excludedFiles;
+  };
+  await page.getByRole("button", { name: "Commit", exact: true }).click();
+  await vi.waitFor(() => expect(state.sent).toEqual([partial]));
+  expect(stored).toEqual(new Set(["private.txt"]));
 });
