@@ -1,7 +1,16 @@
+import { replaceHtmlComments } from "@t3tools/shared/String";
+
 // Code comes first so that markup quoted in it stays text. A quoted attribute can hold `<` and `>`;
-// the plain `<details` form after it is for a tag with an unclosed quote.
+// the plain `<details` form after it is for a tag with an unclosed quote, or one that never ends.
+// Only a comment's start is matched: a search for its end from every unclosed one would be quadratic.
 const MARKUP =
-  /```[\s\S]*?```|`[^`\n]*`|(<!--[\s\S]*?-->)|(<details\b(?:[^<>"']|(?:"[^"\n]*"|'[^'\n]*')(?=[\s/>]))*>|<details\b[^>]*>)|(<\/details\s*>)/gi;
+  /```[\s\S]*?```|`[^`\n]*`|(<!--)|(<details\b(?:[^<>"']|(?:"[^"\n]*"|'[^'\n]*')(?=[\s/>]))*>|<details\b[^>]*(?:>|$))|(<\/details\s*>)/gi;
+
+// Where the first `<summary` finds no closing tag, no later one does.
+const summaryContent = (details: string) =>
+  /^<summary\b[^>]*>([\s\S]*?)<\/summary\s*>/i.exec(
+    details.slice(details.search(/<summary\b/i)),
+  )?.[1] ?? "";
 
 // Quoted values are read whole so text like alt="Passed" in a title cannot supply the status. The tag
 // and its attributes are matched apart: one pattern for both is quadratic on a tag that never closes.
@@ -16,13 +25,11 @@ const altOf = (attributes: string) => {
 };
 
 const summaryOf = (details: string) =>
-  /<summary\b[^>]*>([\s\S]*?)<\/summary\s*>/i
-    .exec(details)?.[1]
-    ?.replace(/<!--[\s\S]*?-->/g, " ")
+  replaceHtmlComments(summaryContent(details), " ")
     // An icon's alt text can be the only thing that says "failed".
     .replace(IMAGE, (_, attributes: string) => ` ${altOf(attributes)} `)
-    .replace(/<[^>]*>|&nbsp;/g, " ")
-    .replace(/\s+/g, " ")
+    .replace(/<[^>]*>?/g, (tag) => (tag.endsWith(">") ? " " : tag))
+    .replace(/(?:\s|&nbsp;)+/g, " ")
     .trim() || "Details";
 
 /** About what the cursor for the full text adds to the result. */
@@ -37,10 +44,18 @@ export function shortenStatusComment(body: string): string {
   let copied = 0;
   let depth = 0;
   let opened = 0;
-  for (const match of body.matchAll(MARKUP)) {
+  const markup = new RegExp(MARKUP);
+  const lastCommentEnd = body.lastIndexOf("-->");
+  for (let match = markup.exec(body); match !== null; match = markup.exec(body)) {
     const [text, comment, open, close] = match;
-    const end = match.index + text.length;
+    let end = match.index + text.length;
+    if (comment !== undefined) {
+      if (end > lastCommentEnd) continue;
+      end = markup.lastIndex = body.indexOf("-->", end) + 3;
+    }
     if (open !== undefined) {
+      // Without a `>` after it, nothing below can follow either.
+      if (!open.endsWith(">")) break;
       // `<details open>` is in the first view; collapsed blocks inside it are not.
       if (
         depth === 0 &&

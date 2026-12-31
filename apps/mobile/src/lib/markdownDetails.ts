@@ -5,6 +5,7 @@ import { mSource, msg } from "gt-react-native";
 import type { MessageResolver } from "../i18n/messages";
 
 import {
+  closedTags,
   decodeHtmlEntities,
   markdownHtmlContent,
   markdownHtmlTags,
@@ -29,7 +30,17 @@ const ATTRIBUTE =
   /([^\t\n\f\r <>/][^\t\n\f\r <>/=]*)(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"[^"]*"|'[^']*'|[^\t\n\f\r >]+))?/g;
 // A quoted attribute value may hold `>`, as in the tags `markdownHtmlTags` finds.
 const SUMMARY = /^\s*<summary\b(?:[^>"']|"[^"]*"|'[^']*')*>([\s\S]*?)<\/summary\s*>/i;
-const SUMMARY_INNER_TAG = /<(?:[^>"']|"[^"]*"|'[^']*')*>/g;
+const SUMMARY_INNER_TAG = /<(?:[^>"']|"[^"]*"|'[^']*')*>/y;
+
+function withoutInnerTags(summary: string): string {
+  let text = "";
+  let copied = 0;
+  for (const tag of closedTags(summary, SUMMARY_INNER_TAG)) {
+    text += summary.slice(copied, tag.index);
+    copied = tag.index + tag[0].length;
+  }
+  return text + summary.slice(copied);
+}
 
 /**
  * Splits top-level `<details>` blocks out of chat Markdown so they can render as folds.
@@ -101,7 +112,7 @@ export function splitMarkdownDetails(
     if (summary) body = body.slice(summary[0].length);
     const label = summary
       ? decodeHtmlEntities(
-          markdownHtmlContent(summary[1]!, { scriptsOnly: true }).replace(SUMMARY_INNER_TAG, ""),
+          withoutInnerTags(markdownHtmlContent(summary[1]!, { scriptsOnly: true })),
         ).trim()
       : "";
     segments.push({

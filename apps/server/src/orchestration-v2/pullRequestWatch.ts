@@ -1,4 +1,5 @@
 import { graphemePrefix } from "@t3tools/shared/graphemes";
+import { replaceHtmlComments } from "@t3tools/shared/String";
 import type {
   OrchestrationV2Notification,
   OrchestrationV2ThreadProjection,
@@ -655,9 +656,7 @@ function withoutMarkup(body: string): string {
 }
 
 function snippet(body: string): string {
-  const text = withoutMarkup(body.replaceAll(/<!--[\s\S]*?-->/g, " "))
-    .replaceAll(/\s+/g, " ")
-    .trim();
+  const text = withoutMarkup(replaceHtmlComments(body, " ")).replaceAll(/\s+/g, " ").trim();
   if (text.length <= SNIPPET_LENGTH) return text;
   return `${graphemePrefix(text, SNIPPET_LENGTH - 3)}...`;
 }
