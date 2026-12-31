@@ -16,7 +16,9 @@ import { cdp, page, userEvent } from "vite-plus/test/browser";
 
 // Loads the lazy chat route before the test's own time starts.
 import "~/components/ChatView";
+import { toastManager } from "~/components/ui/toast";
 import { COMPOSER_DRAFT_STORAGE_KEY, DraftId, useComposerDraftStore } from "~/composerDraftStore";
+import { copiedComposerAttachmentFile } from "~/lib/copiedComposerAttachments";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import {
   ENVIRONMENT_ID,
@@ -778,6 +780,133 @@ it("saves a failed message when its entry has made room in full storage", async 
   expect(refused).toHaveBeenCalled();
   // At once: nothing else of this page may happen before it is closed.
   expect(String(savedDrafts())).toContain("too much for the storage");
+});
+
+/** Lets the server refuse a message after the next text was typed, so that a notice alone has it. */
+async function refuseBehindNewerText(thread: FakeThread, text: string) {
+  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+  await type(text);
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(sentMessages()).toHaveLength(1));
+  await type("begun since");
+  await rejectPendingCommand("The message was refused.");
+  const notice = page.getByRole("dialog", { name: "Message not sent" });
+  await expect.element(notice).toBeVisible();
+  expect(fieldOf(thread)).toBe("begun since");
+  return notice;
+}
+
+it("keeps a refused message that only its notice has over a reload", async () => {
+  const thread = threadWithHistory("wait-refused-newer", 1);
+  using _environment = installFakeEnvironment([thread], hangingLine);
+  {
+    await using _app = await openApp(pathOf(thread));
+    await refuseBehindNewerText(thread, "refused by the server");
+  }
+
+  await reloadPage();
+  await using _app = await openApp(pathOf(thread));
+  await expect.element(page.getByText("Message not sent")).toBeVisible();
+  await expect.element(editor).toHaveTextContent("begun since");
+  using copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  await page.getByText("Copy message", { exact: true }).click();
+  expect(copy).toHaveBeenCalledWith("refused by the server");
+  await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
+});
+
+it("forgets a refused message when its notice is closed", async () => {
+  const thread = threadWithHistory("wait-refused-closed", 1);
+  using _environment = installFakeEnvironment([thread], hangingLine);
+  await using _app = await openApp(pathOf(thread));
+  const notice = await refuseBehindNewerText(thread, "refused and let go");
+  const [key = "none"] = waitingKeys();
+  expect(localStorage.getItem(key)).toContain("refused and let go");
+  await userEvent.click(notice.getByRole("button", { name: "Dismiss notification" }));
+  await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
+  // Another tab need not wait for it any more.
+  await vi.waitFor(async () =>
+    expect((await navigator.locks.query()).held?.map(({ name }) => name)).not.toContain(key),
+  );
+});
+
+it("forgets a refused message once its text was copied", async () => {
+  const thread = threadWithHistory("wait-refused-copied", 1);
+  using _environment = installFakeEnvironment([thread], hangingLine);
+  await using _app = await openApp(pathOf(thread));
+  const notice = await refuseBehindNewerText(thread, "refused and sent again");
+  expect(waitingKeys()).toHaveLength(1);
+  using copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  await notice.getByText("Copy message", { exact: true }).click();
+  expect(copy).toHaveBeenCalledWith("refused and sent again");
+  await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
+  await expect.element(notice).not.toBeInTheDocument();
+});
+
+it("keeps a refused message whose copy failed, and its notice", async () => {
+  const thread = threadWithHistory("wait-refused-uncopied", 1);
+  using _environment = installFakeEnvironment([thread], hangingLine);
+  await using _app = await openApp(pathOf(thread));
+  const notice = await refuseBehindNewerText(thread, "refused and not copied");
+  using _copy = vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error("Denied."));
+  using _older = vi.spyOn(document, "execCommand").mockReturnValue(false);
+  await notice.getByText("Copy message", { exact: true }).click();
+  await expect
+    .element(page.getByText("Failed to copy failed message to the clipboard.").first())
+    .toBeVisible();
+  expect(waitingKeys()).toHaveLength(1);
+  expect(page.getByText("Message not sent").elements()).toHaveLength(1);
+  // It would wait on in the tests after this one.
+  toastManager.close();
+  await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
+});
+
+it("keeps the picture of a copied message when the copy of a later one fails", async () => {
+  const thread = threadWithHistory("wait-refused-pictures", 1);
+  using _environment = installFakeEnvironment([thread], hangingLine);
+  using _uploads = acceptUploads();
+  let uploads = 0;
+  using _ids = answerRpc(WS_METHODS.attachmentsCreateUploadUrl, () =>
+    Effect.sync(() => ({
+      attachmentId: `upload-${++uploads}`,
+      relativeUrl: "/upload",
+      expiresAt: 0,
+    })),
+  );
+  await using _app = await openApp(pathOf(thread));
+  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+  const notice = page.getByRole("dialog", { name: "Message not sent" });
+  using _copy = vi
+    .spyOn(navigator.clipboard, "write")
+    .mockResolvedValueOnce()
+    .mockRejectedValue(new Error("Denied."));
+  using _text = vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error("Denied."));
+  using _older = vi.spyOn(document, "execCommand").mockReturnValue(false);
+  const refuseAndCopy = async (text: string, next: string) => {
+    const before = sentMessages().length;
+    await pastePicture(thread);
+    await userEvent.click(editor);
+    await cdp().send("Input.insertText", { text });
+    // The picture and the text before stand in the field too.
+    await vi.waitFor(() => expect(fieldOf(thread)).toContain(text));
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(sentMessages()).toHaveLength(before + 1));
+    await type(next);
+    await rejectPendingCommand("The message was refused.");
+    await notice.getByText("Copy message", { exact: true }).click();
+  };
+
+  await refuseAndCopy("the first", "the second");
+  await expect.element(notice).not.toBeInTheDocument();
+  expect(copiedComposerAttachmentFile(ENVIRONMENT_ID, "upload-1")?.name).toBe("shot.png");
+
+  await refuseAndCopy("with a picture too", "the third");
+  await expect
+    .element(page.getByText("Failed to copy failed message to the clipboard.").first())
+    .toBeVisible();
+  // The clipboard still has the first message, and pasting it asks for this file.
+  expect(copiedComposerAttachmentFile(ENVIRONMENT_ID, "upload-1")?.name).toBe("shot.png");
+  toastManager.close();
+  await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
 });
 
 // These two come last: the uploads of their closed page hang on and keep the queue full.
