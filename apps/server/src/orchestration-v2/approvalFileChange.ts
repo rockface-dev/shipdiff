@@ -13,7 +13,11 @@ import {
   linesOf,
   signed,
 } from "@t3tools/provider-acp/server/approvalFileChange";
-import type { ThreadFolders, TouchedPath } from "@t3tools/provider-acp/server/approvalReach";
+import {
+  reachOf,
+  type ThreadFolders,
+  type TouchedPath,
+} from "@t3tools/provider-acp/server/approvalReach";
 import type * as CodexSchema from "effect-codex-app-server/schema";
 
 const textOf = (value: unknown) => (typeof value === "string" ? value : undefined);
@@ -177,6 +181,21 @@ function codexGrantedFolder(path: CodexSchema.V2FileSystemPath): ReadonlyArray<s
   if (path.type === "glob_pattern") return [path.pattern.replace(/[^\\/]*[*?[{].*$/su, "") || "."];
   if (path.value.kind === "root") return ["/"];
   return path.value.kind === "slash_tmp" ? ["/tmp"] : [];
+}
+
+/**
+ * Whether an earlier "Always allow this session" may answer for this change: only when every file
+ * is known to lie in the thread's folders. Codex keeps such an answer for the same files alone;
+ * that it reaches others is this app's doing. So answer for one change: Codex then asks each time.
+ */
+export function codexStaysInside(
+  changes: ReadonlyArray<CodexChange> | undefined,
+  grantRoot: string | null | undefined,
+  folders: ThreadFolders,
+): boolean {
+  // Codex may announce an item before it knows its files.
+  if (changes === undefined || changes.length === 0) return false;
+  return reachOf(codexTouched(changes, grantRoot), folders).inside;
 }
 
 /** The folders Codex asks to write to. */

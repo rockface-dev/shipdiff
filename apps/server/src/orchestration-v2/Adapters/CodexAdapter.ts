@@ -36,6 +36,7 @@ import {
   codexAccessFileChange,
   codexApprovalFileChange,
   codexPatchUpdated,
+  codexStaysInside,
 } from "../approvalFileChange.ts";
 import { nameOnOneLine } from "@t3tools/provider-acp/server/approvalFileChange";
 import type { CodexEffectiveRuntime } from "../../provider/CodexManagedRuntime.ts";
@@ -7883,9 +7884,13 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               );
             }
             const allowance = sessionAllowance(payload.threadId, context);
-            if (allowance.has("file-change")) {
+            const changes = context.runningFileChangeItems.get(payload.itemId)?.changes;
+            if (
+              allowance.has("file-change") &&
+              codexStaysInside(changes, payload.grantRoot, context.input.runtimePolicy)
+            ) {
               return {
-                decision: "acceptForSession",
+                decision: "accept",
               } satisfies CodexSchema.FileChangeRequestApprovalResponse;
             }
 
@@ -8300,9 +8305,16 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               );
             }
             const allowance = sessionAllowance(payload.conversationId, context);
-            if (allowance.has("file-change")) {
+            if (
+              allowance.has("file-change") &&
+              codexStaysInside(
+                Object.entries(payload.fileChanges).map(([path, kind]) => ({ path, kind })),
+                payload.grantRoot,
+                context.input.runtimePolicy,
+              )
+            ) {
               return {
-                decision: "approved_for_session",
+                decision: "approved",
               } satisfies CodexSchema.ApplyPatchApprovalResponse;
             }
 
