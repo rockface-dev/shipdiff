@@ -174,3 +174,19 @@ export function trimToCodeUnits(text: string, maxLength: number): string {
 export function normalizeThreadSearchQuery(query: string): string {
   return trimToCodeUnits(query, THREAD_SEARCH_QUERY_MAX_LENGTH);
 }
+
+/**
+ * Replaces each closed HTML comment; an unclosed `<!--` stays text. A `/<!--[\s\S]*?-->/g` replace
+ * would read the rest of the text again from every unclosed one.
+ */
+export function replaceHtmlComments(text: string, replacement: string): string {
+  let result = "";
+  let copied = 0;
+  for (let start = text.indexOf("<!--"); start >= 0; start = text.indexOf("<!--", copied)) {
+    const close = text.indexOf("-->", start + 4);
+    if (close < 0) break;
+    result += text.slice(copied, start) + replacement;
+    copied = close + 3;
+  }
+  return result + text.slice(copied);
+}

@@ -7,8 +7,63 @@ export const VOID = new Set(
 // Unlike CommonMark, an HTML parser keeps `=` in an unquoted attribute value (`src=a.png?size=2`).
 // As in an HTML parser, an attribute can follow a quoted value directly, and a `/` after a space
 // or quote that does not end the tag (`<img src="a" / >`) separates attributes like a space.
-export const TAG =
-  /<(\/?)([a-zA-Z][\w:-]*)((?:(?:(?:[\t\n\f\r ]|(?<=[\t\n\f\r "'])\/(?!>))+|(?<=["']))[^\t\n\f\r "'>/=]+(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"[^"]*"|'[^']*'|[^\t\n\f\r "'<>`]+))?)*)(?:[\t\n\f\r ]|(?<=[\t\n\f\r "'])\/(?!>))*(\/?)>|<!--(?:-?>|[\s\S]*?-->)|<![^>]*>|<\?[\s\S]*?\?>/g;
+const ATTRIBUTE =
+  /(?:(?:[\t\n\f\r ]|(?<=[\t\n\f\r "'])\/(?!>))+|(?<=["']))[^\t\n\f\r "'>/=]+(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"[^"]*"|'[^']*'|[^\t\n\f\r "'<>`]+))?/;
+const TAG_END = /(?:[\t\n\f\r ]|(?<=[\t\n\f\r "'])\/(?!>))*(\/?)>/;
+const TAG = new RegExp(
+  `<(\\/?)([a-zA-Z][\\w:-]*)((?:${ATTRIBUTE.source})*)${TAG_END.source}|<!--(?:-?>|[\\s\\S]*?-->)|<![^>]*>|<\\?[\\s\\S]*?\\?>`,
+  "y",
+);
+const TAG_NAME = /<\/?[a-zA-Z][\w:-]*/y;
+const ATTRIBUTE_OR_END = new RegExp(`${ATTRIBUTE.source}|(?:${TAG_END.source})`, "y");
+const DECLARATION = /<![^>]*>/y;
+
+/**
+ * Reads the tag, comment or declaration at a `<`; ask from front to back. A `<` that nothing closes
+ * would read the rest of the HTML, which is quadratic for a run of them, so what led to no end
+ * once is not read again.
+ */
+export function tagReader(html: string): (at: number) => RegExpExecArray | null {
+  const tag = new RegExp(TAG);
+  // Looked up once: a search from every `<` for one far `>` is quadratic too.
+  const lastEnd = html.lastIndexOf(">");
+  let noCommentEnd = false;
+  let noInstructionEnd = false;
+  // Where the attributes of unclosed tags begin and end: from there, no other tag closes either.
+  const unclosed = new Set<number>();
+  const closes = (at: number) => {
+    TAG_NAME.lastIndex = at;
+    if (!TAG_NAME.test(html)) return false;
+    const read: number[] = [];
+    for (let next = TAG_NAME.lastIndex; !unclosed.has(next); next = ATTRIBUTE_OR_END.lastIndex) {
+      read.push(next);
+      ATTRIBUTE_OR_END.lastIndex = next;
+      const match = ATTRIBUTE_OR_END.exec(html);
+      if (match?.[1] !== undefined) return true;
+      if (!match) break;
+    }
+    for (const position of read) unclosed.add(position);
+    return false;
+  };
+  return (at) => {
+    if (at > lastEnd) return null;
+    const next = html[at + 1];
+    if (next === "?") {
+      noInstructionEnd ||= html.indexOf("?>", at + 2) < 0;
+      if (noInstructionEnd) return null;
+    } else if (next === "!") {
+      noCommentEnd ||= html.startsWith("--", at + 2) && html.indexOf("-->", at + 4) < 0;
+      if (noCommentEnd) {
+        DECLARATION.lastIndex = at;
+        return DECLARATION.exec(html);
+      }
+    } else if (unclosed.size > 0 && !closes(at)) return null;
+    tag.lastIndex = at;
+    const match = tag.exec(html);
+    if (!match) closes(at);
+    return match;
+  };
+}
 
 // Start tags an HTML parser closes an open `<p>` for.
 export const CLOSES_PARAGRAPH = new Set(
@@ -88,7 +143,7 @@ export function htmlBlocks(
   readBlock: (start: number) => { readonly end: number; readonly size: number },
 ): HtmlBlock[] {
   const blocks: HtmlBlock[] = [];
-  const tag = new RegExp(TAG.source, "y");
+  const tagAt = tagReader(html);
   const open: string[] = [];
   let svgDepth = 0;
   let start = 0;
@@ -109,14 +164,13 @@ export function htmlBlocks(
       open.pop();
       if (parent === "svg") svgDepth--;
     } else {
-      tag.lastIndex = at;
-      const match = tag.exec(html);
+      const match = tagAt(at);
       if (!match) {
         last = at + 1;
         size++;
         continue;
       }
-      last = tag.lastIndex;
+      last = at + match[0].length;
       const tagName = match[2]?.toLowerCase();
       if (!tagName) continue;
       let implied = false;

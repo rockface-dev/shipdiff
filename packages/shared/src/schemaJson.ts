@@ -23,14 +23,16 @@ const decodeJsonString = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknow
 const parseLenientJsonGetter = SchemaGetter.transformEffect((input: string) => {
   const withoutBom = input.startsWith("\uFEFF") ? input.slice(1) : input;
   // Match comments together so URLs stay inside blocks; whitespace keeps adjacent tokens apart.
+  // JSON.parse rejects an unclosed string or block comment, so each is kept whole, as one match:
+  // looking for an end again from every quote or `/*` inside it would be quadratic.
   let stripped = withoutBom.replace(
-    /("(?:[^"\\]|\\.)*")|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g,
-    (match, stringLiteral: string | undefined) => (stringLiteral ? match : " "),
+    /("(?:[^"\\]|\\.)*"?|\/\*(?![\s\S]*?\*\/)[\s\S]*)|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g,
+    (match, kept: string | undefined) => (kept ? match : " "),
   );
 
   // A comma right after an opener trails nothing, so leave it for JSON.parse to reject.
   stripped = stripped.replace(
-    /("(?:[^"\\]|\\.)*")|([[{]\s*,)|,(\s*[}\]])/g,
+    /("(?:[^"\\]|\\.)*"?)|([[{]\s*,)|,(\s*[}\]])/g,
     (
       match,
       stringLiteral: string | undefined,
