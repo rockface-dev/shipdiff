@@ -26,6 +26,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { projectEnvironment } from "../../state/projects";
 import { appAtomRegistry } from "../../state/atom-registry";
+import { environmentServerConfigsAtom } from "../../state/server";
 import { environmentShell } from "../../state/shell";
 import { environmentThreadShells } from "../../state/threads";
 import {
@@ -254,6 +255,7 @@ function ProjectOverviewContent(props: {
         checkouts: allMembers,
         displayName,
         threads,
+        serverConfigs: appAtomRegistry.get(environmentServerConfigsAtom),
         unloadedThreadCount: readUnloadedThreadCount(members, threads),
         snapshotSequence: (environmentId) =>
           shellSnapshotSequence(
@@ -498,15 +500,15 @@ function ProjectOverviewContent(props: {
           }
           description={
             props.hasOtherMembers
-              ? gt`Deletes the selected machine's checkout entries and their threads. Other machines and files on disk are not touched.`
+              ? gt`Deletes the selected machine's checkout entries and their threads. Other machines are not touched. The project folder stays on disk.`
               : props.members.length > 1
                 ? gt`${plural(
                     { count: props.members.length },
                     {
-                      other: part`Deletes all ${{ count: props.members.length }} checkout entries and their threads on every machine. Files on disk are not touched.`,
+                      other: part`Deletes all ${{ count: props.members.length }} checkout entries and their threads on every machine. The project folders stay on disk.`,
                     },
                   )}`
-                : gt`Deletes the project entry and its threads. Files on disk are not touched.`
+                : gt`Deletes the project entry and its threads. The project folder stays on disk.`
           }
           tone="danger"
           disabled={!canRemoveGroup || isRemoving}

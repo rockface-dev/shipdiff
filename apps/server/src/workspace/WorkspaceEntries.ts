@@ -33,6 +33,7 @@ import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
 import * as WorkspaceSearchIndex from "./WorkspaceSearchIndex.ts";
+import { listedOwnEnv } from "./ownEnvFiles.ts";
 import { worktreeOnlyCommits } from "./worktreeOnlyCommits.ts";
 
 export class WorkspaceEntriesWindowsPathUnsupportedError extends Schema.TaggedError<WorkspaceEntriesWindowsPathUnsupportedError>()(
@@ -911,6 +912,7 @@ export const make = Effect.gen(function* () {
       files: files.filter((file) => file !== null),
       truncated,
       ...(commits ? { commits } : {}),
+      ...(input.withOwnEnv ? yield* listedOwnEnv(normalizedCwd, vcsProcess) : {}),
       // Too many to list counts as not listed.
       ...(folders.length > IGNORED_FILES_LIMIT ? {} : { folders }),
     };
