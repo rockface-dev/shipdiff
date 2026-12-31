@@ -61,6 +61,7 @@ import * as MobileTelemetry from "../../src/mobileTelemetry/MobileTelemetry.ts";
 import * as RelayRuntime from "../../src/runtime.ts";
 import * as SharedCache from "../../src/SharedCache.ts";
 import * as PGliteRelayDb from "../PGliteRelayDb.ts";
+import { withReadableToken } from "./apnsTokens.ts";
 import * as Crypto from "./Crypto.ts";
 
 const UNREACHABLE_HOOK_STATUSES = new Set([502, 503, 504, Upstream.TUNNEL_OFFLINE_STATUS]);
@@ -725,8 +726,9 @@ const makeFakeExternalHttp = (
         parsed.hostname === "api.push.apple.com"
       ) {
         logBoundaryCall(`apns ${request.method} ${parsed.hostname}${parsed.pathname}`);
-        apnsRequests.push(recorded);
-        const reply = apnsResponder?.(recorded);
+        const sent = { ...recorded, url: withReadableToken(recorded.url) };
+        apnsRequests.push(sent);
+        const reply = apnsResponder?.(sent);
         const res =
           reply === undefined
             ? new Response("{}", { status: 200, headers: { "apns-id": NodeCrypto.randomUUID() } })
@@ -910,7 +912,7 @@ export const makeRelayTestContext = Effect.fn("RelayStory.makeContext")(function
       teamId: "TESTTEAM12",
       keyId: "TESTKEY123",
       privateKey: Redacted.make(keys.apnsPrivateKey),
-      bundleId: "com.t3tools.t3code.dev",
+      bundleId: "com.t3tools.t3code",
       environment: "sandbox",
     },
     fcmServiceAccount: Redacted.make(keys.fcmServiceAccountJson),
