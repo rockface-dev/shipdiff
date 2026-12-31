@@ -480,9 +480,33 @@ function putBack(waiting: WaitingMessage): ComposerThreadTarget | null {
   return target;
 }
 
-/** What the person sees of a draft. Settings and how its pictures are stored do not count. */
+/** Where the upload of a file went. The composer uploads a restored one again by itself. */
+const UPLOADED_TO = new Set(["uploadedAttachmentId", "uploadEnvironmentId"]);
+
+/**
+ * What the person sees of a draft. Settings do not count, nor how its pictures and files are stored:
+ * the bytes of a file can come back after its name, type and size.
+ */
 function contentOf(draft: unknown): string {
-  return JSON.stringify(draft, (key, value: unknown) => (NOT_CONTENT.has(key) ? undefined : value));
+  return JSON.stringify(draft, (key, value: unknown) =>
+    NOT_CONTENT.has(key) || UPLOADED_TO.has(key) || (key === "file" && isBytes(value))
+      ? undefined
+      : value,
+  );
+}
+
+const isBytes = (value: unknown) => value === null || value instanceof File;
+
+/** Finds the text that was just put back here, for as long as nothing about it was changed. */
+function givenText(waiting: WaitingMessage, target: ComposerThreadTarget) {
+  const given = contentOf(readDrafts().getComposerDraft(target));
+  // A draft whose thread turns up after all moves its text to the thread's own field.
+  return () =>
+    [target, waiting.threadRef].find(
+      (place) =>
+        contentOf(readDrafts().getComposerDraft(place)) === given &&
+        !hasPendingKeys(composerTargetKey(place)),
+    );
 }
 
 /**
@@ -494,14 +518,7 @@ async function takeBackOnArrival(
   threadStateAtom: ThreadStateAtom,
   target: ComposerThreadTarget,
 ): Promise<void> {
-  const given = contentOf(readDrafts().getComposerDraft(target));
-  // A draft whose thread turns up after all moves its text to the thread's own field.
-  const findGiven = () =>
-    [target, waiting.threadRef].find(
-      (place) =>
-        contentOf(readDrafts().getComposerDraft(place)) === given &&
-        !hasPendingKeys(composerTargetKey(place)),
-    );
+  const findGiven = givenText(waiting, target);
   const over = makeSignal();
   let timer: ReturnType<typeof setTimeout> | undefined;
   // While the server is away nothing can arrive, so the time starts with its first answer.
@@ -527,15 +544,28 @@ async function takeBackOnArrival(
 const isDraft = ({ draftKey }: WaitingMessage) =>
   readDrafts().draftThreadsByThreadKey[draftKey] !== undefined;
 
+/** Resolves with the next change of what the person sees in this field. */
+function fieldChanged(target: ComposerThreadTarget): Promise<void> {
+  const shown = () => contentOf(readDrafts().getComposerDraft(target));
+  const before = shown();
+  const changed = makeSignal();
+  const stop = useComposerDraftStore.subscribe(() => {
+    if (shown() !== before) changed.give();
+  });
+  return changed.given.finally(stop);
+}
+
 /**
- * Offers the text for copying until the person copied it, closed the notice, or it arrived. A notice
- * that cannot tell also ends with the first answer that can, and returns it.
+ * Offers the text for copying until the person copied it, closed the notice, or it arrived, and at
+ * most until `until`. A notice that cannot tell also ends with the first answer that can, and
+ * returns it.
  */
 async function offerCopy(
   waiting: WaitingMessage,
   threadStateAtom: ThreadStateAtom,
   answer: Answer,
   inField: boolean,
+  until?: Promise<void>,
 ): Promise<Answer | null> {
   // A new thread that is not there was never made. Its draft is open, with something newer in it.
   const told = answer === "no-thread" && isDraft(waiting) ? "missing" : answer;
@@ -560,7 +590,7 @@ async function offerCopy(
       description: [
         told === "no-thread"
           ? [m(msg("This thread is no longer available")), text.trim()].filter(Boolean).join(": ")
-          : told === "missing"
+          : told === "missing" && !inField
             ? m(msg("Your new draft was kept. Copy the failed message to send it again."))
             : text,
         withoutFiles,
@@ -569,7 +599,8 @@ async function offerCopy(
         .join(" "),
       timeout: 0,
       data: { hideCopyButton: true },
-      ...(text.trim().length > 0
+      // What is in a field that people look at needs no copy.
+      ...(text.trim().length > 0 && until === undefined
         ? {
             actionProps: {
               children: m(msg("Copy message")),
@@ -585,6 +616,7 @@ async function offerCopy(
     }),
     onClose: () => closed.give(),
   });
+  void until?.then(() => toastManager.close(toastId));
   // A thread that is gone is asked for again and again while somebody watches it.
   const watched = makeSignal();
   void closed.given.then(watched.give);
@@ -618,12 +650,21 @@ async function giveBack(messageId: MessageId, threadStateAtom: ThreadStateAtom):
         ? putBack(waiting)
         : null;
     if (target !== null) {
+      const findGiven = givenText(waiting, target);
       void takeBackOnArrival(waiting, threadStateAtom, target);
       // Its field keeps it from here on. A reload while the notice stands must not put it back again.
       leaveToField(messageId);
-      if (answer !== "archived") return;
-    }
-    answer = await offerCopy(waiting, threadStateAtom, answer, target !== null);
+      // Seen in its field only by who looks there. That notice needs no lock, so nobody waits for it.
+      const until = answer === "archived" ? undefined : fieldChanged(target);
+      const told = offerCopy(waiting, threadStateAtom, answer, true, until).then((later) => {
+        // The notice can hear of it later than the text is taken back, and its end says that it is there.
+        const place = later === "arrived" ? findGiven() : undefined;
+        if (place !== undefined) readDrafts().clearComposerContent(place);
+        return later;
+      });
+      if (until !== undefined) return;
+      answer = await told;
+    } else answer = await offerCopy(waiting, threadStateAtom, answer, false);
   }
   forgetWaitingMessage(messageId);
 }
@@ -731,8 +772,8 @@ function showAgain(waiting: WaitingMessage, threadStateAtom: ThreadStateAtom, re
 /**
  * A second tab that shows the same unsent text would send it again. When another tab sends exactly
  * what stands in a field here, the field is emptied. Should that tab close before the answer, the
- * message is given back here, as on page start, and at once when that tab could not send it.
- * Without locks nobody can tell, so the text stays.
+ * message is given back here, as on page start, also when no field here showed it, and at once when
+ * that tab could not send it. Without locks nobody can tell, so the text stays.
  */
 function followOtherTabs(threadStateAtom: ThreadStateAtom, reloadMs: number): void {
   window.addEventListener("storage", ({ key, newValue, oldValue }) => {
@@ -751,9 +792,11 @@ function followOtherTabs(threadStateAtom: ThreadStateAtom, reloadMs: number): vo
       return;
     }
     const target = isDraft(waiting) ? DraftId.make(draftKey) : threadRef;
-    if (hasPendingKeys(composerTargetKey(target)) || !showsMessage(waiting)) return;
-    readDrafts().clearComposerContent(target);
-    takeFieldForSaved(draftKey);
+    if (!hasPendingKeys(composerTargetKey(target)) && showsMessage(waiting)) {
+      readDrafts().clearComposerContent(target);
+      takeFieldForSaved(draftKey);
+      // A new thread's draft that this tab does not know has no field here.
+    } else if (!isDraft(waiting) && draftKey !== composerTargetKey(threadRef)) return;
     void giveBackOnceClosed(messageId, threadStateAtom, reloadMs);
   });
 }

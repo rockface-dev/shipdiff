@@ -65,6 +65,8 @@ const hangingLine = {
 // The sends of a closed page go on in this one, and 60 seconds after each its notice would stand in a
 // later test. Their clock stops, as it does with a page that is really closed.
 const MESSAGE_DISPATCH_TIMEOUT_MS = 60_000;
+/** Ends the two minutes in which a text that was put back is taken out again. */
+const afterTwoMinutes: Array<() => void> = [];
 const { setTimeout: startTimer } = window;
 vi.spyOn(window, "setTimeout").mockImplementation(((
   handler: TimerHandler,
@@ -73,7 +75,9 @@ vi.spyOn(window, "setTimeout").mockImplementation(((
 ) =>
   delay === MESSAGE_DISPATCH_TIMEOUT_MS
     ? 0
-    : startTimer(handler, delay, ...args)) as typeof startTimer);
+    : delay === 2 * MESSAGE_DISPATCH_TIMEOUT_MS
+      ? afterTwoMinutes.push(handler as () => void)
+      : startTimer(handler, delay, ...args)) as typeof startTimer);
 
 async function type(text: string) {
   await userEvent.click(editor);
@@ -141,6 +145,7 @@ async function send(
 
 /** A new page knows only what the browser stored, and its locks went with the closed one. */
 async function reloadPage(threadStateAtom = environmentThreadDetails.stateAtom) {
+  toastManager.close();
   window.dispatchEvent(new Event("beforeunload"));
   const waiting = waitingKeys().map((key) => [key, localStorage.getItem(key)!] as const);
   await useComposerDraftStore.persist.rehydrate();
@@ -201,6 +206,91 @@ it("gives each unconfirmed message back to its own thread, and none that did arr
   pushMessage(first, "message-later", "another device goes on");
   await expect.element(page.getByText("another device goes on")).toBeVisible();
   await expect.element(editor).toHaveTextContent("for the first");
+});
+
+it.each(["typed", "arrived"])(
+  "says that a message it gave back was not sent, until something is %s",
+  async (what) => {
+    const thread = threadWithHistory(`wait-says-so-${what}`, 1);
+    using _environment = installFakeEnvironment([thread], hangingLine);
+    const messageId = await send(thread, "nobody got this");
+    await reloadPage();
+    await using _app = await openApp(pathOf(thread));
+    await expect.element(editor).toHaveTextContent("nobody got this");
+    const notice = page.getByRole("dialog", { name: "Message not sent" });
+    await expect.element(notice).toHaveTextContent("Message not sentnobody got this");
+    expect(page.getByText("Copy message", { exact: true }).query()).toBeNull();
+
+    if (what === "typed") {
+      await userEvent.click(editor);
+      await cdp().send("Input.insertText", { text: "!" });
+    } else pushMessage(thread, messageId, "it is there");
+    await expect.element(notice).not.toBeInTheDocument();
+    if (what === "typed") expect(fieldOf(thread)).toMatch(/!/);
+    else expect(fieldOf(thread)).toBe("");
+  },
+);
+
+it("empties the field with the notice when the message arrives after more than two minutes", async () => {
+  const thread = threadWithHistory("wait-arrived-late", 1);
+  using _environment = installFakeEnvironment([thread], hangingLine);
+  const messageId = await send(thread, "there in the end");
+  afterTwoMinutes.length = 0;
+  await reloadPage();
+  await using _app = await openApp(pathOf(thread));
+  const notice = page.getByRole("dialog", { name: "Message not sent" });
+  await expect.element(notice).toBeVisible();
+  await vi.waitFor(() => expect(afterTwoMinutes).not.toEqual([]));
+  for (const passed of afterTwoMinutes) passed();
+
+  pushMessage(thread, messageId, "it is there");
+  await expect.element(notice).not.toBeInTheDocument();
+  expect(fieldOf(thread)).toBe("");
+});
+
+it("takes the bytes and the upload of a file that it gave back for no change of the person's", async () => {
+  const thread = threadWithHistory("wait-file-again", 1);
+  using _environment = installFakeEnvironment([thread], hangingLine);
+  using _uploads = acceptUploads();
+  {
+    await using _app = await openApp(pathOf(thread));
+    await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+    await pickTextFile(thread);
+    await userEvent.click(editor);
+    await cdp().send("Input.insertText", { text: "read the notes" });
+    // The text file stands in the field too.
+    await vi.waitFor(() => expect(fieldOf(thread)).toContain("read the notes"));
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(sentMessages()).toHaveLength(1));
+  }
+  const [{ messageId }] = sentMessages() as [ReturnType<typeof sentMessages>[number]];
+  await reloadPage();
+  await using _app = await openApp(pathOf(thread));
+  await expect.element(page.getByRole("dialog", { name: "Message not sent" })).toBeVisible();
+
+  const threadRef = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  const store = useComposerDraftStore.getState();
+  using close = vi.spyOn(toastManager, "close");
+  const [file] = store.getComposerDraft(threadRef)!.files;
+  // What a reload finds of a recording: first its name, and then its bytes.
+  expect(file!.file).toBeNull();
+  store.markFileUploadMissing(
+    threadRef,
+    file!.id,
+    file!.uploadEnvironmentId!,
+    file!.uploadedAttachmentId!,
+  );
+  store.restoreFileBytes(threadRef, file!.id, new File(["some notes"], "notes.txt"));
+  expect(store.getComposerDraft(threadRef)!.files[0]!.file).not.toBeNull();
+  store.setFileUpload(threadRef, file!.id, ENVIRONMENT_ID, "upload-again");
+  expect(store.getComposerDraft(threadRef)!.files[0]).toMatchObject({
+    uploadedAttachmentId: "upload-again",
+  });
+  await new Promise((resolve) => startTimer(resolve));
+  expect(close).not.toHaveBeenCalled();
+
+  pushMessage(thread, messageId, "it is there");
+  await vi.waitFor(() => expect(fieldOf(thread)).toBe(""));
 });
 
 it("asks when the loaded end of the thread starts after the send", async () => {
