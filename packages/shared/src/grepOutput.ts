@@ -116,6 +116,8 @@ export function parseGrepOutput(
       if (
         ripgrepFormat === undefined &&
         (options?.searchedFile !== true || line !== root) &&
+        !STRAY_LINE_BREAK.test(nextLine) &&
+        !STRAY_LINE_BREAK.test(trimmed) &&
         PATH_LINE_TEXT.test(nextLine) &&
         PATH_LINE_TEXT.test(trimmed)
       ) {
