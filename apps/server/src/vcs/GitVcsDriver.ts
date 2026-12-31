@@ -3341,7 +3341,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
                 ),
               );
 
-        const message = `t3 checkpoint ref=${input.checkpointRef}\n\n${CAPTURED_AT_TRAILER}: ${treeWrittenAt}${
+        const message = `t3 checkpoint ref=${input.checkpointRef}\n\n${CAPTURED_AT_TRAILER}: ${treeWrittenAt}\nT3-Captured-From: ${indexCreatedAt}${
           headMark === undefined ? "" : `\n${HEAD_MARK_TRAILER}: ${headMark}`
         }${RestoreKeepsUnreadable.skippedTrailers(skipped)}`;
         // Git before 2.31 leaves `head` unread; a range names the parent the commit got.

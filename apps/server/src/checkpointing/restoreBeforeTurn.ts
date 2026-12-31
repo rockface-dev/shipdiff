@@ -135,7 +135,7 @@ const changedAt = (info: NodeFS.Stats) => Math.max(info.mtimeMs, info.ctimeMs, i
 const untouchedByTurn = (
   entries: ReadonlyArray<Entry>,
   stats: ReadonlyMap<string, NodeFS.Stats | null>,
-  capturedAt: number,
+  readFrom: number,
   startedAt: number,
 ) => {
   const named = (blob: string, path: string) => blob + path.slice(path.lastIndexOf("/"));
@@ -154,7 +154,7 @@ const untouchedByTurn = (
     const info = stats.get(path);
     if (info == null || info.isDirectory()) return false;
     if (changedAt(info) >= startedAt) return false;
-    if (changedAt(info) > capturedAt) return true;
+    if (changedAt(info) > readFrom) return true;
     return (
       !isListed(blobBefore) &&
       !inCheckpoint.has(named(blob, `/${path}`)) &&
@@ -172,7 +172,7 @@ type Folder = Pick<RestoreInput, "cwd" | "checkpointRef" | "excludePaths">;
 const combine = Effect.fn("restoreBeforeTurn.combine")(function* (
   driver: Driver,
   { cwd, checkpointRef, excludePaths = [] }: Folder,
-  { startedAt, runOrdinals = [] }: BeforeTurn,
+  { runOrdinals = [], ...beforeTurn }: BeforeTurn,
   currentCheckpointRef: CheckpointRef,
   withHidden: boolean,
 ) {
@@ -206,6 +206,13 @@ const combine = Effect.fn("restoreBeforeTurn.combine")(function* (
   const capturedAt = Number(
     /^T3-Captured-At: (\d+)$/m.exec(checkpoint)?.[1] ?? `${committedAt}000`,
   );
+  // Git reads the files before that time. What was saved while it did is no older than the checkpoint,
+  // which can still have the text from before.
+  const readFrom = Number(/^T3-Captured-From: (\d+)$/m.exec(checkpoint)?.[1] ?? capturedAt);
+  // The turn waits for the snapshot of its start: what was saved while Git read that is not the turn's.
+  const startedAt = checkpointRef.endsWith("-start")
+    ? Math.max(beforeTurn.startedAt, capturedAt)
+    : beforeTurn.startedAt;
   const lookAt = (files: Iterable<string>) =>
     Effect.forEach(
       files,
@@ -247,7 +254,7 @@ const combine = Effect.fn("restoreBeforeTurn.combine")(function* (
       }),
     );
   const stats = yield* lookAtAll(entries);
-  let kept = untouchedByTurn(entries, stats, capturedAt, startedAt);
+  let kept = untouchedByTurn(entries, stats, readFrom, startedAt);
   const head = parents[0];
   const committed = yield* changedOnlyByCommits({ git, checkpointRef, head, runOrdinals });
   const untouched = new Set(kept);
@@ -339,7 +346,7 @@ const combine = Effect.fn("restoreBeforeTurn.combine")(function* (
       .map((path): Entry => ({ path, mode: "", blob: "", blobBefore: "" }));
     const unseenStats = yield* lookAtAll(unseen);
     entries = entries.concat(unseen);
-    kept = kept.concat(untouchedByTurn(unseen, unseenStats, capturedAt, startedAt));
+    kept = kept.concat(untouchedByTurn(unseen, unseenStats, readFrom, startedAt));
   }
   if (kept.length === 0) return null;
   // The restore removes a link made since the checkpoint before it writes or deletes there. With the
