@@ -8886,6 +8886,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   ? {
                       ...stored,
                       changedPaths: mergeAcpChangedPaths(stored.changedPaths, chunkPaths),
+                      ...(update.content.type === "diff" ? { carriedDiff: true as const } : {}),
                     }
                   : stored;
                 // Text chunks extend the content list so a later content replacement still shows.
@@ -9069,6 +9070,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             requestId,
             requestKind,
             ...(prompt === undefined ? {} : { prompt }),
+            ...(parsed.saidTitle === undefined ? {} : { reason: parsed.saidTitle }),
             ...(approvalOptions === undefined ? {} : { options: approvalOptions }),
             ...(requestKind === "file-change" ? fileChange() : {}),
           };
