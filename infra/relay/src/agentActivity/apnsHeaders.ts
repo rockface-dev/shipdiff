@@ -21,16 +21,25 @@ const isQuestion = (phase: RelayAgentAwarenessPhase | undefined): boolean =>
 
 const ringsFor = (question: boolean): number => (question ? QUESTION_SECONDS : RESULT_SECONDS);
 
+// The job's ID is the same on every try, so Apple can tell a repeated message from a new one.
 export function notificationHeaders(
-  job: { readonly notification: { readonly phase?: RelayAgentAwarenessPhase | undefined } },
+  job: {
+    readonly sourceJobId: string;
+    readonly notification: { readonly phase?: RelayAgentAwarenessPhase | undefined };
+  },
   nowSeconds: number,
 ) {
   const until = nowSeconds + ringsFor(isQuestion(job.notification.phase));
-  return { "apns-expiration": String(until) };
+  return {
+    "apns-id": job.sourceJobId,
+    "apns-collapse-id": job.sourceJobId,
+    "apns-expiration": String(until),
+  };
 }
 
 export function cardHeaders(
   job: {
+    readonly sourceJobId: string;
     readonly kind: "live_activity_update" | "live_activity_end";
     readonly aggregate: RelayAgentActivityAggregateState | null;
     readonly alert: unknown;
@@ -43,5 +52,5 @@ export function cardHeaders(
     : job.kind === "live_activity_end" || aggregate === null
       ? nowSeconds + CARD_LIFETIME_SECONDS
       : Math.min(staleDateSeconds(aggregate, nowSeconds), nowSeconds + LONGEST_SECONDS);
-  return { "apns-expiration": String(until) };
+  return { "apns-id": job.sourceJobId, "apns-expiration": String(until) };
 }
