@@ -12,6 +12,7 @@ import {
   markdownWithTableBreaks,
   markdownWithTextDirection,
 } from "./markdownDocument";
+import { markdownWithBoundedNesting } from "./markdownNesting";
 
 export interface NativeMarkdownOptions {
   readonly fileLink: RegExp | undefined;
@@ -38,7 +39,10 @@ export function wholeNativeMarkdown(
   const markdown = math ? markdownWithWholeDisplayMath(source, true) : source;
   if (!fileLink || !fileEmbedLabel) {
     const rendered = markdownForNativeRendering(markdown, fileLink, documentChecks);
-    return { markdown: markdownWithTextDirection(rendered, math), fileHrefs: NO_FILE_HREFS };
+    return {
+      markdown: markdownWithBoundedNesting(markdownWithTextDirection(rendered, math)),
+      fileHrefs: NO_FILE_HREFS,
+    };
   }
   const content = markdownWithInlineFileLinks(
     markdownForNativeParsing(markdown),
@@ -47,7 +51,9 @@ export function wholeNativeMarkdown(
   );
   const files = markdownWithFileEmbeds(content, fileEmbedLabel);
   return {
-    markdown: markdownWithTextDirection(markdownWithTableBreaks(files.markdown), math),
+    markdown: markdownWithBoundedNesting(
+      markdownWithTextDirection(markdownWithTableBreaks(files.markdown), math),
+    ),
     fileHrefs: files.fileHrefs,
   };
 }
