@@ -3,6 +3,7 @@ import {
   resolveThreadConnectionStatus,
   resolveThreadWorkingStartedAt,
 } from "@t3tools/client-runtime/state/models";
+import { failureToTell } from "@t3tools/client-runtime/state/failure-alert";
 import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
 import { type ThreadListSection } from "@t3tools/client-runtime/state/thread-list";
 import {
@@ -833,7 +834,7 @@ export async function deleteSelectedThreadEntries<
     if (result === null) continue;
     if (result._tag === "Failure") {
       if (isAtomCommandInterrupted(result)) break;
-      firstFailure ??= result;
+      firstFailure = failureToTell(firstFailure, result);
       continue;
     }
     deletedThreadKeys.add(entry.threadKey);

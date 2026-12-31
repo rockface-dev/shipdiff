@@ -15,7 +15,7 @@ import { stackedThreadToast, toastManager } from "./ui/toast";
 export function toastLostReply(
   result: AtomCommandResult<unknown, unknown>,
   resolve: M,
-  data: Parameters<typeof stackedThreadToast>[0]["data"],
+  data?: Parameters<typeof stackedThreadToast>[0]["data"],
 ): boolean {
   if (result._tag !== "Failure") return false;
   const error = squashAtomCommandFailure(result);

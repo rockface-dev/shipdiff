@@ -1,4 +1,5 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { failureAlert, isLostReply } from "@t3tools/client-runtime/state/failure-alert";
 import { atomCommandFailureMessage } from "@t3tools/client-runtime/state/runtime";
 import type { ThreadMoveDestination } from "../threads/threadOrder";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
@@ -230,7 +231,8 @@ function useThreadActionExecutor(
         (result) => result._tag === "Success",
       );
       if (result._tag === "Failure") {
-        Dialog.alert(actionFailureTitle(m, action), actionFailureMessage(action, result.cause, m));
+        const text = actionFailureMessage(action, result.cause, m);
+        Dialog.alert(...failureAlert(result, actionFailureTitle(m, action), text));
         return false;
       }
       onSucceeded?.(result.value);
@@ -803,12 +805,11 @@ export function useThreadListActions(): {
       }).then((result) => {
         if (result._tag === "Success") return;
         const error = Cause.squash(result.cause);
-        Dialog.alert(
-          m(msg("Could not rename thread")),
+        const text =
           error instanceof Error && errorDisplayMessage(error, m) !== null
             ? (errorDisplayMessage(error, m) ?? error.message)
-            : m(msg("The thread could not be renamed.")),
-        );
+            : m(msg("The thread could not be renamed."));
+        Dialog.alert(...failureAlert(result, m(msg("Could not rename thread")), text));
       });
     };
 
@@ -1565,6 +1566,7 @@ export function useThreadListActions(): {
     const threads = deduplicateLiveThreads(inputThreads);
     if (threads.length === 0) return 0;
     const failures: string[] = [];
+    const lost: string[] = [];
     const eligible: EnvironmentThreadShell[] = [];
     for (const thread of threads) {
       if (!hasThreadOperationPermission(thread)) {
@@ -1588,7 +1590,9 @@ export function useThreadListActions(): {
           input: { threadId: thread.id },
         });
         if (result._tag === "Failure") {
-          failures.push(causeErrorText(result.cause, m(ACTION_FAILURES.archive), m));
+          (isLostReply(result) ? lost : failures).push(
+            causeErrorText(result.cause, m(ACTION_FAILURES.archive), m),
+          );
           return;
         }
         for (const kind of ["settle", "snooze", "pin"]) ThreadUndo.invalidate(kind, key);
@@ -1615,7 +1619,7 @@ export function useThreadListActions(): {
             ),
         failures[0]!,
       );
-    }
+    } else if (lost.length > 0) Dialog.alert(lost[0]!);
     return succeededCount;
   };
 
@@ -1686,6 +1690,7 @@ export function useThreadListActions(): {
         void (async () => {
           const liveTargets = deduplicateLiveThreads(targets);
           const failures: string[] = [];
+          const lost: string[] = [];
           const permitted: EnvironmentThreadShell[] = [];
           for (const thread of liveTargets) {
             if (!hasThreadOperationPermission(thread)) {
@@ -1705,7 +1710,9 @@ export function useThreadListActions(): {
                   input: { threadId: thread.id },
                 });
                 if (result._tag === "Failure") {
-                  failures.push(causeErrorText(result.cause, m(ACTION_FAILURES.delete), m));
+                  (isLostReply(result) ? lost : failures).push(
+                    causeErrorText(result.cause, m(ACTION_FAILURES.delete), m),
+                  );
                   return;
                 }
                 for (const kind of ["settle", "snooze", "pin"]) ThreadUndo.invalidate(kind, key);
@@ -1734,7 +1741,7 @@ export function useThreadListActions(): {
                   ),
               failures[0]!,
             );
-          }
+          } else if (lost.length > 0) Dialog.alert(lost[0]!);
           if (deletedKeys.size > 0) onDeleted?.(deletedKeys);
         })().finally(() => {
           confirmRunning = false;
