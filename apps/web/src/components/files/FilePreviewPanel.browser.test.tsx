@@ -505,6 +505,43 @@ describe("source file focus", () => {
     );
   });
 
+  it("changes only the edited lines of a file with mixed line endings", async () => {
+    using _settings = setup();
+    await preloadHighlighter({ themes: Object.values(DEFAULT_THEMES), langs: ["typescript"] });
+    const loaded = "const a = 1;\nconst b = 2;\r\nconst c = 3;\nconst d = 4;\r\n";
+    state.file = {
+      relativePath: "server.ts",
+      contents: loaded,
+      byteLength: loaded.length,
+      truncated: false,
+    };
+    const editor = () =>
+      [...document.querySelectorAll("*")]
+        .map((element) => element.shadowRoot?.querySelector<HTMLElement>("[data-content]"))
+        .find((content) => content != null);
+    const mac = isMacPlatform(navigator.platform);
+    const undo = mac ? "{Meta>}z{/Meta}" : "{Control>}z{/Control}";
+
+    await using _screen = await render(filePreview("server.ts"));
+    await vi.waitFor(() => expect(editor()?.getAttribute("contenteditable")).toBe("true"));
+    await userEvent.click(editor()!);
+    await userEvent.keyboard(mac ? "{Meta>}{ArrowUp}{/Meta}" : "{Control>}{Home}{/Control}");
+    await userEvent.keyboard("x");
+    await vi.waitFor(() => expect(state.optimistic?.contents).toBe(`x${loaded}`));
+
+    // A line of its own after the second one, which ends with CRLF, and back again.
+    await userEvent.keyboard("{ArrowDown}{End}{Enter}y");
+    await vi.waitFor(() =>
+      expect(state.optimistic?.contents).toBe(
+        "xconst a = 1;\nconst b = 2;\r\ny\r\nconst c = 3;\nconst d = 4;\r\n",
+      ),
+    );
+    for (let step = 0; step < 6 && state.optimistic?.contents !== loaded; step += 1) {
+      await userEvent.keyboard(undo);
+    }
+    await vi.waitFor(() => expect(state.optimistic?.contents).toBe(loaded));
+  });
+
   it("drops a comment draft whose line a reload from disk removed, so lines can be commented again", async () => {
     using _settings = setup();
     await preloadHighlighter({ themes: Object.values(DEFAULT_THEMES), langs: ["typescript"] });
