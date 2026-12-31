@@ -21,6 +21,10 @@ const invalidLinkMessage = {
   ),
 } as const;
 
+const withoutAccountMessage = msg(
+  "Accounts are by invitation for now. No account? Press Ctrl+C in your terminal and run `t3 up --lan`: on your own network it works without one.",
+);
+
 export function ConnectCliAuthorizeSurface() {
   const [request] = useState(() => readConnectAuthorizeRequest(new URL(window.location.href)));
   const gt = useGT();
@@ -76,6 +80,9 @@ export function ConnectCliAuthorizeSurface() {
     );
   }
 
+  const withoutAccount = isSignedIn ? null : (
+    <p className="mt-4 text-sm text-muted-foreground">{m(withoutAccountMessage)}</p>
+  );
   return (
     <StandalonePage>
       <StandalonePageHeader
@@ -92,12 +99,14 @@ export function ConnectCliAuthorizeSurface() {
           <Button type="button" onClick={retryClerkLoad}>
             <T>Retry sign-in</T>
           </Button>
+          {withoutAccount}
         </div>
       ) : isLoaded && !isSignedIn ? (
         <div className="mt-6">
           <Button type="button" onClick={openSignIn}>
             <T>Sign in</T>
           </Button>
+          {withoutAccount}
         </div>
       ) : null}
     </StandalonePage>

@@ -109,6 +109,7 @@ function formatDeviceAuthorizationPrompt(
     `  ${prompt.verificationUriComplete ?? prompt.verificationUri}`,
     `Code: ${prompt.userCode}`,
     `Waiting for approval. Expires in ${minutes} min. Ctrl+C cancels.`,
+    "Accounts are by invitation for now. Without one, use `t3 up --lan` on your own network.",
   ].join("\n");
 }
 
