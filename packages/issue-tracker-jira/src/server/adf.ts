@@ -46,7 +46,7 @@ const fence = (code: string, least: number) =>
 
 function codeSpan(code: string): string {
   // A space keeps an edge backtick off the fence; markdown strips one from each end.
-  const pad = /^`|`$|^ .*[^ ].* $/s.test(code) ? " " : "";
+  const pad = /^`|`$/.test(code) || (/^ +[^ ]/.test(code) && code.endsWith(" ")) ? " " : "";
   const ticks = fence(code, 1);
   return `${ticks}${pad}${code}${pad}${ticks}`;
 }
@@ -70,8 +70,10 @@ function inline(node: AdfNode): string {
         return linked(codeSpan(raw), marks);
       }
       // A delimiter beside whitespace does not close, so edge spaces stay outside the marks.
-      const [, before = "", core = "", after = ""] = /^(\s*)(.*?)(\s*)$/su.exec(raw) ?? [];
+      const core = raw.trim();
       if (core.length === 0) return raw;
+      const before = raw.slice(0, raw.length - raw.trimStart().length);
+      const after = raw.slice(raw.trimEnd().length);
       let text = escape(core);
       for (const mark of marks) {
         if (mark.type === "strong") text = `**${text}**`;
@@ -159,7 +161,7 @@ function block(node: AdfNode): string {
     case "heading": {
       const level = Math.min(6, Math.max(1, Number(node.attrs?.["level"]) || 1));
       // A trailing `#` would read as the heading's closing sequence.
-      return `${"#".repeat(level)} ${inlines(node).replace(/#+$/, "\\$&")}`;
+      return `${"#".repeat(level)} ${inlines(node).replace(/(?<!#)#+$/, "\\$&")}`;
     }
     case "bulletList":
       return list(node, () => "- ");

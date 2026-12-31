@@ -12,6 +12,7 @@ import {
   isWindowsAbsolutePath,
   isWindowsDrivePath,
   stripSlashPrefixedWindowsDrive,
+  trimTrailingSlashes,
   workspaceRelativeFilePath,
 } from "./path.ts";
 import {
@@ -342,7 +343,7 @@ export function inlineCodeFilePathCandidate(codeText: string): string | null {
     if (/[&',!#%?]/.test(decodedPath)) return null;
     const firstSegment = withoutPosition.split("/", 1)[0] ?? withoutPosition;
     if (looksLikeHostname(firstSegment, hasPosition)) return null;
-    const path = withoutPosition.replace(/[/\\]+$/, "");
+    const path = trimTrailingSlashes(withoutPosition, true);
     const basename = path.slice(nameStart(path, true));
     if (VERSION_SUFFIX_PATTERN.test(basename)) return null;
     if (!hasExtensionOrIsDotfile(basename)) {
@@ -511,7 +512,7 @@ export function isMarkdownFileLinkLabel(label: string, href: string): boolean {
   const destination = parseMarkdownFileLink(href);
   if (!destination) return false;
   const normalize = (path: string) =>
-    path.replaceAll("\\", "/").replace(/^\.\//, "").replace(/\/+$/, "");
+    trimTrailingSlashes(path.replaceAll("\\", "/").replace(/^\.\//, ""), false);
   const trimmed = label.trim();
   const isWindowsDestination = isWindowsAbsolutePath(destination.path);
   const destinationPath = isWindowsDestination
