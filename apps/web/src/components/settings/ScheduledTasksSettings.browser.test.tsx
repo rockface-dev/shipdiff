@@ -437,6 +437,39 @@ describe("ScheduledTasksSettings", () => {
     expect(screen.router?.state.location.pathname).toBe("/");
   });
 
+  it("says before a task is deleted that its run goes on", async () => {
+    setup();
+    const deleteTask = async () => {
+      await userEvent.click(page.getByRole("button", { name: "Actions for Review issues" }));
+      await userEvent.click(page.getByRole("menuitem", { name: "Delete", exact: true }));
+      await expect.element(page.getByRole("alertdialog")).toBeVisible();
+    };
+    const goesOn = page.getByText(/The run that is working now goes on\./);
+    const waits = page.getByText(/The run that is waiting still starts\./);
+    await using _screen = await render(
+      <>
+        <ScheduledTasksSettings />
+        <ConfirmDialogHost />
+      </>,
+    );
+    await deleteTask();
+    expect(goesOn.query()).toBeNull();
+    await userEvent.click(page.getByRole("button", { name: "Cancel", exact: true }));
+    await expect.element(page.getByRole("alertdialog")).not.toBeInTheDocument();
+    await act(() => {
+      state.tasks = [{ ...task, lastRunStatus: "running" }];
+    });
+    await deleteTask();
+    await expect.element(goesOn).toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "Cancel", exact: true }));
+    await expect.element(page.getByRole("alertdialog")).not.toBeInTheDocument();
+    await act(() => {
+      state.tasks = [{ ...task, lastRunStatus: "succeeded", lastRunQueued: true }];
+    });
+    await deleteTask();
+    await expect.element(waits).toBeVisible();
+  });
+
   it("saves a changed effort and drops options when switching models", async () => {
     const selection = setupEffortTask();
     await using screen = await render(<ScheduledTasksSettings taskId={task.id} />);

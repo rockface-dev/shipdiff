@@ -1006,7 +1006,13 @@ function ScheduledTaskRow({
   const act = async (action: "toggle" | "run" | "delete") => {
     if (busy || !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return;
     if (action === "delete") {
-      const message = `${gt`Delete "${{ title: task.title }}"?`}\n${gt`This cannot be undone.`}`;
+      const goesOn =
+        runStatus === "running"
+          ? ` ${gt`The run that is working now goes on.`}`
+          : runStatus === "queued"
+            ? ` ${gt`The run that is waiting still starts.`}`
+            : "";
+      const message = `${gt`Delete "${{ title: task.title }}"?`}\n${gt`This cannot be undone.`}${goesOn}`;
       const confirmed =
         (await requestConfirmDialog(message, { variant: "destructive" })) ??
         window.confirm(message);
