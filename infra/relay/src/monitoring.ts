@@ -6,6 +6,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
 import { APNS_REFUSED_SPAN } from "./agentActivity/apnsOutcomes.ts";
+import { lostPushJobs } from "./agentActivity/pushStandstill.ts";
 import { relayResourceNameForStage } from "./deploymentConfig.ts";
 
 const RUNBOOK_URL =
@@ -133,6 +134,18 @@ const relayMonitors: ReadonlyArray<RelayMonitor> = [
     operator: "Above",
     threshold: 40,
     rangeMinutes: 15,
+    triggerFromNRuns: 2,
+  },
+  {
+    id: "RelayPushStandstillMonitor",
+    severity: "page",
+    name: "T3 Connect relay: push jobs running out",
+    description:
+      "1 while the APNs queue stands still: the last job queued more than 3 min ago is later than the last one taken up in time. Else the jobs of 30 min that came after their ten minutes, from 3 on. Healthy: 0, also while push is off.",
+    query: lostPushJobs,
+    operator: "AboveOrEqual",
+    threshold: 1,
+    rangeMinutes: 30,
     triggerFromNRuns: 2,
   },
   {

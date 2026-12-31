@@ -9,6 +9,7 @@ import type { ApnsCredentials } from "../Config.ts";
 import type { ApnsDeliveryResult, ApnsError } from "./ApnsClient.ts";
 import type { ApnsDeliveryError } from "./ApnsDeliveries.ts";
 import type { ApnsDeliveryJobExpired, ApnsNotificationPayload } from "./apnsDeliveryJobs.ts";
+import { JOB_EXPIRED } from "./pushStandstill.ts";
 
 /** The push alert counts spans of this name: one is enough, because it concerns every phone. */
 export const APNS_REFUSED_SPAN = "relay.apns_deliveries.refused";
@@ -132,7 +133,10 @@ export const cardWasReplaced = (
 
 /** A job past its ten minutes is over. As a failure it would bring its whole batch back. */
 export const finishExpiredJob = (error: ApnsDeliveryJobExpired): Effect.Effect<null> =>
-  Effect.logWarning(error.message).pipe(Effect.as(null));
+  Effect.annotateCurrentSpan({ [JOB_EXPIRED]: true }).pipe(
+    Effect.andThen(Effect.logWarning(error.message)),
+    Effect.as(null),
+  );
 
 export interface ApnsQueueMessage {
   readonly body: unknown;
