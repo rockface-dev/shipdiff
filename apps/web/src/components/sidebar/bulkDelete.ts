@@ -26,3 +26,15 @@ export function tellStoppedDelete(deleted: number, count: number, m: M): void {
     }),
   );
 }
+
+/**
+ * Lets the browser ask before the page is left while it deletes threads one after another: those
+ * whose turn has not come would stay. The desktop app would refuse to close without a word.
+ */
+export function askToStayUntil(deleted: Promise<unknown>): void {
+  if (window.desktopBridge !== undefined) return;
+  const ask = (event: BeforeUnloadEvent) => event.preventDefault();
+  const stop = () => window.removeEventListener("beforeunload", ask);
+  window.addEventListener("beforeunload", ask);
+  void deleted.then(stop, stop);
+}
