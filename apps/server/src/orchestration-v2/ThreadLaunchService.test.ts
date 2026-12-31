@@ -17,6 +17,7 @@ import * as Stream from "effect/Stream";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as ServerConfig from "../config.ts";
+import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -62,6 +63,8 @@ interface LaunchFixtureOptions {
   readonly workspaceRoot: string;
   readonly runSetup?: ProjectSetupScriptRunner.ProjectSetupScriptRunner["Service"]["runForThread"];
   readonly taskFolders?: Layer.Layer<TaskFolders.TaskFolders>;
+  /** Runs before a new worktree is returned, as fetching its submodules does. */
+  readonly afterCheckout?: (worktreePath: string) => Effect.Effect<void>;
   readonly generateBranchName?: TextGeneration.TextGeneration["Service"]["generateBranchName"];
   readonly serverSettings?: Parameters<typeof ServerSettings.layerTest>[0];
   /** A file two fixtures share, as a server and its restart do. */
@@ -102,6 +105,20 @@ const makeLaunchFixture = (options: LaunchFixtureOptions) => {
         }),
   });
   const overrides = Layer.mergeAll(
+    Layer.effect(
+      GitWorkflow.GitWorkflowService,
+      Effect.map(GitWorkflow.GitWorkflowService, (service) =>
+        GitWorkflow.GitWorkflowService.of({
+          ...service,
+          createWorktree: (input, created) =>
+            service
+              .createWorktree(input, created)
+              .pipe(
+                Effect.tap(({ worktree }) => options.afterCheckout?.(worktree.path) ?? Effect.void),
+              ),
+        }),
+      ),
+    ),
     Layer.effect(
       ProjectService.ProjectService,
       Effect.map(ProjectService.ProjectService, (service) =>
@@ -1777,6 +1794,54 @@ it.live("a setup cancelled after it bound its worktree still refuses the next me
           "Workspace preparation interrupted.",
         );
       }).pipe(Effect.provide(fixture.layer));
+    }),
+  ),
+);
+
+it.live.each([
+  { name: "keeps a commit made in it", commits: true },
+  { name: "leaves no branch without one", commits: false },
+])("a launch cancelled before the thread has its worktree $name", ({ commits }) =>
+  withGitRepo("launch-cancel-early-", ({ repo, git }) =>
+    Effect.gen(function* () {
+      const run = (cwd: string, ...args: ReadonlyArray<string>) =>
+        git
+          .execute({ operation: "launch-test", cwd, args })
+          .pipe(Effect.map(({ stdout }) => stdout.trim()));
+      const checkedOut = yield* Deferred.make<void>();
+      const fixture = makeLaunchFixture({
+        workspaceRoot: repo,
+        afterCheckout: (folder) =>
+          (commits ? run(folder, "commit", "--allow-empty", "-m", "mine") : Effect.void).pipe(
+            Effect.orDie,
+            Effect.andThen(Deferred.succeed(checkedOut, undefined)),
+            Effect.andThen(Effect.never),
+          ),
+      });
+      yield* Effect.gen(function* () {
+        const launches = yield* ThreadLaunch.ThreadLaunchService;
+        const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+        const { threadId } = yield* launches.launch(
+          launchInput({
+            command: "launch:cancel-early",
+            thread: "thread:cancel-early",
+            workspace: { type: "worktree", baseRef: "main", branch: "feature" },
+          }),
+        );
+        yield* Deferred.await(checkedOut);
+        assert.isTrue(yield* tracker.cancel(threadId));
+        yield* tracker.awaitWorkspaceRelease(threadId);
+        yield* assertMessageRefused(
+          threadId,
+          "message:cancel-early",
+          "Workspace preparation interrupted.",
+        );
+      }).pipe(Effect.provide(fixture.layer));
+      assert.lengthOf((yield* run(repo, "worktree", "list")).split("\n"), 1);
+      assert.equal(
+        yield* run(repo, "branch", "--format=%(refname:short) %(subject)"),
+        commits ? "feature mine\nmain initial" : "main initial",
+      );
     }),
   ),
 );

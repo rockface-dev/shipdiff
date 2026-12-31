@@ -86,6 +86,7 @@ interface ThreadFixture {
 }
 
 interface HarnessOptions {
+  readonly workspaceRoot?: string;
   readonly realRefs?: boolean;
   readonly git?: Partial<GitWorkflowService.GitWorkflowService["Service"]>;
   readonly thread?: ThreadFixture;
@@ -235,7 +236,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
         payload: {
           projectId,
           title: "Worktree test project",
-          workspaceRoot,
+          workspaceRoot: options.workspaceRoot ?? workspaceRoot,
           defaultModelSelection: null,
           scripts: [],
           createdAt: "2026-01-01T00:00:00.000Z",
@@ -646,4 +647,60 @@ it.live("lists project branches when a removed worktree folder keeps leftovers",
     const result = yield* service.listRefs({ workspaceRoot: repo, worktreePath });
     expect(result.refs.map((ref) => ref.name).sort()).toEqual(["feature", "main"]);
   }).pipe(Effect.provide(makeHarness({ realRefs: true }).layer), Effect.scoped),
+);
+
+it.live.each([
+  { name: "keeps a commit made in it", commits: true },
+  { name: "leaves no branch without one", commits: false },
+])("a handoff that is rolled back $name", ({ commits }) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const git = yield* GitVcsDriver.GitVcsDriver;
+    const repo = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "mcp-back-" }));
+    const run = (cwd: string, ...args: ReadonlyArray<string>) =>
+      git
+        .execute({ operation: "rollback-test", cwd, args })
+        .pipe(Effect.map(({ stdout }) => stdout.trim()));
+    yield* run(repo, "init", "-b", "main");
+    yield* run(repo, "config", "user.email", "test@example.test");
+    yield* run(repo, "config", "user.name", "Test");
+    yield* run(repo, "commit", "--allow-empty", "-m", "initial");
+    const harness = makeHarness({
+      workspaceRoot: repo,
+      dispatchDies: true,
+      git: {
+        // As a hook does, or somebody while the submodules are fetched.
+        createWorktree: (input, options) =>
+          git
+            .createWorktree(input, options)
+            .pipe(
+              Effect.tap(({ worktree }) =>
+                commits ? run(worktree.path, "commit", "--allow-empty", "-m", "mine") : Effect.void,
+              ),
+            ),
+        removeWorktree: git.removeWorktree,
+        deleteLocalBranch: git.deleteLocalBranch,
+      },
+    });
+
+    const exit = yield* Effect.exit(runHandoff(harness, { branch: "feature", baseRef: "main" }));
+
+    expectTypedFailure(exit, {
+      code: "operation_failed",
+      message:
+        "Unable to re-point the thread at the worktree: The operation could not be completed.",
+    });
+    expect((yield* run(repo, "worktree", "list")).split("\n")).toHaveLength(1);
+    expect(yield* run(repo, "branch", "--format=%(refname:short) %(subject)")).toBe(
+      commits ? "feature mine\nmain initial" : "main initial",
+    );
+  }).pipe(
+    Effect.provide(
+      GitVcsDriver.layer.pipe(
+        Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "mcp-back-" })),
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      ),
+    ),
+    Effect.scoped,
+  ),
 );
