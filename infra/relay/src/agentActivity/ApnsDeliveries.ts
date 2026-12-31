@@ -30,6 +30,7 @@ import {
 import { makeAggregateState, statusForPhase } from "./agentActivityAggregate.ts";
 import * as Apns from "./ApnsClient.ts";
 import { cardHeaders, notificationHeaders } from "./apnsHeaders.ts";
+import * as ApnsOutcomes from "./apnsOutcomes.ts";
 import { servedTarget } from "./apnsTargets.ts";
 import {
   ApnsDeliveryJobLiveActivityAggregateMissing,
@@ -405,6 +406,7 @@ const recoverApnsDeliveryTransportError = (
       status: 0,
       reason: cause.message,
       apnsId: null,
+      failure: ApnsOutcomes.apnsFailure(cause),
     }),
   );
 };
@@ -441,6 +443,7 @@ function expectedCurrentToken(input: {
 }
 
 interface SendLiveActivityDeliveryInputBase {
+  readonly queuedAt: string;
   readonly target: LiveActivityDeliveryTarget;
   readonly token: string;
   readonly sourceJobId: string;
@@ -507,19 +510,20 @@ export class ApnsDeliveries extends Context.Service<
     }) => Effect.Effect<RelayDeliveryResult | null, ApnsDeliveryError>;
     readonly sendLiveActivity: (
       input: SendLiveActivityDeliveryInput,
-    ) => Effect.Effect<RelayDeliveryResult, ApnsDeliveryError>;
+    ) => Effect.Effect<ApnsOutcomes.ApnsJobResult, ApnsOutcomes.ApnsJobError>;
     readonly processSignedJob: (
       body: unknown,
-    ) => Effect.Effect<RelayDeliveryResult, ApnsDeliveryError>;
+    ) => Effect.Effect<ApnsOutcomes.ApnsJobResult, ApnsOutcomes.ApnsJobError>;
     readonly processBatch: (
-      stream: Stream.Stream<{ readonly body: unknown }>,
+      stream: Stream.Stream<ApnsOutcomes.ApnsQueueMessage>,
     ) => Effect.Effect<void, Arr.NonEmptyArray<ApnsDeliveryError>>;
     readonly sendPushNotification: (input: {
+      readonly queuedAt: string;
       readonly target: LiveActivityDeliveryTarget;
       readonly token: string;
       readonly sourceJobId: string;
       readonly notification: ApnsNotificationPayload;
-    }) => Effect.Effect<RelayDeliveryResult, ApnsDeliveryError>;
+    }) => Effect.Effect<ApnsOutcomes.ApnsJobResult, ApnsOutcomes.ApnsJobError>;
   }
 >()("t3code-relay/agentActivity/ApnsDeliveries") {}
 
@@ -714,7 +718,7 @@ const make = Effect.gen(function* () {
       kind: input.kind,
       token: input.token,
     });
-    if (!currentTarget) {
+    if (!currentTarget || ApnsOutcomes.cardWasReplaced(input, currentTarget)) {
       yield* completeJob({ apnsReason: "Stale APNs delivery job skipped." });
       return staleJobResult({ deviceId: input.target.device_id, kind: input.kind });
     }
@@ -736,14 +740,14 @@ const make = Effect.gen(function* () {
               previousAggregate,
               nextAggregate: aggregate,
               preferences,
-              nowMs: now.epochMilliseconds,
+              nowMs: Date.parse(input.queuedAt),
               includeUnobserved: true,
             }) ??
             (previousAggregate === null
               ? alertForFirstResult({
                   nextAggregate: aggregate,
                   preferences,
-                  nowMs: now.epochMilliseconds,
+                  nowMs: Date.parse(input.queuedAt),
                   // The job names no thread, so its alert text identifies the published row.
                   isPublished: (row) => {
                     const rowAlert = alertForActivityRows([row]);
@@ -803,6 +807,7 @@ const make = Effect.gen(function* () {
         kind: input.kind,
         aggregate,
         deliveredAt: iso,
+        queuedAt: input.queuedAt,
       });
     } else if (isPermanentApnsTokenFailure(result)) {
       yield* liveActivities.invalidateDeliveryToken({
@@ -812,8 +817,11 @@ const make = Effect.gen(function* () {
         invalidatedAt: iso,
       });
     }
-    yield* completeJob(deliveryAttemptOutcome(result));
+    const later = needsClaim ? ApnsOutcomes.laterTry(result, input, now) : undefined;
+    yield* completeJob(later ? { release: true } : deliveryAttemptOutcome(result));
+    yield* ApnsOutcomes.failWhenRefused(result, config.apns, deliveryTarget);
     return {
+      ...later,
       deviceId: input.target.device_id,
       kind: input.kind,
       ok: result.ok,
@@ -919,7 +927,7 @@ const make = Effect.gen(function* () {
             phase: notification.phase,
             updatedAt: notification.updatedAt,
             preferences,
-            nowMs: now.epochMilliseconds,
+            nowMs: Date.parse(input.queuedAt),
           })
         : preferences?.notificationsEnabled === true;
     if (!alertAllowed) {
@@ -951,11 +959,14 @@ const make = Effect.gen(function* () {
         invalidatedAt: DateTime.formatIso(now),
       });
     }
+    const later = ApnsOutcomes.laterTry(result, input, now);
     yield* attempts.completeSourceJob({
       sourceJobId: input.sourceJobId,
-      ...deliveryAttemptOutcome(result),
+      ...(later ? { release: true } : deliveryAttemptOutcome(result)),
     });
+    yield* ApnsOutcomes.failWhenRefused(result, config.apns, deliveryTarget);
     return {
+      ...later,
       deviceId: input.target.device_id,
       kind: "push_notification" as const,
       ok: result.ok,
@@ -982,7 +993,14 @@ const make = Effect.gen(function* () {
       secret: config.apnsDeliveryJobSigningSecret,
       job: signedJob,
       nowMs: now.epochMilliseconds,
-    }).pipe(Effect.provideService(Mac.Mac, mac));
+    }).pipe(
+      Effect.provideService(Mac.Mac, mac),
+      Effect.catchTags({ ApnsDeliveryJobExpired: ApnsOutcomes.finishExpiredJob }),
+    );
+    if (payload === null) {
+      const { kind, target } = signedJob.payload;
+      return staleJobResult({ deviceId: target.deviceId, kind });
+    }
     yield* Effect.annotateCurrentSpan({
       "relay.mobile.device_id": payload.target.deviceId,
       "relay.delivery.kind": payload.kind,
@@ -1010,6 +1028,7 @@ const make = Effect.gen(function* () {
             },
             token: payload.target.token,
             sourceJobId: payload.jobId,
+            queuedAt: payload.createdAt,
             kind: payload.kind,
             aggregate: payload.aggregate,
             alert: payload.alert ?? null,
@@ -1024,6 +1043,7 @@ const make = Effect.gen(function* () {
             },
             token: payload.target.token,
             sourceJobId: payload.jobId,
+            queuedAt: payload.createdAt,
             kind: payload.kind,
             aggregate: payload.aggregate,
             alert: payload.alert ?? null,
@@ -1047,6 +1067,7 @@ const make = Effect.gen(function* () {
             },
             token: payload.target.token,
             sourceJobId: payload.jobId,
+            queuedAt: payload.createdAt,
             notification: payload.notification,
           });
       }
@@ -1072,6 +1093,7 @@ const make = Effect.gen(function* () {
           (message) =>
             processSignedJob(message.body).pipe(
               Effect.withSpan("relay.apn_delivery_queue.process_message"),
+              ApnsOutcomes.settleMessage(message),
             ),
           { discard: true },
         ),
