@@ -1162,6 +1162,8 @@ it("reopens a sheet at the line it was left on in a file past the first batch", 
     </RegistryContext.Provider>
   );
   const scroller = () => document.querySelector<HTMLElement>(".diff-render-surface")!;
+  // Finding the line in six long files takes more than a second on a busy machine.
+  const slow = { timeout: 10_000 };
   const savedLine = () => {
     const file = [...document.querySelectorAll("diffs-container")].find((item) =>
       item.shadowRoot?.querySelector("[data-title]")?.textContent?.includes("file-5.sql"),
@@ -1177,19 +1179,27 @@ it("reopens a sheet at the line it was left on in a file past the first batch", 
   };
   {
     await using _screen = await render(panel());
+    let layout = "";
+    let steady = 0;
     await vi.waitFor(() => {
       const offset = lineOffset();
       if (offset === null) scroller().scrollTop = scroller().scrollHeight;
       else if (offset !== -40) scroller().scrollTop += offset + 40;
+      // The line can stand right while the viewer still counts with estimated heights. A sheet
+      // that closes then keeps another line, so the layout has to stay the same for a while.
+      const now = `${offset} ${scroller().scrollTop} ${scroller().scrollHeight}`;
+      steady = now === layout ? steady + 1 : 0;
+      layout = now;
       expect(offset).toBe(-40);
-    });
+      expect(steady).toBeGreaterThan(2);
+    }, slow);
   }
   await using _reopened = await render(panel());
   await vi.waitFor(() => {
     const offset = lineOffset();
     expect(offset).not.toBeNull();
     expect(Math.abs(offset!)).toBeLessThan(20);
-  });
+  }, slow);
   // A scope change keeps the panel mounted and replaces only its viewer.
   await act(() => useDiffPanelStore.getState().selectGitScope(context.threadRef, "unstaged"));
   await vi.waitFor(() => expect(savedLine()).toBeNull());
@@ -1198,7 +1208,7 @@ it("reopens a sheet at the line it was left on in a file past the first batch", 
     const offset = lineOffset();
     expect(offset).not.toBeNull();
     expect(Math.abs(offset!)).toBeLessThan(20);
-  });
+  }, slow);
 });
 
 /** A panel over one changed file, with a half-written comment at its added line. */
