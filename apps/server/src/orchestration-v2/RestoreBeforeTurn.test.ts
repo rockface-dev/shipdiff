@@ -257,6 +257,147 @@ const send = Effect.fnUntraced(function* (
   return { startedAt, runOrdinal: ordinal };
 });
 
+/** What the server's database has of a thread whose runs come after the first checkpoint. */
+const recordThread = Effect.fnUntraced(function* (
+  worktree: {
+    readonly cwd: string;
+    readonly repoDir: string;
+    readonly scope: ReturnType<typeof makeCheckpointScope>;
+  },
+  checkpointId: CheckpointId,
+  createdAt: DateTime.Utc,
+  runs: ReadonlyArray<{
+    readonly startedAt: DateTime.Utc;
+    readonly endedAt: DateTime.Utc;
+    readonly turn: "started" | "none" | "unconfirmed";
+  }>,
+) {
+  const modelSelection = { instanceId, model: "test" };
+  yield* (yield* ProjectStore.ProjectStoreV2).apply({
+    sequence: 0,
+    eventId: EventId.make("before-turn:project"),
+    aggregateKind: "project",
+    aggregateId: ProjectId.make("before-turn-project"),
+    occurredAt: DateTime.formatIso(createdAt),
+    commandId: null,
+    causationEventId: null,
+    correlationId: null,
+    metadata: {},
+    type: "project.created",
+    payload: {
+      projectId: ProjectId.make("before-turn-project"),
+      title: "Project",
+      workspaceRoot: worktree.repoDir,
+      defaultModelSelection: null,
+      scripts: [],
+      createdAt: DateTime.formatIso(createdAt),
+      updatedAt: DateTime.formatIso(createdAt),
+    },
+  });
+  const events = yield* EventSink.EventSinkV2;
+  yield* events.write({
+    events: [
+      threadCreatedEvent(
+        "before-turn:thread",
+        makeThread(threadId, createdAt, {
+          projectId: ProjectId.make("before-turn-project"),
+          providerInstanceId: instanceId,
+          modelSelection,
+          worktreePath: worktree.cwd,
+          branch: "feature",
+          activeProviderThreadId: providerThreadId,
+        }),
+      ),
+      providerThreadUpdatedEvent(
+        "before-turn:provider-thread",
+        makeProviderThread(threadId, providerThreadId, createdAt, {
+          driver,
+          providerInstanceId: instanceId,
+          providerSessionId: ProviderSessionId.make("before-turn-session"),
+          nativeThreadRef: { driver, nativeId: "before-turn-native", strength: "strong" },
+        }),
+      ),
+      checkpointScopeCreatedEvent("before-turn:scope", worktree.scope),
+      checkpointCapturedEvent(
+        "before-turn:checkpoint",
+        makeCheckpoint(threadId, scopeId, 0, createdAt, {
+          id: checkpointId,
+          ref: yield* CheckpointService.checkpointRefForScopeOrdinal({
+            scopeId,
+            ordinalWithinScope: 0,
+          }),
+        }),
+      ),
+    ],
+  });
+  for (const [index, { startedAt, endedAt, turn }] of runs.entries()) {
+    const ordinal = index + 1;
+    const runId = RunId.make(`before-turn-run-${ordinal}`);
+    const attemptId = RunAttemptId.make(`before-turn-attempt-${ordinal}`);
+    const nodeId = NodeId.make(`before-turn-node-${ordinal}`);
+    yield* events.write({
+      events: [
+        runEvent(
+          `before-turn:run-${ordinal}`,
+          "run.created",
+          makeRun(threadId, runId, startedAt, {
+            ordinal,
+            providerInstanceId: instanceId,
+            modelSelection,
+            providerThreadId,
+            activeAttemptId: attemptId,
+            ...(turn === "started" ? {} : { status: "failed", startedAt: null }),
+          }),
+        ),
+        {
+          id: EventId.make(`before-turn:attempt-${ordinal}`),
+          type: "run-attempt.created",
+          threadId,
+          runId,
+          providerInstanceId: instanceId,
+          occurredAt: startedAt,
+          payload: {
+            id: attemptId,
+            runId,
+            attemptOrdinal: 1,
+            rootNodeId: nodeId,
+            providerInstanceId: instanceId,
+            providerThreadId,
+            providerTurnId: null,
+            reason: "initial",
+            status: "completed",
+            startedAt: null,
+            completedAt: null,
+          },
+        },
+      ],
+    });
+    if (turn === "none") continue;
+    yield* events.write({
+      events: [
+        {
+          id: EventId.make(`before-turn:provider-turn-${ordinal}`),
+          type: "provider-turn.updated",
+          threadId,
+          providerInstanceId: instanceId,
+          occurredAt: startedAt,
+          payload: {
+            id: ProviderTurnId.make(`before-turn-provider-turn-${ordinal}`),
+            providerThreadId,
+            nodeId,
+            runAttemptId: attemptId,
+            nativeTurnRef: null,
+            ordinal,
+            status: "completed",
+            startedAt,
+            completedAt: endedAt,
+          },
+        },
+      ],
+    });
+  }
+});
+
 it.live.each([
   { name: "asked twice", first: true, turn: "started" as const, found: false },
   { name: "after the chat alone was", first: false, turn: "started" as const, found: false },
@@ -289,120 +430,9 @@ it.live.each([
         yield* write("both.py", "turn\n");
       }
 
-      const modelSelection = { instanceId, model: "test" };
-      yield* (yield* ProjectStore.ProjectStoreV2).apply({
-        sequence: 0,
-        eventId: EventId.make("before-turn:project"),
-        aggregateKind: "project",
-        aggregateId: ProjectId.make("before-turn-project"),
-        occurredAt: DateTime.formatIso(startedAt),
-        commandId: null,
-        causationEventId: null,
-        correlationId: null,
-        metadata: {},
-        type: "project.created",
-        payload: {
-          projectId: ProjectId.make("before-turn-project"),
-          title: "Project",
-          workspaceRoot: repoDir,
-          defaultModelSelection: null,
-          scripts: [],
-          createdAt: DateTime.formatIso(startedAt),
-          updatedAt: DateTime.formatIso(startedAt),
-        },
-      });
-      yield* (yield* EventSink.EventSinkV2).write({
-        events: [
-          threadCreatedEvent(
-            "before-turn:thread",
-            makeThread(threadId, startedAt, {
-              projectId: ProjectId.make("before-turn-project"),
-              providerInstanceId: instanceId,
-              modelSelection,
-              worktreePath: cwd,
-              branch: "feature",
-              activeProviderThreadId: providerThreadId,
-            }),
-          ),
-          providerThreadUpdatedEvent(
-            "before-turn:provider-thread",
-            makeProviderThread(threadId, providerThreadId, startedAt, {
-              driver,
-              providerInstanceId: instanceId,
-              providerSessionId: ProviderSessionId.make("before-turn-session"),
-              nativeThreadRef: { driver, nativeId: "before-turn-native", strength: "strong" },
-            }),
-          ),
-          checkpointScopeCreatedEvent("before-turn:scope", scope),
-          checkpointCapturedEvent(
-            "before-turn:checkpoint",
-            makeCheckpoint(threadId, scopeId, 0, startedAt, {
-              id: checkpointId,
-              ref: yield* CheckpointService.checkpointRefForScopeOrdinal({
-                scopeId,
-                ordinalWithinScope: 0,
-              }),
-            }),
-          ),
-          runEvent(
-            "before-turn:run",
-            "run.created",
-            makeRun(threadId, RunId.make("before-turn-run"), startedAt, {
-              ordinal: 1,
-              providerInstanceId: instanceId,
-              modelSelection,
-              providerThreadId,
-              activeAttemptId: RunAttemptId.make("before-turn-attempt"),
-              ...(turn === "started" ? {} : { status: "failed", startedAt: null }),
-            }),
-          ),
-          {
-            id: EventId.make("before-turn:attempt"),
-            type: "run-attempt.created",
-            threadId,
-            runId: RunId.make("before-turn-run"),
-            providerInstanceId: instanceId,
-            occurredAt: startedAt,
-            payload: {
-              id: RunAttemptId.make("before-turn-attempt"),
-              runId: RunId.make("before-turn-run"),
-              attemptOrdinal: 1,
-              rootNodeId: NodeId.make("before-turn-node"),
-              providerInstanceId: instanceId,
-              providerThreadId,
-              providerTurnId: null,
-              reason: "initial",
-              status: "completed",
-              startedAt: null,
-              completedAt: null,
-            },
-          },
-        ],
-      });
-      if (turn !== "none") {
-        yield* (yield* EventSink.EventSinkV2).write({
-          events: [
-            {
-              id: EventId.make("before-turn:provider-turn"),
-              type: "provider-turn.updated",
-              threadId,
-              providerInstanceId: instanceId,
-              occurredAt: startedAt,
-              payload: {
-                id: ProviderTurnId.make("before-turn-provider-turn"),
-                providerThreadId,
-                nodeId: NodeId.make("before-turn-node"),
-                runAttemptId: RunAttemptId.make("before-turn-attempt"),
-                nativeTurnRef: null,
-                ordinal: 1,
-                status: "completed",
-                startedAt,
-                completedAt: startedAt,
-              },
-            },
-          ],
-        });
-      }
+      yield* recordThread({ cwd, repoDir, scope }, checkpointId, startedAt, [
+        { startedAt, endedAt: startedAt, turn },
+      ]);
 
       const service = yield* CheckpointRollbackService.CheckpointRollbackServiceV2;
       const rewind = { threadId, providerThreadId, checkpointId, scopeId };
@@ -736,14 +766,17 @@ it.live.each(["beside them", "among them"])(
           scopes: [scope],
           beforeTurn: { startedAt: turnStartedAt },
         });
-        // Also when what is hidden cannot be listed, and goes as it did before.
         assert.equal(yield* fs.readFileString(`${cwd}/app.py`), "mine\n");
-        assert.equal(yield* fs.readFileString(`${cwd}/.gitignore`), "node_modules\n");
+        // When what is hidden cannot be listed, the rule stays, and with it all that it hides.
+        assert.equal(
+          yield* fs.readFileString(`${cwd}/.gitignore`),
+          `node_modules\n${where === "beside them" ? "" : "mine\n:o*\n"}`,
+        );
         const all = yield* fs.readDirectory(cwd);
         assert.notInclude(all, "two.txt");
         assert.sameMembers(
           all.filter((name) => name.startsWith(":")),
-          where === "beside them" ? names : [],
+          names,
         );
       }),
     ),
@@ -1026,6 +1059,269 @@ const withLibraries = <A, E, R>(
       yield* use({ cwd, scope, library, git, write, text });
     }),
   );
+
+it.live.each([
+  { name: "stay, with their rule", mine: true, found: true },
+  {
+    name: "stay, with their rule, also without a snapshot of the message",
+    mine: true,
+    found: false,
+  },
+  { name: "go, and the rule, when all are the turn's", mine: false, found: true },
+])("ignored files from after the turn that ignored them $name", ({ mine, found }) =>
+  withWorktree(({ cwd, repoDir, scope, git, write }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const checkpointId = CheckpointId.make("before-turn-ignored");
+      const turnOf = Effect.fnUntraced(function* (work: Effect.Effect<void>) {
+        const startedAt = DateTime.makeUnsafe(yield* turnStart);
+        yield* work;
+        yield* pause;
+        const endedAt = yield* DateTime.now;
+        yield* pause;
+        return { startedAt, endedAt, turn: "started" as const };
+      });
+      const all = (contents: string, files: ReadonlyArray<string>) =>
+        Effect.forEach(files, (file) => write(file, contents), { discard: true });
+      const now = Effect.gen(function* () {
+        const found: Record<string, string> = {};
+        for (const name of yield* fs.readDirectory(cwd, { recursive: true })) {
+          if (/^(\.git|app\.py|both\.py)$/.test(name)) continue;
+          const { type } = yield* fs.stat(`${cwd}/${name}`);
+          if (type === "File") found[name] = yield* fs.readFileString(`${cwd}/${name}`);
+        }
+        return found;
+      });
+
+      if (found) {
+        const checkpoints = yield* CheckpointService.CheckpointServiceV2;
+        yield* checkpoints.captureBaseline({ scope, ordinalWithinScope: 0, runOrdinal: 1 });
+      }
+      const first = yield* turnOf(
+        Effect.gen(function* () {
+          yield* write(".gitignore", "*.log\nnode_modules/\n.secret\n");
+          yield* all("turn\n", ["turn.log", "node_modules/a/index.js", "src/turn.log", "one.txt"]);
+        }),
+      );
+      if (mine) {
+        yield* write(".secret", "a secret\n");
+        yield* fs.chmod(`${cwd}/.secret`, 0o600);
+        yield* all("mine\n", ["app.log", "own/deep/mine.log"]);
+        // The rule is the user's as well now: it stays as it is, and not one of its versions.
+        yield* write(".gitignore", "*.log\nnode_modules/\n.secret\nmine/\n");
+      }
+      yield* write("seen.txt", "mine\n");
+      const second = yield* turnOf(all("turn 2\n", ["second.log", "two.txt"]));
+      yield* recordThread({ cwd, repoDir, scope }, checkpointId, first.startedAt, [first, second]);
+
+      const before = yield* now;
+      const stays = Object.fromEntries(
+        Object.entries(before).filter(([file]) => !/^(one|two|seen)\.txt$/.test(file)),
+      );
+      const service = yield* CheckpointRollbackService.CheckpointRollbackServiceV2;
+      const rewind = { threadId, providerThreadId, checkpointId, scopeId, restoreFiles: true };
+      const secret = () => NodeFSP.stat(`${cwd}/.secret`).then(({ ino, mode }) => [ino, mode]);
+      const rights = mine ? yield* Effect.promise(secret) : [];
+      for (const time of ["once", "again"]) {
+        yield* service.execute(rewind);
+        assert.deepEqual(yield* now, mine ? stays : {}, time);
+      }
+      if (!mine) return;
+      assert.deepEqual(yield* Effect.promise(secret), rights);
+      // Nor does the next checkpoint take any of it into Git.
+      const next = yield* capture(scope, 3);
+      const kept = yield* git("ls-tree", "-r", "--name-only", next.ref);
+      assert.deepEqual(kept.trim().split("\n"), [".gitignore", "app.py", "both.py"]);
+      const objects = yield* git("cat-file", "--batch-all-objects", "--batch-check=%(objectname)");
+      assert.notInclude(objects, (yield* git("hash-object", ".secret")).trim());
+      assert.notInclude(yield* git("for-each-ref"), "pre-rewind");
+    }),
+  ),
+);
+
+it.live("ignored files stay when a second revert goes further back, and a committed rule", () =>
+  withWorktree(({ scope, git, write, files }) =>
+    Effect.gen(function* () {
+      yield* write(".gitignore", "build\n");
+      const one = yield* send(scope, 1);
+      yield* write("one.txt", "turn 1\n");
+      yield* capture(scope, 1);
+      const oneEnds = DateTime.toEpochMillis(yield* DateTime.now);
+      const two = yield* send(scope, 2);
+      yield* write(".gitignore", "build\n*.log\n");
+      yield* git("add", ".gitignore");
+      yield* git("commit", "-m", "turn 2");
+      yield* write(".gitignore", "build\n*.log\n*.db\n");
+      yield* write("two.txt", "turn 2\n");
+      yield* write("turn.db", "turn 2\n");
+      yield* pause;
+      const twoEnds = DateTime.toEpochMillis(yield* DateTime.now);
+      yield* pause;
+      yield* write("app.log", "mine\n");
+      const turns = [
+        { from: one.startedAt, to: oneEnds },
+        { from: two.startedAt, to: twoEnds },
+      ];
+      const back = [
+        { ordinal: 1, turn: two, has: { "one.txt": "turn 1" } },
+        { ordinal: 0, turn: one, has: {} },
+        { ordinal: 0, turn: one, has: {} },
+      ];
+      for (const { ordinal, turn, has } of back) {
+        yield* rewindTo(scope, ordinal, { ...turn, turns });
+        assert.deepEqual(yield* files, {
+          ".gitignore": "build\n*.log\n*.db",
+          "app.log": "mine",
+          // The turn's own, under the same rules.
+          "turn.db": "turn 2",
+          "app.py": "start",
+          "both.py": "start",
+          ...has,
+        });
+      }
+    }),
+  ),
+);
+
+it.live(
+  "a file stays that the user made anew where the turn had taken it away and ignored it",
+  () =>
+    withWorktree(({ cwd, scope, git, write, files }) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        yield* write("config/own.txt", "an example\n");
+        yield* write("turn.txt", "start\n");
+        const turn = yield* send(scope, 1);
+        yield* fs.remove(`${cwd}/config`, { recursive: true });
+        yield* write(".gitignore", "config\nturn.txt\n");
+        yield* write("turn.txt", "turn\n");
+        yield* pause;
+        const to = DateTime.toEpochMillis(yield* DateTime.now);
+        yield* pause;
+        yield* write("config/own.txt", "a secret\n");
+        yield* fs.chmod(`${cwd}/config/own.txt`, 0o600);
+        const own = Effect.promise(() =>
+          NodeFSP.stat(`${cwd}/config/own.txt`).then(({ ino, mode }) => [ino, mode]),
+        );
+        const before = yield* own;
+        for (const time of ["once", "again"]) {
+          yield* rewindTo(scope, 0, { ...turn, turns: [{ from: turn.startedAt, to }] });
+          assert.deepEqual(
+            yield* files,
+            {
+              ".gitignore": "config\nturn.txt",
+              "app.py": "start",
+              "both.py": "start",
+              "config/own.txt": "a secret",
+              "turn.txt": "start",
+            },
+            time,
+          );
+        }
+        assert.deepEqual(yield* own, before);
+        const objects = yield* git(
+          "cat-file",
+          "--batch-all-objects",
+          "--batch-check=%(objectname)",
+        );
+        assert.notInclude(objects, (yield* git("hash-object", "config/own.txt")).trim());
+      }),
+    ),
+);
+
+it.live("an old folder stays that the user moved in, also when a later turn wrote into it", () =>
+  withWorktree(({ cwd, scope, write }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      yield* write("../elsewhere/old.txt", "mine\n");
+      const one = yield* send(scope, 1);
+      yield* write(".gitignore", "data/\n");
+      yield* write("data/one.txt", "turn 1\n");
+      yield* capture(scope, 1);
+      const oneEnds = DateTime.toEpochMillis(yield* DateTime.now);
+      yield* pause;
+      yield* fs.rename(`${cwd}/../elsewhere`, `${cwd}/data/own`);
+      const two = yield* send(scope, 2);
+      // Both folders then have the time of this turn.
+      for (const file of ["data/two.txt", "data/own/two.txt"]) yield* write(file, "turn 2\n");
+      yield* pause;
+      const twoEnds = DateTime.toEpochMillis(yield* DateTime.now);
+      const turns = [
+        { from: one.startedAt, to: oneEnds },
+        { from: two.startedAt, to: twoEnds },
+      ];
+      for (const time of ["once", "again"]) {
+        yield* rewindTo(scope, 0, { ...one, turns });
+        assert.isTrue(yield* fs.exists(`${cwd}/data/own/old.txt`), time);
+        assert.equal(yield* fs.readFileString(`${cwd}/.gitignore`), "data/\n");
+      }
+    }),
+  ),
+);
+
+it.live.each(["a submodule", "a folder with a new link"])(
+  "ignored files stay that the user made after the turn, in %s",
+  (where) =>
+    withLibraries(({ cwd, scope, git, write }) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const folder = where === "a submodule" ? "lib/" : "";
+        yield* write("linked/a.txt", "turn 1\n");
+        yield* write(".gitignore", "build\n");
+        yield* capture(scope, 1);
+        if (folder === "") {
+          // Ignored, so that no snapshot has the link, and the restore has to take it away.
+          const exclude = yield* git("rev-parse", "--git-path", "info/exclude");
+          yield* fs.writeFileString(path.resolve(cwd, exclude.trim()), "linked\n");
+          yield* fs.remove(`${cwd}/linked`, { recursive: true });
+          yield* fs.symlink("lib", `${cwd}/linked`);
+        }
+        const turn = yield* sendWithoutSnapshot(git, scope, 2);
+        yield* write(".gitignore", "build\n*.log\n");
+        yield* write("lib/.gitignore", "*.log\n");
+        yield* write(`${folder}turn.txt`, "turn\n");
+        yield* pause;
+        const to = DateTime.toEpochMillis(yield* DateTime.now);
+        yield* pause;
+        yield* write(`${folder}app.log`, "mine\n");
+        const text = (file: string) => fs.readFileString(`${cwd}/${file}`);
+        for (const time of ["once", "again"]) {
+          yield* rewindTo(scope, 1, { ...turn, turns: [{ from: turn.startedAt, to }] });
+          assert.equal(yield* text(`${folder}app.log`), "mine\n", time);
+          assert.isFalse(yield* fs.exists(`${cwd}/${folder}turn.txt`));
+          assert.equal(yield* text("linked/a.txt"), "turn 1\n");
+          // Only where it hides something of the user's.
+          assert.equal(yield* text(".gitignore"), folder === "" ? "build\n*.log\n" : "build\n");
+          assert.equal(yield* fs.exists(`${cwd}/lib/.gitignore`), folder !== "");
+        }
+      }),
+    ),
+);
+
+it.live("an ignore file that the turn took away does not come back over what it would show", () =>
+  withWorktree(({ cwd, scope, write }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      yield* write("logs/.gitignore", "!keep.log\n");
+      yield* write("old/.gitignore", "*.tmp\n");
+      yield* write("old/a.txt", "a\n");
+      const turn = yield* send(scope, 1);
+      yield* fs.remove(`${cwd}/logs/.gitignore`);
+      yield* fs.remove(`${cwd}/old`, { recursive: true });
+      yield* write(".gitignore", "*.log\n");
+      yield* pause;
+      const to = DateTime.toEpochMillis(yield* DateTime.now);
+      yield* pause;
+      yield* write("logs/keep.log", "mine\n");
+      yield* rewindTo(scope, 0, { ...turn, turns: [{ from: turn.startedAt, to }] });
+      assert.equal(yield* fs.readFileString(`${cwd}/logs/keep.log`), "mine\n");
+      // With its folder it does.
+      assert.equal(yield* fs.readFileString(`${cwd}/old/a.txt`), "a\n");
+      assert.equal(yield* fs.readFileString(`${cwd}/old/.gitignore`), "*.tmp\n");
+    }),
+  ),
+);
 
 it.live.each(["", "lib/"])(
   "a clone that the turn added to Git in '%s' does not take the user's edits along",

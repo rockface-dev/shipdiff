@@ -18,6 +18,7 @@ import { readSkipped, skippedTrailers } from "../vcs/restoreKeepsUnreadable.ts";
 import * as VcsDriver from "../vcs/VcsDriver.ts";
 import type { ProjectionStoreV2Error } from "../orchestration-v2/ProjectionStore.ts";
 import { changedOnlyByCommits } from "./commitsSinceTurn.ts";
+import { isAnyMadeOutsideTurns, type TurnTime } from "./madeOutsideTurns.ts";
 import { turnStartRef } from "./turnStart.ts";
 
 export interface BeforeTurn {
@@ -27,6 +28,8 @@ export interface BeforeTurn {
   readonly runOrdinal?: number;
   /** Every run that goes and started. */
   readonly runOrdinals?: ReadonlyArray<number>;
+  /** When each turn ran, also one that an earlier rewind discarded. */
+  readonly turns?: ReadonlyArray<TurnTime>;
   /** The folder as it is now. Without one, it is captured here. */
   readonly currentCheckpointRef?: CheckpointRef;
 }
@@ -52,7 +55,9 @@ type Run = Started & {
 export const firstStart = Effect.fnUntraced(function* (
   rewind: {
     readonly runsToRollback: ReadonlyArray<Run>;
-    readonly providerTurns: ReadonlyArray<Started & { readonly runAttemptId: string | null }>;
+    readonly providerTurns: ReadonlyArray<
+      Started & Pick<Run, "completedAt"> & { readonly runAttemptId: string | null }
+    >;
     readonly rolledBackAttemptIds: ReadonlyArray<string>;
   },
   checkpoint: {
@@ -105,7 +110,18 @@ export const firstStart = Effect.fnUntraced(function* (
     )
     .map((run) => run.ordinal);
   const [runOrdinal] = runOrdinals;
-  return { startedAt, runOrdinals, ...(runOrdinal === undefined ? {} : { runOrdinal }) };
+  const turnTimes = providerTurns.flatMap(({ startedAt: from, completedAt }): Array<TurnTime> => {
+    if (from === null) return [];
+    // One without an end is over as well, and nobody knows since when.
+    const [start, end] = [from, completedAt ?? from].map(DateTime.toEpochMillis);
+    return [{ from: start!, to: end! }];
+  });
+  return {
+    startedAt,
+    runOrdinals,
+    turns: turnTimes,
+    ...(runOrdinal === undefined ? {} : { runOrdinal }),
+  };
 });
 
 /** A path that differs, with its content in the checkpoint and now. Zeros or empty: Git lists none. */
@@ -172,7 +188,7 @@ type Folder = Pick<RestoreInput, "cwd" | "checkpointRef" | "excludePaths">;
 const combine = Effect.fn("restoreBeforeTurn.combine")(function* (
   driver: Driver,
   { cwd, checkpointRef, excludePaths = [] }: Folder,
-  { runOrdinals = [], ...beforeTurn }: BeforeTurn,
+  { runOrdinals = [], turns, ...beforeTurn }: BeforeTurn,
   currentCheckpointRef: CheckpointRef,
   withHidden: boolean,
 ) {
@@ -265,6 +281,21 @@ const combine = Effect.fn("restoreBeforeTurn.combine")(function* (
     (entry) => untouched.has(entry) || (committed.has(entry.path) && !isFolder(entry)),
   );
   const isIgnoreFile = ({ path }: Pick<Entry, "path">) => /(?:^|\/)\.gitignore$/i.test(path);
+  // As they are now. One that is gone stays gone too, since its exceptions could show what another
+  // hides, but it comes back with its folder.
+  const turnsRules = entries.filter((entry) => {
+    const folder = foldersAbove(entry.path).at(-1);
+    const isInPlace = folder === undefined || stats.get(folder)?.isDirectory() === true;
+    return isIgnoreFile(entry) && !kept.includes(entry) && isInPlace;
+  });
+  // Also when what they hide cannot be listed.
+  let rulesStay = !withHidden;
+  const before = entries.filter(({ blobBefore }) => isListed(blobBefore));
+  const inSnapshot = new Set(before.map(({ path }) => path));
+  const isTheirs = (paths: ReadonlyArray<string>) =>
+    turns === undefined
+      ? Effect.succeed(false)
+      : isAnyMadeOutsideTurns(topLevel, paths, startedAt, turns, inSnapshot);
   if (withHidden && entries.some((entry) => isIgnoreFile(entry) && !kept.includes(entry))) {
     // Its rules go back, and clean then deletes what only the turn's rules hide.
     const list = ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--full-name"];
@@ -288,6 +319,8 @@ const combine = Effect.fn("restoreBeforeTurn.combine")(function* (
     );
     for (const [path, info] of own)
       if (info?.isFile() && changedAt(info) < startedAt) older.push(path);
+    // The newer ones as well, to know whose they are.
+    const asked = turns === undefined ? older : Array.from(new Set([...older, ...hidden]));
     const probed = (path: string) => (path.endsWith("/") ? `${path}t3-probe` : path);
     const stillHidden = yield* scratch(
       Effect.fnUntraced(function* (directory) {
@@ -312,7 +345,7 @@ const combine = Effect.fn("restoreBeforeTurn.combine")(function* (
               .catch(() => undefined),
           );
         }
-        const stdin = older
+        const stdin = asked
           .map((path) =>
             line({ path: probed(path), mode: "100644", blob: blob.replace(/./g, "1") }),
           )
@@ -322,7 +355,9 @@ const combine = Effect.fn("restoreBeforeTurn.combine")(function* (
         return yield* git([`--work-tree=${directory}/rules`, ...ignored], { env: probe });
       }),
     ).pipe(Effect.map((paths) => new Set(paths.split("\0"))));
-    const exposed = older.filter((path) => !stillHidden.has(probed(path)));
+    const isShown = (path: string) => !stillHidden.has(probed(path));
+    rulesStay = yield* isTheirs(hidden.filter(isShown));
+    const exposed = rulesStay ? [] : older.filter(isShown);
     // Only these folders: the ignored files of a whole workspace can be too many for one answer.
     // In portions, since Windows takes no command of more than 32,767 characters.
     const portions: Array<Array<string>> = [];
@@ -348,7 +383,22 @@ const combine = Effect.fn("restoreBeforeTurn.combine")(function* (
     entries = entries.concat(unseen);
     kept = kept.concat(untouchedByTurn(unseen, unseenStats, readFrom, startedAt));
   }
-  if (kept.length === 0) return null;
+  if (rulesStay) kept = kept.concat(turnsRules);
+  // A file that Git does not list is ignored now, or has the name of a listed one but for case.
+  const inode = ({ path }: Entry) => `${stats.get(path)?.dev}:${stats.get(path)?.ino}`;
+  const listed = new Set(entries.filter(({ blob }) => isListed(blob)).map(inode));
+  // The turn took it away, and the user made it anew where Git ignores it. No snapshot has that one,
+  // so the restore leaves it alone, like what Git cannot read.
+  const madeAnew = yield* Effect.filter(
+    before.filter(
+      (entry) =>
+        !isListed(entry.blob) &&
+        stats.get(entry.path)?.isDirectory() === false &&
+        !listed.has(inode(entry)),
+    ),
+    ({ path }) => isTheirs([path]),
+  );
+  if (kept.length + madeAnew.length === 0) return null;
   // The restore removes a link made since the checkpoint before it writes or deletes there. With the
   // turn's start as the time it would go through this one, out of the folder.
   const folders = yield* Effect.forEach([checkpointRef, currentCheckpointRef], (ref) =>
@@ -364,13 +414,14 @@ const combine = Effect.fn("restoreBeforeTurn.combine")(function* (
   // What stays and is itself a link is one in the combined tree too.
   for (const { blob, blobBefore, path } of kept)
     if (isListed(blob) || !isListed(blobBefore)) linkable.delete(path);
-  for (const info of (yield* lookAt(linkable)).values()) {
-    if (!info?.isSymbolicLink()) continue;
-    if (info.birthtimeMs >= capturedAt && info.birthtimeMs < startedAt) return null;
+  const linked = Array.from((yield* lookAt(linkable)).values()).some(
+    (info) =>
+      info?.isSymbolicLink() && info.birthtimeMs >= capturedAt && info.birthtimeMs < startedAt,
+  );
+  if (linked) {
+    kept = rulesStay ? turnsRules : [];
+    if (kept.length + madeAnew.length === 0) return null;
   }
-  // A file that Git does not list is ignored now, or has the name of a listed one but for case.
-  const inode = ({ path }: Entry) => `${stats.get(path)?.dev}:${stats.get(path)?.ino}`;
-  const listed = new Set(entries.filter(({ blob }) => isListed(blob)).map(inode));
   const fromDisk = (entry: Entry) =>
     // A commit deleted it, or put a link where its folder was.
     stats.get(entry.path) !== null &&
@@ -400,8 +451,13 @@ const combine = Effect.fn("restoreBeforeTurn.combine")(function* (
   );
   // With the turn's start as its time, the restore does not even rewrite the files that stay.
   // It takes the place of the checkpoint, so it says what either could not read.
-  const skipped = skippedTrailers(readSkipped(`${checkpoint}\n${current}`));
-  const message = `t3 checkpoint before turn\n\nT3-Captured-At: ${startedAt}${skipped}`;
+  const skipped = skippedTrailers([
+    ...readSkipped(`${checkpoint}\n${current}`),
+    ...madeAnew.map(({ path }) => path.slice(prefix.length)),
+  ]);
+  // A link is taken away first only when it is newer than that time.
+  const time = linked ? capturedAt : startedAt;
+  const message = `t3 checkpoint before turn\n\nT3-Captured-At: ${time}${skipped}`;
   const commit = yield* git(
     ["commit-tree", tree, ...parents.flatMap((parent) => ["-p", parent]), "-F", "-"],
     { env: identity, stdin: message },
