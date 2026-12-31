@@ -56,6 +56,7 @@ import { PoppedOutThreadState } from "../ThreadPopoutHost";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
+import { toastLostReply } from "../toastLostReply";
 import { AgentElapsed } from "./AgentElapsed";
 import { BackgroundThreadContext } from "./backgroundThread";
 import { ThreadRelationshipIcon, threadRelationshipStatusLabel } from "./ThreadRelationshipIcon";
@@ -266,7 +267,7 @@ export default function SideThreadPane(props: {
       useComposerDraftStore.getState().clearDraftThread(threadRef);
       useRightPanelStore.getState().closeSurface(parentRef, surface.id);
       useClosedViewStore.getState().forget({ kind: "panel-tab", threadRef: parentRef, surface });
-    } else if (!isAtomCommandInterrupted(result)) {
+    } else if (!isAtomCommandInterrupted(result) && !toastLostReply(result, m)) {
       const error = squashAtomCommandFailure(result);
       toastManager.add({
         type: "error",

@@ -1,4 +1,5 @@
 import { makeThreadShellFixture } from "../../test-fixtures";
+import { EnvironmentRpcUnavailableError } from "@t3tools/client-runtime/rpc";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -17,6 +18,7 @@ const state = vi.hoisted(() => ({
   heldReplay: false,
   failedAction: null as string | null,
   failedMessage: "Server rejected action",
+  lostReplies: [] as string[],
   titleOutcome: null as ThreadTitleRegenerationOutcome | null,
   archivedRefreshes: [] as string[],
   onArchivedRefresh: undefined as (() => void) | undefined,
@@ -202,6 +204,16 @@ vi.mock("../../state/threads", () => ({
           if (!state.scopes.get(request.environmentId)?.has(AuthOrchestrationOperateScope)) {
             return AsyncResult.failure(Cause.fail(new Error("Thread operation denied")));
           }
+          if (state.lostReplies.includes(request.input.threadId))
+            return AsyncResult.failure(
+              Cause.fail(
+                new EnvironmentRpcUnavailableError({
+                  environmentId: primaryEnvironmentId,
+                  message: "The connection dropped.",
+                  outcomeUnknown: true,
+                }),
+              ),
+            );
           if (action === state.failedAction)
             return AsyncResult.failure(Cause.fail(new Error(state.failedMessage)));
           state.afterRequest?.();
@@ -252,6 +264,7 @@ beforeEach(() => {
   state.connectedEnvironmentIds = [primaryEnvironmentId, otherEnvironmentId];
   state.failedAction = null;
   state.failedMessage = "Server rejected action";
+  state.lostReplies = [];
   state.titleOutcome = null;
   state.archivedRefreshes = [];
   state.onArchivedRefresh = undefined;
@@ -923,4 +936,33 @@ describe("bulk thread actions", () => {
     actions.confirmDeleteThreads([first]);
     expect(state.dialogs).toHaveLength(2);
   });
+});
+
+describe("several threads whose reply was lost", () => {
+  const threads = ["lost-1", "lost-2"].map((id) => makeThread({ id: ThreadId.make(id) }));
+  const act = {
+    archive: () => useThreadListActions().archiveThreads(threads),
+    delete: async () => {
+      const settled = new Promise((resolve) =>
+        useThreadListActions().confirmDeleteThreads(threads, undefined, resolve),
+      );
+      state.dialogs.at(-1)!.onConfirm();
+      await settled;
+    },
+  };
+
+  it.each(["archive", "delete"] as const)(
+    "%s says so, and tells of a refusal before that",
+    async (action) => {
+      state.lostReplies = ["lost-1", "lost-2"];
+      await act[action]();
+      expect(state.alerts.map(({ title }) => title)).toEqual(["The connection dropped."]);
+
+      state.alerts = [];
+      state.lostReplies = ["lost-1"];
+      state.failedAction = action;
+      await act[action]();
+      expect(state.alerts.map(({ title }) => title)).toEqual([`Could not ${action} thread`]);
+    },
+  );
 });

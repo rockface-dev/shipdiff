@@ -28,6 +28,7 @@ import { RelativeTime } from "../RelativeTime";
 import { Button } from "../ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
 import { stackedThreadToast, toastManager } from "../ui/toast";
+import { toastLostReply } from "../toastLostReply";
 import {
   SettingsPageContainer,
   SettingsRow,
@@ -270,6 +271,7 @@ export function ArchivedThreadsPanel() {
 
   const reportFailure = (result: AtomCommandResult<unknown, unknown> | null, title: string) => {
     if (result?._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
+    if (toastLostReply(result, m)) return;
     const error = squashAtomCommandFailure(result);
     toastManager.add(
       stackedThreadToast({
