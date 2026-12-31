@@ -1998,7 +1998,7 @@ export function useComposerSend(input: ComposerSendInput) {
                 records: failedRecords,
               });
         // An image-only message has nothing to copy, but its failure still needs a notice.
-        toastManager.add(
+        messageEnded.offer(
           stackedThreadToast({
             type: "error",
             title: unanswered
@@ -2017,9 +2017,13 @@ export function useComposerSend(input: ComposerSendInput) {
                   actionProps: {
                     children: m(msg("Copy message")),
                     onClick: () => {
-                      if (failedFragment) {
-                        rememberCopiedComposerAttachments(environmentId, failedFiles);
-                      }
+                      // Before that the clipboard has an earlier copy, which still needs its files.
+                      const copied = () => {
+                        if (failedFragment) {
+                          rememberCopiedComposerAttachments(environmentId, failedFiles);
+                        }
+                        messageEnded.copied();
+                      };
                       // Text alone would paste chips with no attachment behind them.
                       void writeTextToClipboard(
                         failedText,
@@ -2034,7 +2038,7 @@ export function useComposerSend(input: ComposerSendInput) {
                           ? { [COMPOSER_CONTEXT_CLIPBOARD_MIME]: failedFragment }
                           : undefined,
                         { requireHtml: failedFragment !== null },
-                      ).catch((error: unknown) => {
+                      ).then(copied, (error: unknown) => {
                         toastManager.add(
                           stackedThreadToast({
                             type: "error",
