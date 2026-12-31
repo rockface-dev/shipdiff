@@ -146,7 +146,7 @@ import { useSettingsScope } from "./SettingsScopeContext";
 import { EnvironmentRow, useEnvironmentTransportLabel } from "./EnvironmentRow";
 import { SettingsGroup } from "./SettingsGroup";
 import { settingsScopeEnvironmentLabel, settingsScopeEnvironmentLabels } from "./settingsScopeAxis";
-import { draftToOpen, forgetNewTask, useKeepNewTask } from "./keptNewTask";
+import { closeTaskForm, draftToOpen, forgetNewTask, useKeepNewTask } from "./keptNewTask";
 import {
   WEBHOOK_SIGNATURE_DEFAULTS,
   changeDraftProject,
@@ -1500,6 +1500,7 @@ function ScheduledTaskEditorDialog({
   readonly template?: Partial<DraftState> | undefined;
   readonly onClose: () => void;
 }) {
+  const gt = useGT();
   const [saving, setSaving] = useState(false);
   return (
     <Dialog
@@ -1508,7 +1509,8 @@ function ScheduledTaskEditorDialog({
       disablePointerDismissal
       onOpenChange={(open, { reason }) => {
         if (!open && !saving && reason === "close-press") forgetNewTask(task, template);
-        if (!open && !saving) onClose();
+        if (!open && !saving)
+          void closeTaskForm(reason, gt`Discard your changes to this task?`, onClose);
       }}
     >
       {/* The form owns the draft so a keystroke re-renders it, not the dialog chrome. */}
