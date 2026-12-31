@@ -9,7 +9,6 @@ import {
   type ProjectId,
   trimAsciiWhitespace,
 } from "@t3tools/contracts/baseSchemas";
-import { clampManagedRuntimeMode } from "@t3tools/contracts/managedPolicy";
 import {
   type ScheduledTask,
   type ScheduledTaskThreadMode,
@@ -45,6 +44,11 @@ import {
 } from "@t3tools/client-runtime/scheduled-task-webhook";
 import { uneditedTaskAccess } from "@t3tools/client-runtime/scheduled-task-draft-rebase";
 import { scheduledTaskDefaultModel } from "@t3tools/client-runtime/scheduled-task-model";
+import {
+  SCHEDULED_TASK_WAITS_NOTE,
+  scheduledTaskAccess,
+} from "@t3tools/client-runtime/scheduled-task-access";
+import { chosenRuntimeMode } from "@t3tools/client-runtime/state/threads";
 import {
   SCHEDULED_TASK_TEMPLATES,
   scheduledTaskGateScriptExample,
@@ -95,6 +99,11 @@ import { ScheduledTaskPromptField } from "./components/ScheduledTaskPromptField"
 import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilterHeader";
 import { SettingsSelectRow } from "./components/SettingsSelectRow";
 import { SettingsScreen } from "./components/SettingsScreen";
+import {
+  ScheduledTaskPermissionLabel,
+  ScheduledTaskPermissionRow,
+  scheduledTaskAsks,
+} from "./ScheduledTaskPermission";
 import { SettingsSection } from "./components/SettingsSection";
 import { useSettingsEnvironmentFilter, type SettingsTarget } from "./settings-environment-filter";
 import {
@@ -668,6 +677,7 @@ function SettingsScheduledTaskEditorScreen({ title }: { readonly title: string }
                         prompt: current.draft.prompt,
                         schedule: current.draft.schedule,
                         enabled: current.draft.enabled,
+                        runtimeMode: current.draft.runtimeMode,
                       },
                     },
               );
@@ -753,6 +763,19 @@ function TaskForm({
   // Bound runs use the thread's current model, so the locked row shows that one.
   const shownSelection =
     draft.threadId === null ? draft.modelSelection : (boundThread?.modelSelection ?? null);
+  const accessOf = ({ runtimeMode, projectId, modelSelection }: Draft) =>
+    scheduledTaskAccess(
+      runtimeMode,
+      config,
+      projects.find((project) => project.id === projectId),
+      modelSelection?.instanceId,
+    );
+  // Runs in an existing thread have that thread's permission.
+  const access =
+    draft.threadId === null ? accessOf(draft) : boundThread && chosenRuntimeMode(boundThread);
+  const supportedModes = config?.providers.find(
+    ({ instanceId }) => instanceId === shownSelection?.instanceId,
+  )?.supportedRuntimeModes;
   // Includes hidden models so the row can name a task's model that was hidden later.
   const modelOptions = buildModelOptions(
     config,
@@ -905,9 +928,7 @@ function TaskForm({
                 baseRef: worktreeBaseRef,
                 startFromOrigin: draft.startFromOrigin,
               },
-      // Tasks have no mode picker; a mode above the administrator's ceiling is refused.
-      runtimeMode:
-        clampManagedRuntimeMode(config?.managedPolicy, draft.runtimeMode) ?? draft.runtimeMode,
+      runtimeMode: accessOf(draft),
       interactionMode: draft.task?.interactionMode ?? "default",
       ...(offersGateScripts ? { gateScript: draft.gateScript.trim() || null } : {}),
       creationSource: draft.task?.creationSource ?? "mobile",
@@ -984,7 +1005,14 @@ function TaskForm({
           {promptField}
         </SettingsSection>
 
-        <SettingsSection title={gt({ context: "section heading: project and model" })`Context`}>
+        <SettingsSection
+          title={gt({ context: "section heading: project and model" })`Context`}
+          footer={
+            access && scheduledTaskAsks(access, supportedModes)
+              ? m(SCHEDULED_TASK_WAITS_NOTE)
+              : undefined
+          }
+        >
           <SettingsSelectRow
             label={gt`Project`}
             value={
@@ -1046,6 +1074,17 @@ function TaskForm({
               saving || dictationPending || environmentUnavailable || draft.threadId !== null
             }
           />
+          {access ? (
+            <ScheduledTaskPermissionRow
+              mode={access}
+              supportedModes={supportedModes}
+              policy={config?.managedPolicy}
+              disabled={
+                saving || dictationPending || environmentUnavailable || draft.threadId !== null
+              }
+              onPick={(runtimeMode) => setDraft((current) => ({ ...current, runtimeMode }))}
+            />
+          ) : null}
         </SettingsSection>
 
         {offersThreadModes || draft.threadMode !== "new_thread" ? (
@@ -1754,6 +1793,9 @@ function EnvironmentTasks({
                     ? gt`${{ schedule: describeSchedule(task, tasks.data?.timeZone, m, locale) }} · ${{ nextRun: formatNextScheduledTaskRun(task.nextRunAt, now, m) }}`
                     : describeSchedule(task, tasks.data?.timeZone, m, locale)}
               </Text>
+              {task.threadId === null ? (
+                <ScheduledTaskPermissionLabel mode={task.runtimeMode} />
+              ) : null}
               {task.blockedByPolicy ? (
                 <Text className="text-sm text-foreground-muted" numberOfLines={2}>
                   {task.blockedByPolicy}

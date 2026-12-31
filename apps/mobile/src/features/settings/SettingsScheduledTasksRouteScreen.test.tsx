@@ -2,6 +2,7 @@ import { RegistryContext } from "@effect/atom-react";
 import { EnvironmentId, ProjectId, ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as Atom from "effect/reactivity/Atom";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -16,6 +17,7 @@ const { Children, mocks } = vi.hoisted(() => ({
     preventRemove: null as ((event: { data: { action: unknown } }) => void) | null,
     tasks: [] as ScheduledTask[],
     branches: { refs: [], data: null, error: null } as Record<string, unknown>,
+    config: null as object | null,
     timePicker: null as {
       value: Date;
       onValueChange: (event: unknown, selected: Date) => void;
@@ -113,7 +115,7 @@ vi.mock("../../state/entities", () => ({
     { environmentId: "target", id: "target-project", title: "Target project" },
   ],
   useServerConfigs: () => new Map(),
-  useEnvironmentServerConfig: () => null,
+  useEnvironmentServerConfig: () => mocks.config,
   useQuietThreadShell: () => null,
 }));
 vi.mock("./settings-environment-filter", () => ({
@@ -151,10 +153,11 @@ vi.mock("../../state/queries", () => ({
 }));
 
 import { appAtomRegistry } from "../../state/atom-registry";
-import { editDraft } from "./scheduledTaskDraft";
+import { createDraft, editDraft } from "./scheduledTaskDraft";
 import {
   scheduledTaskEditorSessionAtom,
   startScheduledTaskEditor,
+  updateScheduledTaskEditor,
 } from "./scheduled-task-editor-state";
 import { SettingsScheduledTaskEditRouteScreen } from "./SettingsScheduledTasksRouteScreen";
 
@@ -169,6 +172,7 @@ beforeEach(() => {
   mocks.upsert.mockReset();
   mocks.timePicker = null;
   mocks.branches = { refs: [], data: null, error: null };
+  mocks.config = null;
   const task: ScheduledTask = {
     id: ScheduledTaskId.make("task"),
     title: "Task",
@@ -281,6 +285,60 @@ describe("scheduled task batched edits", () => {
     await act(async () => button("Save changes").click());
     expect(mocks.upsert.mock.lastCall?.[0].input.workspaceStrategy).toMatchObject({
       baseRef: "develop",
+    });
+  });
+  it("gives a new task the default permissions until a mode is picked", async () => {
+    mocks.branches = { refs: [], data: { refs: [] }, error: null };
+    mocks.config = {
+      settings: { ...DEFAULT_SERVER_SETTINGS, defaultRuntimeMode: "auto-accept-edits" },
+      providers: [],
+      environment: { capabilities: {}, platform: {} },
+    };
+    const { projectId, modelSelection } = mocks.tasks[0]!;
+    const open = () =>
+      act(() =>
+        startScheduledTaskEditor({
+          environmentId: EnvironmentId.make("environment"),
+          environmentLabel: "Environment",
+          draft: { ...createDraft(projectId, modelSelection), title: "New", prompt: "Prompt" },
+        }),
+      );
+    open();
+    await act(async () => button("Create task").click());
+    open();
+    await act(async () => button("Select Supervised").click());
+    await act(async () => button("Create task").click());
+    expect(mocks.upsert.mock.calls.map(([{ input }]) => input.runtimeMode)).toEqual([
+      "auto-accept-edits",
+      "approval-required",
+    ]);
+  });
+  it("keeps a picked permission when the task moves to another computer", async () => {
+    mocks.config = {
+      settings: { ...DEFAULT_SERVER_SETTINGS, defaultRuntimeMode: "full-access" },
+      providers: [],
+      environment: { capabilities: {}, platform: {} },
+    };
+    const { projectId, modelSelection } = mocks.tasks[0]!;
+    act(() =>
+      startScheduledTaskEditor({
+        environmentId: EnvironmentId.make("environment"),
+        environmentLabel: "Environment",
+        draft: { ...createDraft(projectId, modelSelection), title: "New", prompt: "Prompt" },
+      }),
+    );
+    await act(async () => button("Select Supervised").click());
+    await act(async () => button("Select Target").click());
+    act(() =>
+      updateScheduledTaskEditor(
+        (current) => current && { ...current, draft: { ...current.draft, modelSelection } },
+        null,
+      ),
+    );
+    await act(async () => button("Create task").click());
+    expect(mocks.upsert).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "target",
+      input: expect.objectContaining({ runtimeMode: "approval-required" }),
     });
   });
   it("updates the task it created when saved again after another screen covered it", async () => {
