@@ -10,6 +10,13 @@ export const ProviderApprovalFileChange = Schema.Struct({
   note: Schema.optional(Schema.Literals(["unshown", "too-long", "earlier"])),
   /** The real places of files outside the thread's folders. The last entry may count the rest. */
   outside: Schema.optional(Schema.Array(Schema.String)),
+  /** Set when a file is given the name of another one, whose text goes. */
+  replaces: Schema.optional(Schema.Boolean),
+  /**
+   * How the file on the disk differs from the one the agent describes: not the same text, more
+   * than it names, or not compared.
+   */
+  disk: Schema.optional(Schema.Literals(["differs", "more", "unread"])),
   /**
    * Set when `text` is only the beginning: UTF-16 units left out, and the end after them. `writes`
    * when a file written whole is among what is left out.

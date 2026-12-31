@@ -4,6 +4,12 @@ import * as Schema from "effect/Schema";
 import type * as EffectAcpSchema from "effect-acp/compat";
 
 import {
+  comparedWithDisk,
+  type MovedFile,
+  movesOverText,
+  type ProposedEdit,
+} from "./approvalLosses.ts";
+import {
   namedBy,
   namedIn,
   reachOf,
@@ -150,12 +156,22 @@ function saidOutside(touched: ReadonlyArray<TouchedPath>, folders: ThreadFolders
  */
 export function approvalOnDisk(
   approval: ReturnType<typeof approvalFileChange>,
-  asked: () => { readonly touched: ReadonlyArray<TouchedPath> },
+  asked: () => {
+    readonly touched: ReadonlyArray<TouchedPath>;
+    readonly moves?: ReadonlyArray<MovedFile>;
+    /** "unread" when a text it replaces is not known whole. */
+    readonly edits?: ReadonlyArray<ProposedEdit> | "unread";
+  },
   folders: ThreadFolders,
 ): ReturnType<typeof approvalFileChange> {
   try {
-    const { touched } = asked();
-    const said = saidOutside(touched, folders);
+    const { touched, moves = [], edits = [] } = asked();
+    const disk = edits === "unread" ? edits : comparedWithDisk(edits, folders.cwd);
+    const said = {
+      ...saidOutside(touched, folders),
+      ...(movesOverText(moves, folders.cwd) ? { replaces: true } : {}),
+      ...(disk === undefined ? {} : { disk }),
+    };
     if (Object.keys(said).length === 0) return approval;
     return { fileChange: { ...(approval.fileChange ?? { text: "", note: "unshown" }), ...said } };
   } catch {
@@ -328,12 +344,63 @@ function acpTouched(input: AcpRequest): ReadonlyArray<TouchedPath> {
   ];
 }
 
+/** The files an ACP request gives another name, as far as it says so. */
+function acpMoves(input: AcpRequest): ReadonlyArray<MovedFile> {
+  const { named } = input;
+  const moves = changesIn(named.content).flatMap((entry) =>
+    entry.type === "diff" && "changes" in entry
+      ? (entry.changes ?? []).flatMap((change) => {
+          if (change.operation !== "move") return [];
+          const { oldPath, path } = change;
+          return typeof oldPath === "string" && typeof path === "string"
+            ? [{ from: oldPath, to: path }]
+            : [];
+        })
+      : [],
+  );
+  if (named.kind !== "move" || moves.length > 0) return moves;
+  const { oldPath: from, newPath: to } = unknownRecord(named.rawInput) ?? {};
+  if (typeof from === "string" && typeof to === "string") return [{ from, to }];
+  const [first, second, ...others] = acpLocations(input).map(({ path }) => path);
+  return first !== undefined && second !== undefined && others.length === 0
+    ? [{ from: first, to: second, unordered: true }]
+    : [];
+}
+
+/** The texts an ACP agent says it replaces, from its request or else from what it sent before. */
+function acpEdits({
+  request,
+  named,
+  tools,
+  unread,
+}: AcpRequest): ReadonlyArray<ProposedEdit> | "unread" {
+  const own = changesIn(request.toolCall.content);
+  const calls = kiroReview(request) ?? [request.toolCall];
+  const sent = [...new Set(calls.map(({ toolCallId }) => toolCallId))].flatMap((id) => {
+    const content = unread(id) ? undefined : tools.get(id)?.data.content;
+    return Array.isArray(content) ? changesIn(content as ToolCallContent) : [];
+  });
+  // Without an old text the card says already that the file is written whole.
+  const edits = (own.length > 0 ? own : sent).flatMap((entry) =>
+    entry.type === "diff" && !("changes" in entry) && entry.oldText
+      ? [{ ...entry, oldText: entry.oldText }]
+      : [],
+  );
+  // The old text of a file that also gets a new name may lie under either.
+  const unsure = named.kind === "move" ? edits.length > 0 : edits.some(cutWhenStored);
+  return unsure ? "unread" : edits;
+}
+
 /**
  * The change an ACP agent asks about: the one in its request, else the one it sent before for the
  * same call, which the card then says.
  */
 export const acpRequestFileChange = (input: AcpRequest) =>
-  approvalOnDisk(requestedChange(input), () => ({ touched: acpTouched(input) }), input);
+  approvalOnDisk(
+    requestedChange(input),
+    () => ({ touched: acpTouched(input), moves: acpMoves(input), edits: acpEdits(input) }),
+    input,
+  );
 
 function requestedChange(input: AcpRequest): ReturnType<typeof approvalFileChange> {
   const { request, named, tools, cwd } = input;

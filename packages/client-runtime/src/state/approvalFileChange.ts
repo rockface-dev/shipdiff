@@ -29,6 +29,15 @@ const APPROVAL_CHANGE_NOTES = {
 
 const WHOLE_FILE = msg("The whole file is written. If it exists already, its old text goes.");
 
+const NEW_NAME_TAKEN = msg("A file with the new name exists already. Its text goes.");
+
+/** How the file on the disk differs from what the agent says it changes. */
+const DISK_NOTES = {
+  differs: msg("The file on the disk is not what the agent takes it for. Text in it may be lost."),
+  more: msg("The file on the disk has more text than the agent names here. The rest may be lost."),
+  unread: msg("The file on the disk could not be compared with this change."),
+} satisfies Record<NonNullable<ProviderApprovalFileChange["disk"]>, string>;
+
 /** Only after a line break of the server's: a file can hold other ones, such as U+2028. */
 const WRITES = /(?:^|\n)@@ (?:\d+\/\d+ )?write /u;
 
@@ -42,6 +51,8 @@ export function approvalChangeNotes(change: ProviderApprovalFileChange | undefin
     change.cut?.writes === true ||
     [change.text, change.cut?.end ?? ""].some((text) => WRITES.test(text));
   return [
+    ...(change.replaces ? [NEW_NAME_TAKEN] : []),
+    ...(change.disk === undefined ? [] : [DISK_NOTES[change.disk]]),
     ...(writes ? [WHOLE_FILE] : []),
     ...(change.note === undefined ? [] : [APPROVAL_CHANGE_NOTES[change.note]]),
   ];

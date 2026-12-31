@@ -21,7 +21,7 @@ export interface TouchedPath {
 }
 
 /** Of more, only what the names themselves say is read: the card must not wait for the disk. */
-const MOST_PATHS = 1_000;
+export const MOST_PATHS = 1_000;
 const MOST_LINKS = 40;
 
 const codeOf = (cause: unknown) => (cause as NodeJS.ErrnoException | undefined)?.code;
@@ -56,7 +56,7 @@ function realPlace(path: string, links = MOST_LINKS): string | undefined {
 }
 
 /** The full paths an agent may mean by this one. None when that cannot be told. */
-function fullPaths(path: string, cwd: string | null): ReadonlyArray<string> {
+export function fullPaths(path: string, cwd: string | null): ReadonlyArray<string> {
   if (path.trim() === "" || path.includes("\0")) return [];
   if (/^file:\/\//iu.test(path)) {
     let decoded: ReadonlyArray<string> = [];
