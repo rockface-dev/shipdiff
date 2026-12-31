@@ -8,6 +8,8 @@ export const ProviderApprovalFileChange = Schema.Struct({
   text: Schema.String,
   /** Why the card shows no line, or that the agent sent these before it asked. */
   note: Schema.optional(Schema.Literals(["unshown", "too-long", "earlier"])),
+  /** The real places of files outside the thread's folders. The last entry may count the rest. */
+  outside: Schema.optional(Schema.Array(Schema.String)),
   /**
    * Set when `text` is only the beginning: UTF-16 units left out, and the end after them. `writes`
    * when a file written whole is among what is left out.

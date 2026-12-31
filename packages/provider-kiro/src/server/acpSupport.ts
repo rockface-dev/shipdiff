@@ -14,6 +14,7 @@ import {
   type AcpRuntimePolicy,
 } from "@t3tools/provider-acp/server/clientPolicy";
 import type { AcpApprovalPresentation } from "@t3tools/provider-acp/server/adapter";
+import { nameOnOneLine } from "@t3tools/provider-acp/server/approvalFileChange";
 import {
   extractPermissionFilePaths,
   type AcpPermissionRequest,
@@ -142,7 +143,7 @@ export function kiroApprovalPresentation(
     }
     return {
       requestKind: "file-change",
-      ...(files.length > 0 ? { prompt: files.join("\n") } : {}),
+      ...(files.length > 0 ? { prompt: files.map(nameOnOneLine).join("\n") } : {}),
     };
   }
 
@@ -178,8 +179,10 @@ export function kiroApprovalPresentation(
   const prompt = hasStructuredDetail
     ? undefined
     : requestKind === "file-read" || parsed.kind === "read"
-      ? `Read ${resource}`
-      : resource;
+      ? `Read ${nameOnOneLine(resource)}`
+      : capability === "fs_write"
+        ? nameOnOneLine(resource)
+        : resource;
   if (requestKind === undefined && prompt === undefined) return undefined;
   return {
     ...(requestKind === undefined ? {} : { requestKind }),

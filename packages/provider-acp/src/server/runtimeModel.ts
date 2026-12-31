@@ -11,6 +11,7 @@ import {
   mergeAcpChangedPaths,
   type AcpChangedPaths,
 } from "./clientPolicy.ts";
+import { namedBy, namedField, namedIn } from "./approvalReach.ts";
 import type { OrchestrationV2ProviderThreadNativeMetadata } from "@t3tools/contracts/orchestrationV2";
 import type {
   ThreadTokenUsageSnapshot,
@@ -42,6 +43,8 @@ export interface AcpToolCallState {
    * It only grows: `data.locations` is what the tool card shows and a later update replaces it.
    */
   readonly changedPaths?: AcpChangedPaths;
+  /** While that is unknown, the paths that were named all the same, for the approval card. */
+  readonly named?: ReadonlyArray<string>;
   /** Some notification of this call carried a change. A later one that does not takes nothing back. */
   readonly carriedDiff?: true;
   /** Full verbatim command kept in memory for ID-only approval cards while `data.rawInput` stays bounded. */
@@ -850,6 +853,7 @@ function makeToolCallState(
     ...(presentation?.detail ? { detail: presentation.detail } : {}),
     data,
     ...changedPathsField(acpChangedPathsOfToolCall(input)),
+    ...namedField(acpChangedPathsOfToolCall(input), namedIn(input)),
     ...(acpCarriesDiff(input) ? { carriedDiff: true } : {}),
   };
 }
@@ -907,6 +911,11 @@ export function mergeToolCallState(
     ...(approvalCommand ? { approvalCommand } : {}),
     data,
     ...changedPathsField(mergeAcpChangedPaths(previous?.changedPaths, next.changedPaths)),
+    ...namedField(
+      mergeAcpChangedPaths(previous?.changedPaths, next.changedPaths),
+      namedBy(previous),
+      namedBy(next),
+    ),
     ...(previous?.carriedDiff || next.carriedDiff ? { carriedDiff: true } : {}),
   };
 }

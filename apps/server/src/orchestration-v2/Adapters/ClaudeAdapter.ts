@@ -42,6 +42,7 @@ import {
   isUnchangedSinceRemovedWrite,
 } from "./claudeAutoMemoryRollback.ts";
 import type { ProviderApprovalFileChange } from "@t3tools/contracts/approvalFileChange";
+import { nameOnOneLine } from "@t3tools/provider-acp/server/approvalFileChange";
 import { claudeApprovalFileChange } from "../approvalFileChange.ts";
 import { copyBeforeCompaction, isClaudeResumeHeadNotFound } from "./claudeRewindCopy.ts";
 import {
@@ -5678,7 +5679,7 @@ function summarizeClaudeToolRequest(toolName: string, input: ClaudeNativeToolInp
   }
   const path = firstStringInputField(input, ["file_path", "path", "filename", "fileName"]);
   if (path !== undefined) {
-    return `${toolName}: ${withoutTrailingHighSurrogate(path.slice(0, 400))}`;
+    return `${toolName}: ${nameOnOneLine(path)}`;
   }
   const serialized = jsonStringifyForTool(claudeNativeToolInputValue(input));
   return serialized.length <= 400
@@ -17186,13 +17187,17 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             nativeItemId: nativeRequestId,
             nativeRequestId,
             requestKind,
-            prompt,
+            prompt: requestKind === "file-change" ? nameOnOneLine(prompt) : prompt,
             presentation: claudeApprovalPresentation({
               permissionMode: context.queryPolicy.permissionMode,
               prompt,
               callbackOptions,
             }),
-            ...claudeApprovalFileChange(normalizedClaudeToolName(toolName), toolInput),
+            ...claudeApprovalFileChange(
+              normalizedClaudeToolName(toolName),
+              toolInput,
+              context.input.runtimePolicy,
+            ),
           });
           const decision = yield* Deferred.make<ClaudeApprovalResponse, never>();
           yield* Ref.update(pendingRuntimeRequests, (current) => {
