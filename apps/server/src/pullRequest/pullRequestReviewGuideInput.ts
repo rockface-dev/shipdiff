@@ -5,14 +5,12 @@ import {
 } from "@t3tools/contracts/pullRequest";
 import type { ReviewGuideGenerationInput } from "@t3tools/provider-core/server/textGeneration";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
+import { replaceHtmlComments } from "@t3tools/shared/String";
 
 const SETTLED_REMARK_CHARS = 200;
 
 function oneLine(text: string): string {
-  const flat = text
-    .replace(/<!--[\s\S]*?-->/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
+  const flat = replaceHtmlComments(text, "").replace(/\s+/g, " ").trim();
   return flat.length <= SETTLED_REMARK_CHARS
     ? flat
     : `${graphemePrefix(flat, SETTLED_REMARK_CHARS)}…`;

@@ -127,10 +127,45 @@ export function decodeHtmlEntities(value: string): string {
   );
 }
 
-const HTML_TAG = /<!--[\s\S]*?-->|<\/?[a-z](?:[^>"']|"[^"]*"|'[^']*')*>/gi;
+const HTML_TAG = /<!--[\s\S]*?-->|<\/?[a-z](?:[^>"']|"[^"]*"|'[^']*')*>/iy;
+
+/**
+ * Matches of the sticky `pattern`, tried only where a `>` outside quotes closes the tag, or a `-->`
+ * the comment. Each unclosed `<` would read the rest of the text, which is quadratic for a run of them.
+ */
+export function closedTags(content: string, pattern: RegExp, comments = false): RegExpExecArray[] {
+  const starts: number[] = [];
+  const lastCommentEnd = content.lastIndexOf("-->");
+  // Read from the end: does a `>` close a tag that is here outside quotes, or inside either kind?
+  let outside = false;
+  let inDouble = false;
+  let inSingle = false;
+  for (let index = content.length - 1; index >= 0; index -= 1) {
+    const character = content[index];
+    if (character === ">") outside = true;
+    else if (character === '"') [outside, inDouble] = [inDouble, outside];
+    else if (character === "'") [outside, inSingle] = [inSingle, outside];
+    else if (character === "<") {
+      const comment = comments && content.startsWith("<!--", index);
+      if (comment ? index + 4 <= lastCommentEnd : outside) starts.push(index);
+    }
+  }
+  const tags: RegExpExecArray[] = [];
+  let end = 0;
+  for (const start of starts.reverse()) {
+    if (start < end) continue;
+    pattern.lastIndex = start;
+    const tag = pattern.exec(content);
+    if (!tag) continue;
+    tags.push(tag);
+    end = start + tag[0].length;
+  }
+  return tags;
+}
 
 function attribute(tag: string, name: string): string | null {
-  const attributes = /([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g;
+  // A name is tried from its first character only, or a long one without a `=` would be quadratic.
+  const attributes = /(?<![\w:-])([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g;
   for (const match of tag.matchAll(attributes)) {
     if (match[1]?.toLowerCase() === name) {
       return decodeHtmlEntities(match[2] ?? match[3] ?? match[4] ?? "");
@@ -157,15 +192,15 @@ function nextReplacement(replacements: TagReplacements): string {
 /** Replacements for the anchor tags, how many emitted links are open, and whether the label's output ends a line. */
 type AnchorState = TagReplacements & { open: number; lineEnd?: boolean };
 
-// Code spans keep their text; an odd trailing backslash would escape the closing "]".
+// Code spans keep their text; an odd trailing backslash would escape the closing "]". The bound and
+// the lookbehind keep a long run of backticks or backslashes from being tried from each of them.
 function escapeLinkLabel(text: string): string {
-  return text
-    .replace(/(`+)[\s\S]*?\1|\\*[[\]]/g, (match) =>
-      match.startsWith("`") || match.length % 2 === 0
-        ? match
-        : `${match.slice(0, -1)}\\${match.slice(-1)}`,
-    )
-    .replace(/\\+$/, (slashes) => (slashes.length % 2 ? `${slashes}\\` : slashes));
+  const label = text.replace(/(`{1,100})[\s\S]*?\1|(?<!\\)\\*[[\]]/g, (match) =>
+    match.startsWith("`") || match.length % 2 === 0
+      ? match
+      : `${match.slice(0, -1)}\\${match.slice(-1)}`,
+  );
+  return isEscaped(label, label.length) ? `${label}\\` : label;
 }
 
 // A blank line inside a link label would end the paragraph before its "]", so after a line end
@@ -285,8 +320,21 @@ function isFenceOpening(content: string, opening: RegExpExecArray): boolean {
 export function markdownHtmlTags(content: string): RegExpExecArray[] {
   // An HTML block such as <details> can also contain Markdown fences and code spans.
   const codeRanges: Array<{ start: number; end: number }> = [];
-  const tags = [...content.matchAll(HTML_TAG)];
+  const tags = closedTags(content, HTML_TAG, true);
   const delimiters = [...content.matchAll(/`+|~{3,}/g)];
+  // Where a span of each width can close, nearest last, and the next fence, which cuts a span off.
+  // Going through all later delimiters from every span that never closes would be quadratic.
+  const closers = new Map<string, number[]>();
+  const nextFence: number[] = [];
+  for (let index = delimiters.length - 1; index >= 0; index -= 1) {
+    const delimiter = delimiters[index]!;
+    const same = closers.get(delimiter[0]);
+    if (same) same.push(index);
+    else closers.set(delimiter[0], [index]);
+    nextFence[index] = isFenceOpening(content, delimiter)
+      ? index
+      : (nextFence[index + 1] ?? delimiters.length);
+  }
   let tagIndex = 0;
   let lastCodeEnd = 0;
   for (let index = 0; index < delimiters.length; index += 1) {
@@ -299,21 +347,22 @@ export function markdownHtmlTags(content: string): RegExpExecArray[] {
       tagIndex += 1;
     }
     if (tags[tagIndex] && opening.index >= tags[tagIndex]!.index) continue;
-    const fenced = isFenceOpening(content, opening);
+    const fenced = nextFence[index] === index;
     if (opening[0][0] === "~" && !fenced) continue;
     const escaped = !fenced && isEscaped(content, opening.index);
     const opener = escaped ? opening[0].slice(1) : opening[0];
     if (!opener) continue;
     const openerStart = opening.index + (escaped ? 1 : 0);
     let closingIndex = -1;
-    for (let candidate = index + 1; candidate < delimiters.length; candidate += 1) {
+    if (!fenced) {
+      const same = closers.get(opener) ?? [];
+      while (same.length > 0 && same.at(-1)! <= index) same.pop();
+      const closer = same.at(-1);
+      if (closer !== undefined && closer < nextFence[index + 1]!) closingIndex = closer;
+    }
+    for (let candidate = index + 1; fenced && candidate < delimiters.length; candidate += 1) {
       const closing = delimiters[candidate]!;
-      if (!fenced && isFenceOpening(content, closing)) break;
-      if (!fenced && closing[0] === opener) {
-        closingIndex = candidate;
-        break;
-      }
-      if (!fenced || closing[0][0] !== opener[0] || closing[0].length < opener.length) continue;
+      if (closing[0][0] !== opener[0] || closing[0].length < opener.length) continue;
       REST_OF_LINE_BLANK.lastIndex = closing.index + closing[0].length;
       if (isLineStart(content, closing.index) && REST_OF_LINE_BLANK.test(content)) {
         closingIndex = candidate;

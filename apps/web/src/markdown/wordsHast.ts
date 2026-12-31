@@ -40,7 +40,14 @@ import {
   THREAD_LINK_PROTOCOL,
 } from "@t3tools/shared/threadLinks";
 import { THREAD_FIND_BLOCK_TAGS } from "@t3tools/shared/threadFindBlockTags";
-import { CLOSES_PARAGRAPH, hastSize, type HtmlBlock, htmlBlocks, TAG, VOID } from "./htmlBlocks";
+import {
+  CLOSES_PARAGRAPH,
+  hastSize,
+  type HtmlBlock,
+  htmlBlocks,
+  tagReader,
+  VOID,
+} from "./htmlBlocks";
 
 /** What a kind of message adds to chat Markdown. Pass a stable object: renderers cache by it. */
 export interface MarkdownExtensions {
@@ -280,10 +287,11 @@ function tokenize(
     if (previous?.type === "text") previous.value += value;
     else parent.children.push({ type: "text", value } as Text);
   };
-  const tags = new RegExp(TAG);
-  tags.lastIndex = last;
+  const tagAt = tagReader(html);
   let isWholeBlock = false;
-  for (const match of html.matchAll(tags)) {
+  for (let at = html.indexOf("<", last); at >= 0; at = html.indexOf("<", Math.max(at + 1, last))) {
+    const match = tagAt(at);
+    if (!match) continue;
     if (blockAt !== undefined && stack.length === 1 && root.children.length > 0) {
       isWholeBlock = !anchors.some((anchor) => anchor !== null);
       if (isWholeBlock) break;
@@ -2393,9 +2401,11 @@ export function markdownHtmlComments(markdown: string): Array<{ start: number; e
     from = at + 4;
   }
   const html = decoder.decode(renderToHtml(marked + markdown.slice(from), { windowsPaths: true }));
+  let close = 0;
   return [...html.matchAll(/<!--\uE000(\d+)\uE001/g)].map((match) => {
     const start = openers[Number(match[1])]!;
-    const close = markdown.indexOf("-->", start + 4);
+    // Where one comment has no end, no later one does.
+    if (close >= 0) close = markdown.indexOf("-->", start + 4);
     return { start, end: close < 0 ? markdown.length : close + 3 };
   });
 }
