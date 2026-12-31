@@ -32,7 +32,11 @@ import {
 } from "../../provider/CodexTurnTokenUsage.ts";
 import type { ManagedServerProvider } from "@t3tools/provider-core/server/snapshot";
 import type { ProviderApprovalFileChange } from "@t3tools/contracts/approvalFileChange";
-import { codexApprovalFileChange, codexPatchUpdated } from "../approvalFileChange.ts";
+import {
+  codexAccessFileChange,
+  codexApprovalFileChange,
+  codexPatchUpdated,
+} from "../approvalFileChange.ts";
 import { nameOnOneLine } from "@t3tools/provider-acp/server/approvalFileChange";
 import type { CodexEffectiveRuntime } from "../../provider/CodexManagedRuntime.ts";
 import { classifyCodexManagedError } from "../../provider/CodexManagedErrors.ts";
@@ -375,7 +379,7 @@ function codexPermissionsApprovalPrompt(
     lines.add(`${entry.access} ${codexFileSystemPathLabel(entry.path)}`);
   }
   if (permissions.network?.enabled) lines.add("network");
-  return [...lines].join("\n") || undefined;
+  return [...lines].map(nameOnOneLine).join("\n") || undefined;
 }
 
 export function normalizeCodexThreadLoadModelSelection(selection: ModelSelection): ModelSelection {
@@ -7711,6 +7715,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               reason: payload.reason,
               ...codexApprovalFileChange(
                 context.runningFileChangeItems.get(payload.itemId)?.changes,
+                context.input.runtimePolicy,
+                payload.grantRoot,
               ),
             });
             const decision = yield* Deferred.make<ProviderApprovalDecision, never>();
@@ -7778,6 +7784,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               requestKind,
               prompt: codexPermissionsApprovalPrompt(payload.permissions) ?? null,
               reason: payload.reason,
+              ...codexAccessFileChange(payload.permissions, context.input.runtimePolicy),
             });
             const decision = yield* Deferred.make<ProviderApprovalDecision, never>();
             yield* Ref.update(pendingRuntimeRequests, (current) => {
