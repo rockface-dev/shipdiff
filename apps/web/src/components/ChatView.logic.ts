@@ -1198,6 +1198,7 @@ export function hasServerAcknowledgedLocalDispatch(input: {
   phase: SessionPhase;
   latestRun: Thread["latestRun"] | null;
   latestUserMessageId?: ChatMessage["id"] | null;
+  sentMessageHeld?: boolean;
   runtime: Thread["runtime"] | null;
   hasPendingApproval: boolean;
   hasPendingUserInput: boolean;
@@ -1211,6 +1212,9 @@ export function hasServerAcknowledgedLocalDispatch(input: {
   }
   const latestUserMessageChanged =
     input.localDispatch.latestUserMessageId !== (input.latestUserMessageId ?? null);
+  // A restart holds a message whose run had not begun. A new thread then has no run and no runtime
+  // to tell it by, as before the send.
+  if (latestUserMessageChanged && input.sentMessageHeld) return true;
   if (input.phase === "connecting" || derivePhase(input.runtime ?? null) === "connecting") {
     // A message queued behind other work, such as an idle compaction the shell hides, has landed.
     return input.runtime?.status === "queued" && latestUserMessageChanged;
