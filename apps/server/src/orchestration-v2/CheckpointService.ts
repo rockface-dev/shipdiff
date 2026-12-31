@@ -39,7 +39,7 @@ import type { CheckpointStoreError } from "../checkpointing/Errors.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import { turnEndRef } from "../checkpointing/commitsSinceTurn.ts";
 import type { BeforeTurn } from "../checkpointing/restoreBeforeTurn.ts";
-import { makeCaptureTurnStart } from "../checkpointing/turnStart.ts";
+import { makeCaptureTurnStart, noteStartSaved } from "../checkpointing/turnStart.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { CHECKPOINT_REFS_PREFIX } from "../vcs/VcsDriver.ts";
 import { GIT_INDEX_LOCKED_DETAIL } from "../vcs/VcsProcess.ts";
@@ -604,7 +604,8 @@ export const layer: Layer.Layer<
       Effect.ignore({ log: true }),
     );
 
-    const captureTurnStart = makeCaptureTurnStart(checkpointStore);
+    const startsSaved = new Set<CheckpointRef>();
+    const captureTurnStart = makeCaptureTurnStart(checkpointStore, startsSaved);
 
     // What this process knows of each repository scope's folder as of a run ordinal. With
     // `cleanHead` the folder matched that commit exactly, and no snapshot ref need exist until a
@@ -1130,7 +1131,9 @@ export const layer: Layer.Layer<
       );
 
     const capture = (input: Parameters<typeof captureSummarized>[0]) =>
-      captureSummarized(input).pipe(Effect.map((captured) => captured.checkpoint));
+      captureSummarized(input).pipe(
+        Effect.map(({ checkpoint }) => noteStartSaved(startsSaved, checkpoint)),
+      );
 
     const resolveNestedScopePaths: CheckpointServiceV2Shape["nestedScopePaths"] = (scopes) =>
       nestedScopePaths(scopes).pipe(

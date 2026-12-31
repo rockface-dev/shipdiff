@@ -1,7 +1,10 @@
 import type { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
-import { rewindFileRestore } from "@t3tools/client-runtime/state/thread-repositories";
+import {
+  isRepositoryCheckpointScope,
+  rewindFileRestore,
+} from "@t3tools/client-runtime/state/thread-repositories";
 import { useAtomValue } from "@effect/atom-react";
 import { T, Var } from "gt-react";
 import * as Atom from "effect/reactivity/Atom";
@@ -26,6 +29,7 @@ import { findRevertCheckpoint } from "@t3tools/client-runtime/state/thread-check
 import { useDeviceState } from "../../state/device";
 import { filesystemEnvironment } from "../../state/filesystem";
 import { useEnvironmentQuery } from "../../state/query";
+import { RevertSays } from "./RevertSays";
 import { registerChatOverlay } from "./threadOverlayRetention";
 
 /**
@@ -219,7 +223,7 @@ export function RevertConfirmHost(props: {
   readonly taskFolderPath: string | null;
   readonly projection: Pick<
     OrchestrationV2ThreadProjection,
-    "checkpoints" | "checkpointScopes"
+    "checkpoints" | "checkpointScopes" | "runs" | "providerTurns"
   > | null;
   readonly worktreePath: string | null;
   readonly onConfirm: (turnCount: number, messageId: MessageId, restoreFiles: boolean) => void;
@@ -228,8 +232,11 @@ export function RevertConfirmHost(props: {
   const checkpoint =
     pending === null ? undefined : findRevertCheckpoint(props.projection, pending.turnCount);
   // Only a missing snapshot depends on the task folder: its repositories may still restore.
+  // So does whether the thread's repositories go back at all.
+  const hasRepositories = props.projection?.checkpointScopes.some(isRepositoryCheckpointScope);
   const taskFolderQuery = useEnvironmentQuery(
-    checkpoint?.status === "missing" && props.taskFolderPath !== null
+    (checkpoint?.status === "missing" || (checkpoint !== undefined && hasRepositories)) &&
+      props.taskFolderPath !== null
       ? filesystemEnvironment.taskFolder({
           environmentId: props.environmentId,
           input: { worktreePath: props.taskFolderPath },
@@ -277,6 +284,13 @@ export function RevertConfirmHost(props: {
                 changed while the agent worked.
               </T>
             )}
+            {pending !== null && props.projection !== null && fileRestore !== null ? (
+              <RevertSays
+                projection={props.projection}
+                turnCount={pending.turnCount}
+                taskFolder={taskFolderQuery.data?.taskFolder}
+              />
+            ) : null}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
