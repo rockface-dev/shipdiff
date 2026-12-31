@@ -29,6 +29,7 @@ import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
 import * as CliService from "./service.ts";
 import { awaitDetachedSpawn } from "../process/windowsVerbatimSpawn.ts";
 import { windowsSystem32Path } from "@t3tools/shared/windowsSystem";
+import { describeKeptFiles } from "./uninstallKeeps.ts";
 import { findWindowsShim } from "./update.ts";
 
 export class CliUninstallError extends Schema.TaggedError<CliUninstallError>()(
@@ -295,7 +296,7 @@ const runUninstall = Effect.fn("cli.uninstall.run")(function* (input: {
     yield* Console.log(`  every downloaded version under ${plan.runtimeDir}`);
   }
   yield* Console.log(
-    `Your projects, threads, and settings under ${plan.userdataDir} are kept. Delete that directory yourself if you want them gone too.`,
+    yield* describeKeptFiles({ baseDir: input.baseDir, userdataDir: plan.userdataDir }),
   );
 
   if (!input.assumeYes) {
