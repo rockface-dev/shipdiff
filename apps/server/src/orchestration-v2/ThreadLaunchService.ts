@@ -86,6 +86,7 @@ import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import { expectLaunchWorktree, rememberLaunchWorktree } from "./launchWorktree.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
+import { deleteRolledBackBranch } from "../workspace/rolledBackBranch.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
 
@@ -418,6 +419,7 @@ const make = Effect.gen(function* () {
   const taskFolders = yield* TaskFolders.TaskFolders;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const requireUntouchedWorktree = yield* makeRequireUntouchedWorktree;
+  const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   // A project-folder launch that names no branch records the folder's checkout, as the composer does.
@@ -1464,13 +1466,15 @@ const make = Effect.gen(function* () {
                         Effect.andThen(
                           removedBranch === null
                             ? Effect.void
-                            : git
-                                .deleteLocalBranch({
+                            : deleteRolledBackBranch(
+                                gitDriver,
+                                git.deleteLocalBranch({
                                   cwd: project.workspaceRoot,
                                   refName: removedBranch,
                                   force: true,
-                                })
-                                .pipe(Effect.ignoreCause({ log: true })),
+                                }),
+                                { cwd: project.workspaceRoot, branch: removedBranch },
+                              ).pipe(Effect.ignoreCause({ log: true })),
                         ),
                       )
                   : taskFolders

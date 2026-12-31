@@ -29,6 +29,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
+import { deleteRolledBackBranch } from "../workspace/rolledBackBranch.ts";
 import type { McpInvocationScope, McpThreadInvocationScope } from "./McpInvocationContext.ts";
 import { dispatchFailure, unavailable } from "./threadAccess.ts";
 
@@ -77,6 +78,7 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
+  const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const setupScriptRunner = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
   const vcsStatusBroadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
   const taskFolders = yield* TaskFolders.TaskFolders;
@@ -388,12 +390,14 @@ const make = Effect.gen(function* () {
                   .removeWorktree({ cwd: projectCwd, path: worktreePath, force: true })
                   .pipe(
                     Effect.andThen(
-                      Effect.suspend(() =>
+                      deleteRolledBackBranch(
+                        gitDriver,
                         gitWorkflow.deleteLocalBranch({
                           cwd: projectCwd,
                           refName: worktree.refName,
                           force: true,
                         }),
+                        { cwd: projectCwd, branch: worktree.refName },
                       ),
                     ),
                   )
@@ -638,6 +642,7 @@ export const layer: Layer.Layer<
   | ProjectService.ProjectService
   | ServerSettings.ServerSettingsService
   | GitWorkflowService.GitWorkflowService
+  | GitVcsDriver.GitVcsDriver
   | ProjectSetupScriptRunner.ProjectSetupScriptRunner
   | VcsStatusBroadcaster.VcsStatusBroadcaster
   | TaskFolders.TaskFolders
