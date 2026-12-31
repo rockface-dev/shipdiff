@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
+import type { ServerConfig } from "@t3tools/contracts/server";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { planProjectRemoval } from "@t3tools/client-runtime/state/projects";
 
 import { buildSidebarProjectSnapshots } from "../../sidebarProjectGrouping";
@@ -149,6 +151,42 @@ describe("project removal", () => {
     });
     expect(plan.confirmationMessage).toBe(
       'Remove checkout "Repo" and delete its 1 thread?\nPath: /work/repo\nEnvironment: Local\nThose threads and any archived threads are deleted from T3 Code. Provider sessions are kept.\nOther entries in this grouped project are unaffected.\nThis action cannot be undone.',
+    );
+  });
+
+  it("says that worktrees go when a machine cleans up after deleted threads", () => {
+    const message = (worktreeOnDelete: boolean, keepsOwnEnvFiles?: boolean) =>
+      planProjectRemoval({
+        members: [local],
+        groupMemberCount: 1,
+        hasOtherMembers: false,
+        checkouts: [local],
+        displayName: "Repo",
+        threads: [],
+        serverConfigs: new Map([
+          [
+            local.environmentId,
+            {
+              settings: {
+                ...DEFAULT_SERVER_SETTINGS,
+                storageCleanup: { ...DEFAULT_SERVER_SETTINGS.storageCleanup, worktreeOnDelete },
+              },
+              environment: { capabilities: { keepsOwnEnvFiles } },
+            } as unknown as ServerConfig,
+          ],
+        ]),
+      }).confirmationMessage.split("\n");
+    const onlyEntries = "This removes only the project entries, not the files on disk.";
+    expect(message(false)).toContain(onlyEntries);
+    expect(message(true)).not.toContain(onlyEntries);
+    expect(message(true, true)).toEqual(
+      expect.arrayContaining([
+        "The project folder stays on disk, but unused worktrees of its threads are deleted.",
+        "Worktrees with local changes, or with an .env file that differs from the project's, are kept. Other ignored files are deleted.",
+      ]),
+    );
+    expect(message(true)).toContain(
+      "Keeps edits and untracked files. Deletes ignored files, including .env.",
     );
   });
 

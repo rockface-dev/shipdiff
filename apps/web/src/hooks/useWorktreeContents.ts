@@ -1,9 +1,12 @@
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { LocalApi } from "@t3tools/contracts/ipc";
 import {
   WORKTREE_COMMITS_COUNT_LIMIT,
   type ProjectWorktreeOnlyCommits,
 } from "@t3tools/contracts/project";
+import type { ServerSettings } from "@t3tools/contracts/settings";
+import type { TaskFolder } from "@t3tools/contracts/workspaceFolders";
+import { resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
 import { type M, msg } from "gt-react";
 
 import { filesystemEnvironment } from "../state/filesystem";
@@ -117,6 +120,44 @@ export async function askAboutWorktree(
   return confirmed ? "delete" : answer.value;
 }
 
+/** A task folder is deleted whole, with every checkout in it. */
+const checkoutsIn = (worktreePath: string, folder: TaskFolder | null) => {
+  const checkouts = folder ? folder.repositories.map((entry) => entry.worktreePath) : [];
+  if (!folder || folder.projectIsWorktree) checkouts.unshift(worktreePath);
+  return checkouts;
+};
+
+/**
+ * Whether cleanup keeps the worktree of this thread once it is deleted, for an .env that only the
+ * worktree holds. Whoever deletes the thread here is then asked. No answer counts as no.
+ */
+export function useCleanupKeeps(timeoutMs = 3_000) {
+  const quiet = { reportFailure: false, refresh: true };
+  const readIgnored = useAtomQueryRunner(projectEnvironment.listIgnoredFiles, quiet);
+  const readTaskFolder = useAtomQueryRunner(filesystemEnvironment.taskFolder, quiet);
+
+  return async (
+    { environmentId, projectId }: { environmentId: EnvironmentId; projectId: ProjectId },
+    worktreePath: string,
+    settings: ServerSettings | undefined,
+  ) => {
+    const rules = settings && resolveWorktreeCleanup(settings, projectId);
+    if (rules?.worktreeKeepWhen !== "uncommitted-changes") return false;
+    const read = async () => {
+      const result = await readTaskFolder({ environmentId, input: { worktreePath } });
+      if (result._tag === "Failure") return false;
+      const listed = await Promise.all(
+        checkoutsIn(worktreePath, result.value.taskFolder).map((cwd) =>
+          readIgnored({ environmentId, input: { cwd, withOwnEnv: true } }),
+        ),
+      );
+      return listed.some((one) => one._tag === "Success" && !!one.value.ownEnvFiles?.length);
+    };
+    const timeout = new Promise<false>((resolve) => setTimeout(resolve, timeoutMs, false));
+    return Promise.race([read().catch(() => false), timeout]);
+  };
+}
+
 export function useWorktreeContents() {
   const quiet = { reportFailure: false, refresh: true };
   const readStatus = useAtomCommand(vcsEnvironment.refreshLocalStatusForPicker, quiet);
@@ -151,10 +192,8 @@ export function useWorktreeContents() {
     const readAll = async (): Promise<WorktreeContents> => {
       const result = await readTaskFolder({ environmentId, input: { worktreePath } });
       if (result._tag === "Failure") throw new Error("The task folder could not be read.");
-      // A task folder is deleted whole, with every checkout in it.
       const folder = result.value.taskFolder;
-      const checkouts = folder ? folder.repositories.map((entry) => entry.worktreePath) : [];
-      if (!folder || folder.projectIsWorktree) checkouts.unshift(worktreePath);
+      const checkouts = checkoutsIn(worktreePath, folder);
       const [status, listed] = await Promise.all([
         Promise.all(checkouts.map(uncommitted)),
         Promise.all(checkouts.map(ignored)),

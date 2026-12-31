@@ -73,7 +73,7 @@ import { formatWorktreePathForDisplay, getOrphanedWorktreePathForThread } from "
 import { quotedTitle } from "../components/sidebar/bulkDelete";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { useClientSettings } from "./useSettings";
-import { askAboutWorktree, useWorktreeContents } from "./useWorktreeContents";
+import { askAboutWorktree, useCleanupKeeps, useWorktreeContents } from "./useWorktreeContents";
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
 import { showThreadUndoNotice } from "./showThreadUndoNotice";
 import { useAtomCommand } from "../state/use-atom-command";
@@ -420,6 +420,7 @@ export function useThreadActions() {
     reportFailure: false,
   });
   const describeWorktreeContents = useWorktreeContents();
+  const cleanupKeeps = useCleanupKeeps();
   const loadSessionState = useAtomQueryRunner(environmentSession.sessionStateAtom, {
     reportFailure: false,
   });
@@ -758,7 +759,13 @@ export function useThreadActions() {
     const automaticWorktreeCleanup = environmentSettings
       ? resolveWorktreeCleanup(environmentSettings, thread.projectId).worktreeOnDelete
       : false;
-    if (canDeleteWorktree && orphanedWorktreePath && localApi && !automaticWorktreeCleanup) {
+    if (
+      canDeleteWorktree &&
+      orphanedWorktreePath &&
+      localApi &&
+      (!automaticWorktreeCleanup ||
+        (await cleanupKeeps(thread, orphanedWorktreePath, environmentSettings)))
+    ) {
       const contents = await describeWorktreeContents(
         threadRef.environmentId,
         orphanedWorktreePath,

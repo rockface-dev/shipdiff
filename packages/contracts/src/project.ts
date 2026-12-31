@@ -359,6 +359,8 @@ export const ProjectListIgnoredFilesInput = Schema.Struct({
   query: Schema.optionalKey(TrimmedString.check(Schema.isMaxLength(256))),
   /** Also answer `commits`. Older servers ignore it. */
   withCommits: Schema.optionalKey(Schema.Boolean),
+  /** Also answer `ownEnvFiles`. Older servers ignore it. */
+  withOwnEnv: Schema.optionalKey(Schema.Boolean),
 });
 export type ProjectListIgnoredFilesInput = typeof ProjectListIgnoredFilesInput.Type;
 
@@ -385,6 +387,8 @@ export const ProjectListIgnoredFilesResult = Schema.Struct({
   folders: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
   /** Absent when not asked for, when Git did not answer in time, and from older servers. */
   commits: Schema.optionalKey(ProjectWorktreeOnlyCommits),
+  /** For these, cleanup keeps the worktree of a deleted thread. Absent as `commits` is. */
+  ownEnvFiles: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
 });
 export type ProjectListIgnoredFilesResult = typeof ProjectListIgnoredFilesResult.Type;
 
