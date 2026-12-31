@@ -2,6 +2,12 @@ import { describe, expect, it } from "vite-plus/test";
 import { find, parseXml } from "./documentPreviewXml";
 
 describe("parseXml", () => {
+  it("reads a tag with a long run of spaces before a stray =", () => {
+    // The old parser went back over the run from each of its spaces: for this one, about two minutes.
+    const root = parseXml(`<a ${" ".repeat(320_000)}= x="1"/>`);
+    expect(root.children[0]?.attrs).toEqual({ x: "1" });
+  });
+
   it("scopes nested default and prefixed namespaces to their declaring element", () => {
     const root = parseXml(
       '<a xmlns="A" xmlns:p="P"><b><c xmlns="C" xmlns:p="Q"><p:x/></c><p:y/></b><d/></a>',
