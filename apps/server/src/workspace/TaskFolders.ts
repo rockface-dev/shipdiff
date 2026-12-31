@@ -68,6 +68,7 @@ import {
 import { resolveWorktreesDirectory } from "../worktreesDirectory.ts";
 import { isWithinRoot } from "./KnownWorkspaces.ts";
 import * as LayoutCommandApprovals from "./LayoutCommandApprovals.ts";
+import { deleteRolledBackBranch } from "./rolledBackBranch.ts";
 import * as TaskFolderStore from "./TaskFolderStore.ts";
 import { projectFolders, parseGitmodulesPaths } from "./WorkspaceFolders.ts";
 import { withWorkspaceLease } from "./workspaceLease.ts";
@@ -1075,6 +1076,13 @@ const make = Effect.gen(function* () {
     }
   });
 
+  const deleteMadeBranch = (cwd: string, branch: string) =>
+    deleteRolledBackBranch(
+      gitDriver,
+      git.deleteLocalBranch({ cwd, refName: branch, force: true }),
+      { cwd, branch },
+    );
+
   const removeCheckout = Effect.fnUntraced(function* (
     checkout: TaskFolderCheckout,
     force: boolean,
@@ -1090,9 +1098,9 @@ const make = Effect.gen(function* () {
       headState,
     });
     if (deleteBranch !== undefined) {
-      yield* git
-        .deleteLocalBranch({ cwd: checkout.repositoryPath, refName: deleteBranch, force: true })
-        .pipe(Effect.ignoreCause({ log: true }));
+      yield* deleteMadeBranch(checkout.repositoryPath, deleteBranch).pipe(
+        Effect.ignoreCause({ log: true }),
+      );
     }
   });
 
@@ -1750,8 +1758,7 @@ const make = Effect.gen(function* () {
             Effect.andThen(
               Effect.forEach(
                 branchMadeIn,
-                (cwd) =>
-                  git.deleteLocalBranch({ cwd, refName: branch, force: true }).pipe(Effect.ignore),
+                (cwd) => deleteMadeBranch(cwd, branch).pipe(Effect.ignore),
                 { concurrency: REPOSITORY_CONCURRENCY, discard: true },
               ),
             ),
