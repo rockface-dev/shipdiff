@@ -58,6 +58,7 @@ import {
 import { Button } from "../ui/button";
 import { TimelineSystemDivider } from "./TimelineSystemDivider";
 import { FreshSessionRow, useModelSwitchNote } from "./V2LifecycleRow";
+import { StartedWiderMode } from "./StartedWiderMode";
 import { useAssetUrlRefresh, useAssetUrls, useAssetUrlState } from "../../assets/assetUrls";
 import { AttachmentImage } from "../media/AttachmentImage";
 import { MediaVideoPlayer } from "../media/MediaVideoPlayer";
@@ -1135,6 +1136,7 @@ function UserTimelineRow({
         floatActions ? "flex-wrap" : "shrink-0",
       )}
     >
+      {ctx.threadRef && <StartedWiderMode threadRef={ctx.threadRef} messageId={row.message.id} />}
       <SharedTooltipTrigger
         render={<p className="text-muted-foreground text-xs tabular-nums" />}
         label={formatChatTimestampTooltip(row.message.createdAt, ctx.timestampFormat, m)}
