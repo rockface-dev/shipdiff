@@ -50,6 +50,7 @@ import {
 } from "@pierre/diffs/edit";
 import { EditProvider, File, Virtualizer } from "@pierre/diffs/react";
 import { DiffWorkerPoolProvider } from "../DiffWorkerPoolProvider";
+import { keepLineEndings } from "./mixedLineEndings";
 import { useEditableAfterHighlight } from "./useEditableAfterHighlight";
 import { useFilesystemReadAccess } from "~/state/filesystem";
 import {
@@ -1352,7 +1353,9 @@ function EditableFileSurface({
       editor.getEditState()?.document?.clearHistory();
       return;
     }
-    const nextContents = atBaseline ? externalFile.contents : file.contents;
+    const nextContents = atBaseline
+      ? externalFile.contents
+      : keepLineEndings(externalFile.contents, file.contents);
     if (nextContents === getProjectFileContents(environmentId, cwd, relativePath)) return;
     setEditedContents(nextContents);
     setProjectFileQueryData(environmentId, cwd, relativePath, nextContents, contents);
