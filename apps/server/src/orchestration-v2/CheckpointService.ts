@@ -37,6 +37,7 @@ import * as Semaphore from "effect/Semaphore";
 import { isGitImport, parseTurnDiffFilesFromNumstat } from "../checkpointing/Diffs.ts";
 import type { CheckpointStoreError } from "../checkpointing/Errors.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
+import { turnEndRef } from "../checkpointing/commitsSinceTurn.ts";
 import type { BeforeTurn } from "../checkpointing/restoreBeforeTurn.ts";
 import { makeCaptureTurnStart } from "../checkpointing/turnStart.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -1686,6 +1687,16 @@ export const layer: Layer.Layer<
         Effect.gen(function* () {
           const marks = yield* Effect.forEach(input.checkpoints, (checkpoint) =>
             refusedStartRefFor(checkpoint.scopeId, checkpoint.ordinalWithinScope),
+          );
+          // The same rewind can be asked again, and then has to know what these turns changed.
+          yield* Effect.forEach(input.checkpoints, ({ ref }) =>
+            checkpointStore
+              .copyCheckpointRef({
+                cwd: input.scope.cwd,
+                fromCheckpointRef: ref,
+                toCheckpointRef: turnEndRef(ref),
+              })
+              .pipe(Effect.ignore({ log: true })),
           );
           yield* checkpointStore.deleteCheckpointRefs({
             cwd: input.scope.cwd,
