@@ -301,6 +301,8 @@ it("opens Edit on the first destination prompt and only offers a conversation re
   const onConfirm = vi.fn();
   const capturedAt = DateTime.makeUnsafe(CREATED_AT);
   const projection = {
+    runs: [],
+    providerTurns: [],
     checkpointScopes: [],
     checkpoints: [
       {
