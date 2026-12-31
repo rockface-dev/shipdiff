@@ -1,0 +1,108 @@
+diff --git a/lib/index.js b/lib/index.js
+index c5ca771..c145e14 100644
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -131,13 +131,92 @@ function transformGfmAutolinkLiterals(tree) {
+   findAndReplace(
+     tree,
+     [
+-      [/(https?:\/\/|www(?=\.))([-.\w]+)([^ \t\r\n]*)/gi, findUrl],
+-      [/(?<=^|\s|\p{P}|\p{S})([-.\w+]+)@([-\w]+(?:\.[-\w]+)+)/gu, findEmail]
++      [urls(), findUrl],
++      [emails(), findEmail]
+     ],
+     {ignore: ['link', 'linkReference']}
+   )
+ }
+ 
++/**
++ * Finds what `/(https?:\/\/|www(?=\.))([-.\w]+)([^ \t\r\n]*)/gi` finds and `findUrl` takes. Where it takes
++ * none, the pattern alone reads the rest of the word again from every `www.` and `http://` in it.
++ *
++ * @returns {RegExp}
++ */
++function urls() {
++  const begin = /https?:\/\/|www(?=\.)/gi
++  const domain = /[-.\w]+/y
++  const url = /(https?:\/\/|www(?=\.))([-.\w]+)([^ \t\r\n]*)/iy
++  const find = {
++    global: true,
++    lastIndex: 0,
++    /** @param {string} value */
++    exec(value) {
++      begin.lastIndex = find.lastIndex
++      let start = begin.exec(value)
++      for (; start; start = begin.exec(value)) {
++        if (!previous(start)) {
++          begin.lastIndex = start.index + 1
++          continue
++        }
++        domain.lastIndex = /^w/i.test(start[0]) ? start.index : begin.lastIndex
++        const name = domain.exec(value)
++        if (!name || !isCorrectDomain(name[0])) {
++          // The last two parts decide, so no `www.` before them does better.
++          const end = name ? name[0].lastIndexOf('.', name[0].lastIndexOf('.') - 1) : -1
++          begin.lastIndex = Math.max(start.index + 1, name ? name.index + end : 0)
++          continue
++        }
++        url.lastIndex = start.index
++        const match = url.exec(value)
++        find.lastIndex = url.lastIndex
++        return match
++      }
++      find.lastIndex = 0
++      return null
++    }
++  }
++  return /** @type {RegExp} */ (/** @type {unknown} */ (find))
++}
++
++/**
++ * Finds what `/(?<=^|\s|\p{P}|\p{S})([-.\w+]+)@([-\w]+(?:\.[-\w]+)+)/gu` finds, but goes from `@` to `@`:
++ * the pattern alone reads a run of dots, dashes or underscores again from each of them.
++ *
++ * @returns {RegExp}
++ */
++function emails() {
++  const email = /(?<=^|\s|\p{P}|\p{S})([-.\w+]+)@([-\w]+(?:\.[-\w]+)+)/uy
++  const label = /[-\w]+(?:\.[-\w]+)+/y
++  const find = {
++    global: true,
++    lastIndex: 0,
++    /** @param {string} value */
++    exec(value) {
++      let at = value.indexOf('@', find.lastIndex)
++      for (; at !== -1; at = value.indexOf('@', at + 1)) {
++        label.lastIndex = at + 1
++        const found = label.exec(value)
++        // `findEmail` refuses such an ending, from wherever the address starts.
++        if (!found || /[-\d_]$/.test(found[0])) continue
++        let start = at
++        while (start > find.lastIndex && /[-.\w+]/.test(value[start - 1])) start--
++        for (; start < at; start++) {
++          email.lastIndex = start
++          const match = email.exec(value)
++          if (!match) continue
++          find.lastIndex = email.lastIndex
++          return match
++        }
++      }
++      find.lastIndex = 0
++      return null
++    }
++  }
++  return /** @type {RegExp} */ (/** @type {unknown} */ (find))
++}
++
+ /**
+  * @type {ReplaceFunction}
+  * @param {string} _
+@@ -239,7 +318,7 @@ function isCorrectDomain(domain) {
+  * @returns {[string, string | undefined]}
+  */
+ function splitUrl(url) {
+-  const trailExec = /[!"&'),.:;<>?\]}]+$/.exec(url)
++  const trailExec = /(?<![!"&'),.:;<>?\]}])[!"&'),.:;<>?\]}]+$/.exec(url)
+ 
+   if (!trailExec) {
+     return [url, undefined]

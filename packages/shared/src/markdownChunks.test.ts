@@ -97,7 +97,7 @@ describe("splitMarkdown", () => {
     expect(fence.pieces.map((piece) => piece.text)).toEqual(["Intro\n\n"]);
     const deep = ">".repeat(10_000);
     expect(() => splitMarkdown(deep)).not.toThrow();
-    expect(markdownFlowLineLookup(deep)(1)).toBeUndefined();
+    expect(markdownFlowLineLookup(deep)(1)).toBe("paragraph");
   });
 
   it("does not end nested code at the parse budget when the code goes on past it", () => {
