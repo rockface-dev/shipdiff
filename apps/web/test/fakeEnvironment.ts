@@ -249,6 +249,9 @@ export interface FakeThread {
   readonly deleted?: true;
   readonly id: ThreadId;
   readonly title: string;
+  readonly worktreePath?: string;
+  /** Defaults to main. Null is a plain folder's. */
+  readonly branch?: null;
   /** The request of `runtimeRequests` that the sidebar and a parent thread hear about. */
   readonly pendingRuntimeRequest?: OrchestrationV2ThreadShell["pendingRuntimeRequest"];
   /** Defaults to GPT-5.4 on Codex. */
@@ -310,8 +313,8 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     runtimeMode: "full-access",
     ...(thread.nextRuntimeMode ? { nextRuntimeMode: thread.nextRuntimeMode } : {}),
     interactionMode: "default",
-    branch: "main",
-    worktreePath: null,
+    branch: thread.branch === undefined ? "main" : null,
+    worktreePath: thread.worktreePath ?? null,
     activeProviderThreadId: thread.providerThreads?.[0]?.id ?? null,
     ...(thread.issues === undefined ? {} : { issues: thread.issues }),
     ...(thread.pullRequests === undefined ? {} : { pullRequests: thread.pullRequests }),
