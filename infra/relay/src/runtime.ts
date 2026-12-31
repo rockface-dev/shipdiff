@@ -48,6 +48,7 @@ import * as HeldHooks from "./hooks/HeldHooks.ts";
 import * as HookForwarder from "./hooks/HookForwarder.ts";
 import * as RelayHttpApi from "./http/Api.ts";
 import * as DocsPage from "./http/docsPage.ts";
+import { makeRefusedCallThinning } from "./http/refusedCalls.ts";
 import * as MobileTelemetry from "./mobileTelemetry/MobileTelemetry.ts";
 import * as Observability from "./observability.ts";
 import * as T3ChatAccounts from "./t3chat/T3ChatAccounts.ts";
@@ -169,6 +170,8 @@ export const makeRelayRoutes = <E, R>(layerApp: Layer.Layer<RelayHttpAppProvides
     RelayHttpApi.layerNotFoundRoute,
   );
 
+const thinRefusedCalls = makeRefusedCallThinning(); // Shared by every request in the isolate.
+
 export const makeRelayHttpEffect = <E, R>(layerApp: Layer.Layer<RelayHttpAppProvides, E, R>) =>
   makeRelayRoutes(layerApp).pipe(
     HttpRouter.toHttpEffect,
@@ -179,6 +182,7 @@ export const makeRelayHttpEffect = <E, R>(layerApp: Layer.Layer<RelayHttpAppProv
         Observability.withSchemaErrorSpanAttributes,
       ),
     ),
+    thinRefusedCalls,
   );
 
 export const runRelayCronPrune = Effect.partition(
