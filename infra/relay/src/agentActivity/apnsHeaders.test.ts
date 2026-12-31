@@ -33,7 +33,7 @@ const ALERT = { title: "Thread", body: "Input: Project" };
 describe("how long Apple keeps a message for a phone that is away", () => {
   it("a question lasts an hour, a result a quarter of one", () => {
     const notification = (phase?: RelayAgentAwarenessPhase) =>
-      lasts(notificationHeaders({ notification: { phase } }, NOW));
+      lasts(notificationHeaders({ sourceJobId: "job", notification: { phase } }, NOW));
     expect(notification("waiting_for_input")).toBe(HOUR);
     expect(notification("waiting_for_approval")).toBe(HOUR);
     expect(notification("completed")).toBe(15 * MINUTE);
@@ -46,7 +46,7 @@ describe("how long Apple keeps a message for a phone that is away", () => {
       kind: "live_activity_update" | "live_activity_end",
       alert: typeof ALERT | null,
       aggregate: ReturnType<typeof cardOf> | null,
-    ) => lasts(cardHeaders({ kind, alert, aggregate }, NOW));
+    ) => lasts(cardHeaders({ sourceJobId: "job", kind, alert, aggregate }, NOW));
     expect(card("live_activity_update", ALERT, cardOf("running", "waiting_for_input"))).toBe(HOUR);
     expect(card("live_activity_end", ALERT, cardOf("completed"))).toBe(15 * MINUTE);
     expect(card("live_activity_update", null, cardOf("running"))).toBe(10 * MINUTE);
@@ -60,6 +60,7 @@ describe("how long Apple keeps a message for a phone that is away", () => {
       lasts(
         cardHeaders(
           {
+            sourceJobId: "job",
             kind: "live_activity_update",
             alert: null,
             aggregate: {

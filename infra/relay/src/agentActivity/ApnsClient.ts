@@ -51,6 +51,8 @@ export interface ApnsDeliveryResult {
   readonly status: number;
   readonly reason?: string;
   readonly apnsId: string | null;
+  readonly retryAfter?: string | null;
+  readonly failure?: "unsigned" | "disconnected" | "not-taken" | "maybe-taken";
 }
 
 export class ApnsHttpRequestError extends Schema.TaggedError<ApnsHttpRequestError>()(
@@ -354,6 +356,7 @@ const make = Effect.gen(function* () {
       status: response.status,
       ...(reason === undefined ? {} : { reason }),
       apnsId: Option.getOrNull(Headers.get(response.headers, "apns-id")),
+      retryAfter: Option.getOrNull(Headers.get(response.headers, "retry-after")),
     };
   });
 
@@ -418,6 +421,7 @@ const make = Effect.gen(function* () {
         status: response.status,
         ...(reason === undefined ? {} : { reason }),
         apnsId: Option.getOrNull(Headers.get(response.headers, "apns-id")),
+        retryAfter: Option.getOrNull(Headers.get(response.headers, "retry-after")),
       };
     });
 
