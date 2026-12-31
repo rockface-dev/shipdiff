@@ -88,6 +88,7 @@ import {
   usageLimitRecoveryResetAt,
 } from "@t3tools/shared/orchestrationV2ThreadError";
 import { MAX_OVERDUE_ARM_MS } from "../orchestration-v2/usageLimitRecovery.ts";
+import { gateAnswer } from "./gateAnswer.ts";
 import { projectWasRemoved } from "./removedProject.ts";
 import {
   backgroundAgentsEnded,
@@ -1561,7 +1562,7 @@ export const layer = Layer.effect(
       );
     });
 
-    // Passed: exit 0. Skipped: any other exit. A string: the command could not finish.
+    // Passed: exit 0. Skipped: any other exit. A string: the command could not run or finish.
     const checkGate = Effect.fn("ScheduledTaskService.checkGate")(function* (
       task: ScheduledTask,
       script: string,
@@ -1617,7 +1618,7 @@ export const layer = Layer.effect(
       );
       if (Result.isFailure(result)) return `Gate script could not run: ${result.failure.message}`;
       if (result.success.timedOut) return `Gate script timed out after ${GATE_TIMEOUT}.`;
-      return result.success.code === 0 ? "passed" : "skipped";
+      return gateAnswer(result.success);
     });
 
     const runTask = Effect.fn("ScheduledTaskService.runTask")(function* (
