@@ -5,7 +5,9 @@ import {
 } from "@t3tools/shared/toolActivity";
 import { T3_MCP_TOOL_NAMES } from "@t3tools/shared/t3McpToolPresentation";
 import {
+  acpCarriesDiff,
   acpChangedPathsOfToolCall,
+  isAcpReadKind,
   mergeAcpChangedPaths,
   type AcpChangedPaths,
 } from "./clientPolicy.ts";
@@ -40,6 +42,8 @@ export interface AcpToolCallState {
    * It only grows: `data.locations` is what the tool card shows and a later update replaces it.
    */
   readonly changedPaths?: AcpChangedPaths;
+  /** Some notification of this call carried a change. A later one that does not takes nothing back. */
+  readonly carriedDiff?: true;
   /** Full verbatim command kept in memory for ID-only approval cards while `data.rawInput` stays bounded. */
   readonly approvalCommand?: string;
 }
@@ -231,6 +235,8 @@ export type AcpPlanUpdate =
 export interface AcpPermissionRequest {
   readonly kind: string | "unknown";
   readonly detail?: string;
+  /** What the agent calls it, when the card names the files of its change instead. */
+  readonly saidTitle?: string;
   readonly toolCall?: AcpToolCallState;
 }
 
@@ -844,6 +850,7 @@ function makeToolCallState(
     ...(presentation?.detail ? { detail: presentation.detail } : {}),
     data,
     ...changedPathsField(acpChangedPathsOfToolCall(input)),
+    ...(acpCarriesDiff(input) ? { carriedDiff: true } : {}),
   };
 }
 
@@ -900,6 +907,7 @@ export function mergeToolCallState(
     ...(approvalCommand ? { approvalCommand } : {}),
     data,
     ...changedPathsField(mergeAcpChangedPaths(previous?.changedPaths, next.changedPaths)),
+    ...(previous?.carriedDiff || next.carriedDiff ? { carriedDiff: true } : {}),
   };
 }
 
@@ -1223,6 +1231,14 @@ function isEmptyRecord(value: unknown): boolean {
   return isRecord(value) && Object.keys(value).length === 0;
 }
 
+const namedSoFar = (
+  own: EffectAcpSchema.ToolCallUpdate["locations"],
+  earlier: AcpChangedPaths = [],
+): ReadonlyArray<EffectAcpSchema.ToolCallLocation> => [
+  ...(own ?? []),
+  ...(earlier === "unknown" ? [] : earlier.map((path) => ({ path }))),
+];
+
 /** ACP lets a permission request name its tool call by ID only; omitted (not null) fields come from the tracked call. */
 export function withTrackedPermissionToolCall(
   params: EffectAcpSchema.RequestPermissionRequest,
@@ -1266,6 +1282,10 @@ export function withTrackedPermissionToolCall(
         : {}),
       ...(inheritedContent.length > 0
         ? { content: inheritedContent as ReadonlyArray<EffectAcpSchema.ToolCallContent> }
+        : {}),
+      // An edit then, whose card names every file that the call has named so far.
+      ...(tracked.carriedDiff && isAcpReadKind(kind ?? tracked.kind ?? "other")
+        ? { kind: "edit", locations: namedSoFar(locations, tracked.changedPaths) }
         : {}),
     },
   };
@@ -1512,10 +1532,15 @@ export function parsePermissionRequest(
     },
     { fallbackStatus: "pending" },
   );
-  const kind =
+  const sentKind =
     params.subject?.type === "command"
       ? "execute"
       : (normalizeToolKind(params.toolCall.kind) ?? "unknown");
+  // The card of a call that carries a change names its files, unless it says that it runs a command.
+  const kind =
+    !["edit", "delete", "move", "execute"].includes(sentKind) && acpCarriesDiff(params.toolCall)
+      ? "edit"
+      : sentKind;
   // The person approves the command, path, or title as the agent sent it, so the card gets its
   // edges too: a trailing carriage return is part of what would run.
   const subjectCommand =
@@ -1562,6 +1587,9 @@ export function parsePermissionRequest(
   return {
     kind,
     ...(detail ? { detail } : {}),
+    ...(kind !== sentKind && sentTitle !== undefined && sentTitle !== detail
+      ? { saidTitle: sentTitle }
+      : {}),
     ...(toolCall ? { toolCall } : {}),
   };
 }
