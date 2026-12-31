@@ -269,6 +269,11 @@ const traceRelayHttpRequest = Effect.fnUntraced(function* <E, R>(
 ) {
   const request = yield* HttpServerRequest.HttpServerRequest;
   const isHook = isRelayHookPath(request.url);
+  // Fork: a sender that switched its trace off starts one of ours, or its 5xx would be missing.
+  const isUnsampled = Option.exists(
+    HttpTraceContext.fromHeaders(request.headers),
+    (sender) => !sender.sampled,
+  );
   // The span sees a copy of the request without the caller's address or user agent: the edge
   // location above is enough to tell where users are. Hook URLs carry a secret token, so their
   // copy is redacted too, and a webhook sender's trace context is dropped so it cannot pick the
@@ -278,7 +283,9 @@ const traceRelayHttpRequest = Effect.fnUntraced(function* <E, R>(
     headers: Headers.removeMany(
       request.headers,
       Object.keys(request.headers).filter(
-        (name) => PRIVATE_REQUEST_HEADER.test(name) || (isHook && SENDER_TRACE_HEADER.test(name)),
+        (name) =>
+          PRIVATE_REQUEST_HEADER.test(name) ||
+          ((isHook || isUnsampled) && SENDER_TRACE_HEADER.test(name)),
       ),
     ),
     ...(isHook ? { url: redactRelayHookUrl(request.url) } : {}),
