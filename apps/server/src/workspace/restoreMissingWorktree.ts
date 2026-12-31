@@ -21,6 +21,7 @@ import { scratchFolderRoot } from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
 import { isWithinRoot } from "./KnownWorkspaces.ts";
+import { noteRebuiltBranch } from "./rebuiltBranch.ts";
 import { withWorkspaceLease } from "./workspaceLease.ts";
 import * as TaskFolders from "./TaskFolders.ts";
 import { TerminalCwdRecovery } from "../terminal/Manager.ts";
@@ -298,7 +299,7 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
   });
 
   const addCheckout = Effect.fn("restoreMissingWorktree.addCheckout")(function* (
-    input: { readonly cwd: string; readonly worktreePath: string; readonly branch: string },
+    input: Parameters<typeof addSavedCheckout>[1] & { readonly threadId: ThreadId },
     createWorktreeOptions: GitVcsDriver.CreateWorktreeOptions,
   ) {
     const { cwd, worktreePath, branch } = input;
@@ -332,15 +333,21 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
     if (base === null) {
       return yield* new WorktreeRecreateNoBaseError({ worktreePath, branch });
     }
-    yield* gitWorkflow.createWorktree(
-      {
-        cwd,
-        refName: base.refName,
-        newRefName: branch,
-        ...(base.baseRefName === undefined ? {} : { baseRefName: base.baseRefName }),
-        path: worktreePath,
-      },
-      createWorktreeOptions,
+    yield* Effect.ensuring(
+      gitWorkflow.createWorktree(
+        {
+          cwd,
+          refName: base.refName,
+          newRefName: branch,
+          ...(base.baseRefName === undefined ? {} : { baseRefName: base.baseRefName }),
+          path: worktreePath,
+        },
+        createWorktreeOptions,
+      ),
+      noteRebuiltBranch(
+        { fileSystem, path, stateDir: serverConfig.stateDir },
+        { ...input, base: base.baseRefName ?? base.refName },
+      ),
     );
   });
   const recreateMissingWorktree = Effect.fn("restoreMissingWorktree.recreate")(function* (
@@ -401,6 +408,7 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
               ),
               Effect.andThen(
                 recreateMissingWorktree({
+                  threadId: thread.id,
                   cwd: checkout.repositoryPath,
                   worktreePath: checkout.worktreePath,
                   branch,
@@ -479,7 +487,12 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
       });
       yield* (leftover ? clearLeftovers(worktreePath) : Effect.void).pipe(
         Effect.andThen(
-          recreateMissingWorktree({ cwd: project.workspaceRoot, worktreePath, branch }),
+          recreateMissingWorktree({
+            threadId: thread.id,
+            cwd: project.workspaceRoot,
+            worktreePath,
+            branch,
+          }),
         ),
         Effect.tapError(() => markRetainedCheckout(worktreePath)),
         Effect.mapError((cause) =>
