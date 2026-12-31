@@ -262,6 +262,11 @@ const make = Effect.gen(function* () {
       "relay.mobile_telemetry.project_id": projectId,
       "relay.mobile_telemetry.signal": signal,
     });
+    // The app sends no spans. Observe drops a batch answered with 403 and does not repeat it.
+    if (signal === "traces") {
+      yield* outcome("traces_not_accepted");
+      return errorResponse(403, "traces_not_accepted");
+    }
 
     const clientIp = request.headers["cf-connecting-ip"] ?? "unknown";
     if (!(yield* rateLimiter.allow(clientIp))) {

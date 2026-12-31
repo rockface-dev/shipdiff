@@ -285,14 +285,14 @@ describe("Spec: Account Deletion and Mobile Telemetry", () => {
         Story.External.setSourceMap(`android/ota/${UPDATE_ID}.map`, SOURCE_MAP),
         Story.External.setSourceMap(`ios/build/${BUILD_ID}.map`, SOURCE_MAP),
 
-        // 1. Routes metrics, traces, and logs to their respective Axiom datasets.
+        // 1. Routes metrics and logs to their respective Axiom datasets, and takes no traces.
         Story.Telemetry.send(PROJECT_ID, "metrics", { resourceMetrics: [] }),
         Story.ok(),
         Story.Telemetry.send(PROJECT_ID, "traces", { resourceMetrics: [] }),
-        Story.ok(),
+        Story.status(403),
         Story.Telemetry.send(PROJECT_ID, "logs", { resourceMetrics: [] }),
         Story.ok(),
-        Story.expect("forwarded all 3 OTLP signals to Axiom datasets", ({ ctx }) => {
+        Story.expect("forwarded metrics and logs to Axiom datasets", ({ ctx }) => {
           expect(
             ctx.http.axiomRequests.map((req) => ({
               url: req.url,
@@ -304,11 +304,6 @@ describe("Spec: Account Deletion and Mobile Telemetry", () => {
               url: "https://axiom.example.test/v1/metrics",
               authorization: "Bearer axiom-story-token",
               dataset: "mobile-metrics",
-            },
-            {
-              url: "https://axiom.example.test/v1/traces",
-              authorization: "Bearer axiom-story-token",
-              dataset: "mobile-traces",
             },
             {
               url: "https://axiom.example.test/v1/logs",
