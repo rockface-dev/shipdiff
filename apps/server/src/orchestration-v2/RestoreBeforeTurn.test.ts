@@ -945,6 +945,56 @@ const sendWithoutSnapshot = Effect.fnUntraced(function* (
   return turn;
 });
 
+it.live.each([
+  { name: "a checkpoint, with a snapshot of the message's start", at: "its end", found: true },
+  { name: "a checkpoint, without one", at: "its end", found: false },
+  { name: "a message's start", at: "the start", found: true },
+])("a file stays that the user saved while Git read the folder for $name", ({ at, found }) =>
+  withWorktree(({ cwd, repoDir, scope, git, write, files }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      // Git runs this when it reads the last file, so after it has read the others.
+      const save = `${repoDir}/../save.sh`;
+      yield* fs.writeFileString(
+        save,
+        `cat; [ -e "${save}.now" ] || exit 0; echo x >> "${save}.now"; echo "mine, late $(wc -l < "${save}.now")" > notes.txt; sleep 0.05\n`,
+      );
+      yield* git("config", "filter.save.clean", `sh "${save}"`);
+      /** What is on disk afterwards, which the snapshot does not have although its time is later. */
+      const saved = Effect.fnUntraced(function* (ref: string) {
+        yield* fs.remove(`${save}.now`);
+        const late = yield* fs.readFileString(`${cwd}/notes.txt`);
+        assert.match(late, /^mine, late/);
+        assert.notEqual(yield* git("show", `${ref}:notes.txt`), late);
+        const message = yield* git("log", "-1", "--format=%B", ref);
+        const capturedAt = Number(/^T3-Captured-At: (\d+)$/m.exec(message)?.[1]);
+        assert.isBelow(yield* changedAt(`${cwd}/notes.txt`), capturedAt);
+        return late.trim();
+      });
+      yield* write(".gitattributes", "z.txt filter=save\n");
+      yield* write("notes.txt", "turn 1\n");
+      yield* write("z.txt", "turn 1\n");
+      if (at === "its end") yield* fs.writeFileString(`${save}.now`, "");
+      const checkpoint = yield* capture(scope, 1);
+      let late = at === "its end" ? yield* saved(checkpoint.ref) : "";
+      if (at === "the start") {
+        yield* write("z.txt", "mine\n");
+        yield* fs.writeFileString(`${save}.now`, "");
+      }
+      const turn = yield* found ? send(scope, 2) : sendWithoutSnapshot(git, scope, 2);
+      if (at === "the start") {
+        late = yield* saved(yield* startRef(2));
+        assert.isAbove(yield* changedAt(`${cwd}/notes.txt`), turn.startedAt);
+      }
+      yield* write("two.txt", "turn 2\n");
+      yield* rewindTo(scope, 1, turn);
+      const after = yield* files;
+      assert.equal(after["notes.txt"], late);
+      assert.notProperty(after, "two.txt");
+    }),
+  ),
+);
+
 /** A folder with the submodules `lib` and `tööl box`. */
 const withLibraries = <A, E, R>(
   use: (at: {
