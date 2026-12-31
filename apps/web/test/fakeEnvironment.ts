@@ -298,7 +298,8 @@ export function threadWithHistory(
 const parentOf = (thread: FakeThread) => thread.sideChatOf ?? thread.providerSubagentOf;
 
 function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
-  const latest = thread.runs.at(-1);
+  // Like the server, which leaves a held run out.
+  const latest = thread.runs.findLast((run) => run.queueHeld !== true);
   const modelSelection = thread.modelSelection ?? MODEL;
   return {
     id: thread.id,
