@@ -216,6 +216,7 @@ function staleDateSeconds(state: RelayAgentActivityAggregateState, nowSeconds: n
   const expiresAtSeconds = Math.floor(aggregateExpiresAt(state) / 1_000);
   return expiresAtSeconds > staleAt ? expiresAtSeconds : staleAt;
 }
+export { staleDateSeconds };
 
 function notificationThreadId(notification: ApnsNotificationPayload): string {
   return notification.threadId.length > 0
@@ -278,11 +279,13 @@ export class ApnsClient extends Context.Service<
       readonly credentials: ApnsCredentials;
       readonly request: ApnsLiveActivityRequest;
       readonly issuedAtUnixSeconds: number;
+      readonly headers?: Readonly<Record<string, string>>;
     }) => Effect.Effect<ApnsDeliveryResult, ApnsError>;
     readonly sendPushNotificationRequest: (input: {
       readonly credentials: ApnsCredentials;
       readonly request: ApnsPushNotificationRequest;
       readonly issuedAtUnixSeconds: number;
+      readonly headers?: Readonly<Record<string, string>>;
     }) => Effect.Effect<ApnsDeliveryResult, ApnsError>;
   }
 >()("t3code-relay/agentActivity/ApnsClient") {}
@@ -309,6 +312,7 @@ const make = Effect.gen(function* () {
         "apns-priority": input.request.priority,
         "apns-push-type": "liveactivity",
         "apns-topic": `${input.credentials.bundleId}.push-type.liveactivity`,
+        ...input.headers,
       }),
       HttpClientRequest.bodyJson(input.request.payload),
       Effect.flatMap(httpClient.execute),
@@ -372,6 +376,7 @@ const make = Effect.gen(function* () {
           "apns-priority": input.request.priority,
           "apns-push-type": "alert",
           "apns-topic": input.credentials.bundleId,
+          ...input.headers,
         }),
         HttpClientRequest.bodyJson(input.request.payload),
         Effect.flatMap(httpClient.execute),

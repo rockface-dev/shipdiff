@@ -29,6 +29,7 @@ import {
 } from "./agentActivityPayloads.ts";
 import { makeAggregateState, statusForPhase } from "./agentActivityAggregate.ts";
 import * as Apns from "./ApnsClient.ts";
+import { cardHeaders, notificationHeaders } from "./apnsHeaders.ts";
 import { servedTarget } from "./apnsTargets.ts";
 import {
   ApnsDeliveryJobLiveActivityAggregateMissing,
@@ -786,6 +787,7 @@ const make = Effect.gen(function* () {
         credentials: credentialsForTarget(config.apns, deliveryTarget),
         request,
         issuedAtUnixSeconds: epochSeconds,
+        headers: cardHeaders({ ...input, aggregate, alert }, epochSeconds),
       })
       .pipe(
         Effect.catchTags({
@@ -932,6 +934,7 @@ const make = Effect.gen(function* () {
         credentials: credentialsForTarget(config.apns, deliveryTarget),
         request,
         issuedAtUnixSeconds: epochSeconds,
+        headers: notificationHeaders(input, epochSeconds),
       })
       .pipe(
         Effect.catchTags({
