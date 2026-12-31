@@ -1348,6 +1348,11 @@ function CheckoutGitActionsControl({
       },
     });
 
+    // Then what was left out is still for the next commit, as after a refused one.
+    const nothingCommitted =
+      result._tag === "Success" && result.value.commit.status === "skipped_no_changes";
+    if (nothingCommitted) createdBranch = result.value.branch.name;
+
     if (submittedSelection) {
       setFeatureCommitSelection((current) =>
         current === submittedSelection
@@ -1395,8 +1400,17 @@ function CheckoutGitActionsControl({
     const actionResult = result.value;
     if (actionResult.commit.status === "created") {
       failedCommits.delete(failedCommitKey);
+      // The files this commit left out would go with the next press of the quick action.
+      if (filePaths)
+        failedCommits.set(failedCommitKey, {
+          message: "",
+          excludedFiles: new Set(),
+          selectionBranch,
+          createdBranch: undefined,
+        });
       setExcludedFiles((current) => (current === excludedFiles ? new Set() : current));
     }
+    if (nothingCommitted) onFailed?.(submittedSelection ? createdBranch : undefined);
     const branchUpdate = resolveThreadBranchUpdate(actionResult);
     if (branchUpdate) branchFollower?.follow(branchUpdate.branch);
     const createdPullRequest = actionResult.pr.status === "created";
@@ -1414,7 +1428,7 @@ function CheckoutGitActionsControl({
       description: createdPullRequest ? null : (actionResult.toast.description ?? null),
       expiresAtMs: inlineSuccessExpiresAt(),
     });
-    return true;
+    return !nothingCommitted;
   }
 
   const continuePendingDefaultBranchAction = (featureBranch: boolean) => {
@@ -1475,6 +1489,20 @@ function CheckoutGitActionsControl({
     setIsEditingFiles(false);
   };
 
+  const openCommitDialog = () => {
+    const saved = failedCommits.get(failedCommitKey);
+    if (saved && !dialogCommitMessage && excludedFiles.size === 0) {
+      setDialogCommitMessage(saved.message);
+      setExcludedFiles(saved.excludedFiles);
+      setSelectionBranch(saved.selectionBranch);
+      setFeatureCommitSelection(
+        saved.createdBranch ? { createdBranch: saved.createdBranch } : null,
+      );
+    }
+    setIsEditingFiles(false);
+    setIsCommitDialogOpen(true);
+  };
+
   const runQuickAction = () => {
     if (quickAction.kind === "open_publish") {
       setIsPublishDialogOpen(true);
@@ -1530,6 +1558,11 @@ function CheckoutGitActionsControl({
       });
       return;
     }
+    // Files left out and a typed message are for a commit that the user looks at first.
+    if (quickAction.action?.startsWith("commit") && failedCommits.has(failedCommitKey)) {
+      openCommitDialog();
+      return;
+    }
     if (quickAction.action) {
       void runGitActionWithToast({ action: quickAction.action });
     }
@@ -1545,17 +1578,7 @@ function CheckoutGitActionsControl({
       void runGitActionWithToast({ action: "create_pr" });
       return;
     }
-    const saved = failedCommits.get(failedCommitKey);
-    if (saved && !dialogCommitMessage && excludedFiles.size === 0) {
-      setDialogCommitMessage(saved.message);
-      setExcludedFiles(saved.excludedFiles);
-      setSelectionBranch(saved.selectionBranch);
-      setFeatureCommitSelection(
-        saved.createdBranch ? { createdBranch: saved.createdBranch } : null,
-      );
-    }
-    setIsEditingFiles(false);
-    setIsCommitDialogOpen(true);
+    openCommitDialog();
   };
 
   const openChangedFileInEditor = (filePath: string) => {
