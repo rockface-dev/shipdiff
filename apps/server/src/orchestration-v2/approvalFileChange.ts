@@ -160,7 +160,13 @@ export function codexApprovalFileChange(
 ): { readonly fileChange?: ProviderApprovalFileChange } {
   return approvalOnDisk(
     approvalFileChange(() => (changes.length === 0 ? undefined : codexLines(changes))),
-    () => ({ touched: codexTouched(changes, grantRoot) }),
+    // Codex compares an edit with the file itself, when it writes.
+    () => ({
+      touched: codexTouched(changes, grantRoot),
+      moves: changes.flatMap(({ path: from, kind }) =>
+        kind.type === "update" && kind.move_path ? [{ from, to: kind.move_path }] : [],
+      ),
+    }),
     folders,
   );
 }
