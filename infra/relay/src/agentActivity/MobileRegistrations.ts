@@ -13,6 +13,7 @@ import * as Layer from "effect/Layer";
 import * as RelayConfiguration from "../Config.ts";
 import { servedRegistration } from "./apnsTargets.ts";
 import * as AgentActivityRows from "./AgentActivityRows.ts";
+import { forgetSurplusDevices } from "./deviceCap.ts";
 import * as Devices from "./Devices.ts";
 import * as LiveActivities from "./LiveActivities.ts";
 import * as AgentActivityPublisher from "./AgentActivityPublisher.ts";
@@ -64,6 +65,7 @@ const make = Effect.gen(function* () {
       });
       const registration = yield* servedRegistration(config.apns, input.payload);
       yield* devices.register({ userId: input.userId, registration });
+      yield* forgetSurplusDevices(config.apns, devices, { ...registration, userId: input.userId });
       yield* publisher
         .replayForLiveActivityRegistration({
           userId: input.userId,
