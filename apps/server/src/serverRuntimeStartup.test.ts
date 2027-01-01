@@ -4,7 +4,10 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   CommandId,
   EnvironmentId,
+  MessageId,
   ProjectId,
+  RunId,
+  ThreadId,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts/baseSchemas";
 import { GitCommandError } from "@t3tools/contracts/git";
@@ -30,9 +33,18 @@ import * as NetAddress from "effect/net/NetAddress";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
+import {
+  makeMessage,
+  makeRun,
+  makeThread,
+  messageUpdatedEvent,
+  runEvent,
+  threadCreatedEvent,
+} from "../testkit/PersistenceFixtures.ts";
 import * as ProviderTurnStartServiceTestkit from "../testkit/ProviderTurnStartFixtures.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
@@ -51,6 +63,9 @@ import * as Keybindings from "./keybindings.ts";
 import * as McpSessionRegistryTestkit from "./mcp/McpSessionRegistry.testkit.ts";
 import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
 import * as EffectOutbox from "./orchestration-v2/EffectOutbox.ts";
+import * as EffectWorker from "./orchestration-v2/EffectWorker.ts";
+import * as EventSink from "./orchestration-v2/EventSink.ts";
+import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ProviderAdapterRegistry from "./orchestration-v2/ProviderAdapterRegistry.ts";
@@ -1002,4 +1017,103 @@ it.effect("automatic pull only updates enabled, behind, clean default-branch che
     ).pipe(Effect.provide([git, workflow]));
     assert.deepStrictEqual(pulled, ["/inherited"]);
   }),
+);
+
+const STARTED = { createdBy: "system", creationSource: "server" } as const;
+it.effect.each([
+  { label: "an earlier start that nobody used", thread: STARTED, isNew: true },
+  { label: "a start whose thread failed", isNew: true },
+  {
+    label: "a thread that was used and deleted",
+    thread: STARTED,
+    used: true,
+    end: "thread",
+    isNew: false,
+  },
+  {
+    label: "a project that was used and deleted",
+    thread: STARTED,
+    used: true,
+    end: "project",
+    isNew: false,
+  },
+  { label: "a thread that was archived", thread: STARTED, end: "archive", isNew: false },
+  { label: "a message without a run", thread: STARTED, used: "message", isNew: false },
+  { label: "an older version", thread: { ...STARTED, historyOrigin: "v1_import" }, isNew: false },
+] as const)("the folder's project counts as new after $label: $isNew", (earlier) =>
+  Effect.gen(function* () {
+    const { isNew, thread, used, end } = earlier as {
+      readonly isNew: boolean;
+      readonly thread?: Parameters<typeof makeThread>[2];
+      readonly used?: true | "message";
+      readonly end?: "thread" | "project" | "archive";
+    };
+    const fs = yield* FileSystem.FileSystem;
+    const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-startup-again-" });
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const projects = yield* ProjectService.ProjectService;
+      const projectId = ProjectId.make("made-by-an-earlier-start");
+      const threadId = ThreadId.make("thread:first");
+      const now = yield* DateTime.now;
+      const commandId = CommandId.make(`earlier:${end}`);
+      yield* projects.create({
+        commandId: CommandId.make("earlier-start"),
+        projectId,
+        title: "earlier",
+        workspaceRoot: cwd,
+      });
+      const events = thread
+        ? [
+            threadCreatedEvent("thread", makeThread(threadId, now, { ...thread, projectId })),
+            ...(used
+              ? [
+                  messageUpdatedEvent(
+                    "message",
+                    makeMessage(threadId, MessageId.make("sent"), now, { role: "user" }),
+                  ),
+                ]
+              : []),
+            ...(used === true
+              ? [runEvent("run", "run.created", makeRun(threadId, RunId.make("run"), now))]
+              : []),
+          ]
+        : [];
+      if (events.length > 0) yield* (yield* EventSink.EventSinkV2).write({ events });
+      if (end === "project") yield* projects.delete({ commandId, projectId, force: true });
+      else if (end !== undefined) {
+        const type = end === "thread" ? "thread.delete" : "thread.archive";
+        yield* (yield* Orchestrator.OrchestratorV2).dispatch({ type, commandId, threadId });
+      }
+      yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain();
+      // What a deletion cleans up leaves only the thread's own row.
+      const left = yield* sql<{ readonly count: number }>`
+        SELECT (SELECT COUNT(*) FROM orchestration_v2_projection_runs)
+          + (SELECT COUNT(*) FROM orchestration_v2_projection_messages) AS count`;
+      assert.equal(left[0]?.count, used === "message" ? 1 : 0);
+
+      yield* Effect.gen(function* () {
+        const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
+        yield* startup.markHttpListening;
+        yield* startup.awaitCommandReady;
+      }).pipe(Effect.provide(ServerRuntimeStartup.layerWithOptions()));
+      const { events: said } = yield* (yield* ServerLifecycleEvents.ServerLifecycleEvents).snapshot;
+      const welcome = said.find((event) => event.type === "welcome");
+      assert.isTrue(welcome?.type === "welcome");
+      if (welcome?.type !== "welcome") return;
+      assert.equal(welcome.payload.bootstrapProjectId === projectId, end !== "project");
+      assert.equal(welcome.payload.bootstrapProjectCreated, isNew);
+      if (thread !== undefined && isNew) {
+        assert.equal(welcome.payload.bootstrapThreadId, threadId);
+        assert.isTrue(welcome.payload.bootstrapThreadCreated);
+      }
+      // The page tells one start from the next by it.
+      assert.isString(welcome.payload.startedAt);
+    }).pipe(
+      Effect.provide(
+        layerStartupDependencies({ cwd, config: { autoBootstrapProjectFromCwd: true } }),
+      ),
+      Effect.provideService(ServerActivation, Effect.never),
+    );
+  }).pipe(Effect.provide(NodeServices.layer)),
 );

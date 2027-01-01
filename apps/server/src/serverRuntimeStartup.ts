@@ -58,6 +58,7 @@ import * as SqlitePersistence from "./persistence/Sqlite.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as AgentAwarenessRelay from "./relay/AgentAwarenessRelay.ts";
 import * as HostResources from "./resourceTelemetry/HostResources.ts";
+import { neverUsed } from "./neverUsed.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as ServerSettings from "./serverSettings.ts";
 import { forkParked, forkParkedFiber } from "./serverActivation.ts";
@@ -230,8 +231,10 @@ const getAutoBootstrapThreadModelSelection = (): ModelSelection => ({
 interface AutoBootstrapWelcomeTargets {
   readonly bootstrapProjectId?: ProjectId;
   readonly bootstrapThreadId?: ThreadId;
-  // True when this start made the project or thread. The web first-run gate opens the Welcome
-  // page only for a workspace whose one project and thread it can prove are that new.
+  // The project: true while nobody has used the server, whichever start made it. The thread: true
+  // when this start made it, or an earlier one did and nobody has used the server since. The web
+  // first-run gate opens the Welcome page only for a workspace whose one project and thread it can
+  // prove are that new.
   readonly bootstrapProjectCreated?: boolean;
   readonly bootstrapThreadCreated?: boolean;
 }
@@ -380,7 +383,8 @@ const resolveAutoBootstrapWelcomeTargets = Effect.gen(function* () {
       );
     if (bootstrapped === undefined) return {} satisfies AutoBootstrapWelcomeTargets;
     const { project } = bootstrapped;
-    bootstrapProjectCreated = bootstrapped.created;
+    const unused = yield* neverUsed;
+    bootstrapProjectCreated = unused;
     const existingThreadId = yield* threads.findWelcomeThreadId(project.id);
     if (existingThreadId === null) {
       const serverSettings = yield* ServerSettings.ServerSettingsService;
@@ -425,6 +429,7 @@ const resolveAutoBootstrapWelcomeTargets = Effect.gen(function* () {
     } else {
       bootstrapProjectId = project.id;
       bootstrapThreadId = existingThreadId;
+      bootstrapThreadCreated = unused;
     }
   }
 
