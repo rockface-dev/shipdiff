@@ -30,6 +30,7 @@ import { writeTextToClipboard } from "../hooks/useCopyToClipboard";
 import { keepPicturesWithoutBytes, recordEveryPicture } from "../lib/keptPictures";
 import { NOT_CONTENT, sentContentOf } from "../lib/otherTabsDraft";
 import { WAITING_KEY_PREFIX as KEY_PREFIX } from "../lib/waitingDrafts";
+import { restoreTypedHere } from "../lib/windowDrafts";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 
 const KEEP_MS = 30 * 24 * 60 * 60_000;
@@ -836,6 +837,7 @@ export function restoreWaitingMessages(
   threadStateAtom: ThreadStateAtom,
   reloadMs = RELOAD_MS,
 ): void {
+  restoreTypedHere();
   followOtherTabs(threadStateAtom, reloadMs);
   // What was on its way ended with the page before.
   ownSends.clear();

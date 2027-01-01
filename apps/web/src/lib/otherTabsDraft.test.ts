@@ -58,6 +58,24 @@ it("keeps a text that another tab saved when this one drops its last setting", a
   expect(saved()?.prompt).toBe("typed there");
 });
 
+it("keeps a text that another tab saved when only a setting changes here", async () => {
+  const first = await openTab();
+  first.setPrompt(ref, "typed here");
+  await save();
+  const second = await openTab();
+  first.setRuntimeMode(ref, "approval-required");
+  await save();
+  expect(saved()).toMatchObject({ prompt: "typed here", runtimeMode: "approval-required" });
+  second.setPrompt(ref, "typed there");
+  await save();
+  first.setRuntimeMode(ref, "full-access");
+  await save();
+  expect(saved()?.prompt).toBe("typed there");
+  first.setPrompt(ref, "typed on here");
+  await save();
+  expect(saved()).toMatchObject({ prompt: "typed on here", runtimeMode: "full-access" });
+});
+
 it("takes its own sent text away, also with a picture that another tab added", async () => {
   const first = await openTab();
   first.setPrompt(ref, "begun here");

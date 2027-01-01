@@ -133,8 +133,14 @@ import {
   pictureWithoutBytes,
   recordEveryPicture,
 } from "./lib/keptPictures";
-import { keepOtherTabsText } from "./lib/otherTabsDraft";
+import { keepOtherTabsText, keepProjectsOfTexts } from "./lib/otherTabsDraft";
 import { createDeferredStorage, createMemoryStorage, mergeTabRecord } from "./lib/storage";
+import {
+  forgetTypedFor,
+  markCleared,
+  rememberTypedHere,
+  withoutWaitingText,
+} from "./lib/windowDrafts";
 import { getDefaultServerModel } from "./providerModels";
 import {
   replaceComposerContextReferences,
@@ -271,7 +277,13 @@ function mergeComposerDraftStates(
     baseline.draftsByThreadKey,
     composerDraftReadState?.draftsByThreadKey,
   );
-  return { ...merged, draftsByThreadKey };
+  return keepProjectsOfTexts(
+    { ...merged, draftsByThreadKey },
+    stored,
+    local,
+    baseline,
+    composerDraftReadState?.draftsByThreadKey,
+  );
 }
 
 function serializeComposerDraftState(value: StorageValue<ComposerPersistState>): string | null {
@@ -339,7 +351,9 @@ const composerDebouncedStorage = createDeferredStorage<StorageValue<ComposerPers
           composerDraftBaseStorage.setItem(name, text);
         } else {
           composerDraftImages.write(name, text, composerDraftPendingWrite.images);
+          const before = composerDraftLastWrite?.local ?? composerDraftLoadedState;
           composerDraftLastWrite = composerDraftPendingWrite;
+          rememberTypedHere(composerDraftLastWrite.local, before);
           for (const key of composerDraftPendingWrite.cleared) composerDraftClearedKeys.delete(key);
           confirmWrittenAttachments(composerDraftLastWrite.merged);
         }
@@ -3557,7 +3571,11 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             }
             movePendingKeys(threadKey, composerTargetKey(existing.promotedTo));
             return {
-              ...removeDraftThreadReferences(state, threadKey, existing.promotedTo),
+              ...removeDraftThreadReferences(
+                withoutWaitingText(state, threadKey, existing.promotedTo),
+                threadKey,
+                existing.promotedTo,
+              ),
               promotedDraftRedirects: {
                 ...state.promotedDraftRedirects,
                 [threadKey]: existing.promotedTo,
@@ -5195,6 +5213,7 @@ export function clearBackgroundDraftSubmissionByRef(threadRef: ScopedThreadRef):
 }
 
 export function clearComposerDraftsEnvironment(environmentId: EnvironmentId): void {
+  forgetTypedFor(environmentId);
   const removedThreadKeys = new Set<string>();
   useComposerDraftStore.setState((state) => {
     for (const [threadKey, draftThread] of Object.entries(state.draftThreadsByThreadKey)) {
@@ -5276,6 +5295,7 @@ export function clearComposerDraftsEnvironment(environmentId: EnvironmentId): vo
   clearComposerDraftHistoryWhere(removed);
   clearPendingKeysWhere(removed);
   composerDebouncedStorage.flush();
+  markCleared(environmentId);
 }
 
 export function useComposerThreadDraft(threadRef: ComposerThreadTarget): ComposerThreadDraftState {
