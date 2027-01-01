@@ -804,6 +804,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
           environment,
           ...welcomeBase,
           ...bootstrapTargets,
+          startedAt: DateTime.formatIso(yield* DateTime.now),
         },
       }),
     );

@@ -53,6 +53,7 @@ import { SharedTooltipProvider } from "../components/ui/shared-tooltip";
 import { AnchoredToastProvider, ToastProvider } from "../components/ui/toast";
 import { isElectron } from "../env";
 import { useClientSettings } from "../hooks/useSettings";
+import { useFollowStartFolder } from "../hooks/useFollowStartFolder";
 import {
   deriveLogicalProjectKeyFromSettings,
   derivePhysicalProjectKeyFromPath,
@@ -451,6 +452,11 @@ function EventRouter({
   useEffect(() => {
     handleWelcome(serverWelcome);
   }, [serverWelcome]);
+  useFollowStartFolder({
+    enabled: !skipInitialBootstrapNavigation,
+    pathname,
+    welcome: serverWelcome,
+  });
 
   return null;
 }
