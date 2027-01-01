@@ -15,6 +15,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
 import * as CheckoutCloner from "./CheckoutCloner.ts";
+import { checkoutHookFailure } from "./checkoutHookFailed.ts";
 import type * as GitVcsDriver from "./GitVcsDriver.ts";
 import { indexEntryStat, parseIndex, restatIndex, type IndexEntryStat } from "./gitIndexStat.ts";
 
@@ -72,7 +73,7 @@ export const runPostCheckoutHook = Effect.fn("runPostCheckoutHook")(function* (
     operation: "GitVcsDriver.createWorktree",
     command: "git worktree add",
     cwd: input.cwd,
-    detail: "git worktree add failed: the post-checkout hook failed",
+    detail: checkoutHookFailure(hook.exitCode),
     exitCode: hook.exitCode,
     stderrLength: hook.stderr.length,
   });

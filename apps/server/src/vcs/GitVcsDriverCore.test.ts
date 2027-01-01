@@ -813,7 +813,7 @@ it.effect.each([{ hookExitCode: 0, commonDirFailure: "none" }])(
         assert.equal(Result.isSuccess(created), hookExitCode === 0);
         if (Result.isFailure(created)) {
           assert.equal(created.failure.operation, "GitVcsDriver.createWorktree");
-          assert.equal(created.failure.detail, "git worktree add failed");
+          assert.include(created.failure.detail, "git worktree add failed");
           assert.equal(created.failure.exitCode, hookExitCode);
         }
         const metadataQueries = spawnedArgs.filter((args) => args.includes("--git-common-dir"));
