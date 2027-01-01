@@ -175,8 +175,8 @@ export interface VcsCheckpointOps {
   readonly prepareRestore?: (
     input: VcsPrepareRestoreInput,
   ) => Effect.Effect<VcsPreparedRestore | undefined>;
-  /** True when another process holds the folder's Git index lock. */
-  readonly isIndexLocked?: (cwd: string) => Effect.Effect<boolean>;
+  /** What to tell when another process holds the folder's Git index lock, or left it. */
+  readonly isIndexLocked?: (cwd: string) => Effect.Effect<string | false>;
   readonly restoreCheckpoint: (
     input: VcsRestoreCheckpointInput,
   ) => Effect.Effect<boolean, VcsError>;
