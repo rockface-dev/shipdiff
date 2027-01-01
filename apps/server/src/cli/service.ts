@@ -287,6 +287,10 @@ const serviceInstallCommand = Command.make("install", serviceReconcileFlags).pip
         }
         yield* Console.log(formatServiceChange(result));
         if (!result.previouslyInstalled) {
+          const pairCommand = yield* resolveHostCliHint("pair", flags.baseDir);
+          yield* Console.log(
+            `To open it on this machine, run \`${pairCommand}\` and open the pairing URL it prints.`,
+          );
           const upCommand = yield* resolveHostCliHint("up", flags.baseDir);
           yield* Console.log(`Run \`${upCommand}\` to choose how your other devices reach it.`);
         }
