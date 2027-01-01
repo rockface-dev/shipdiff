@@ -23,7 +23,8 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
-import { firstStart } from "../checkpointing/restoreBeforeTurn.ts";
+import { findRepositoriesLeft } from "../checkpointing/repositoriesLeft.ts";
+import { firstStart, type RestoredFolder } from "../checkpointing/restoreBeforeTurn.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import type * as ServerConfig from "../config.ts";
 import type * as ServerSettings from "../serverSettings.ts";
@@ -600,18 +601,26 @@ export const layer: Layer.Layer<
                 providerThreadTurns,
                 restoreFiles,
               });
+      // Such as a repository made in the folder since the thread began: no list above has it.
+      let alsoLeft: ReadonlyArray<string> = [];
       if (restoreFiles) {
+        const scopes = [scope, ...ownTargets];
+        const restored: Array<RestoredFolder> = [];
+        const beforeTurn = yield* firstStart(
+          context,
+          checkpoint,
+          projections.getThreadRecords(input.threadId, ["runs", "attempts"]),
+        );
         yield* checkpoints.restore({
           targets: restoreTargets,
-          scopes: [scope, ...ownTargets],
+          scopes,
           ...(input.requestId === undefined ? {} : { requestId: input.requestId }),
           ...(input.requestedAt === undefined ? {} : { requestedAt: input.requestedAt }),
-          beforeTurn: yield* firstStart(
-            context,
-            checkpoint,
-            projections.getThreadRecords(input.threadId, ["runs", "attempts"]),
-          ),
+          beforeTurn: { ...beforeTurn, onRestored: (folder) => restored.push(folder) },
         });
+        // Not before: until then, a server that stops puts back what it found.
+        const since = beforeTurn.startedAt;
+        alsoLeft = yield* findRepositoriesLeft({ restored, scopes, named: unrestorable, since });
       }
       // Lock against full-row thread writes that could restore the old native session after rollback.
       const committed = yield* threadCommands.withLock(
@@ -648,7 +657,7 @@ export const layer: Layer.Layer<
             );
           const events: Array<OrchestrationV2DomainEvent> = [];
           // First, so a client that sees the runs rolled back already knows what was left.
-          if (input.requestId !== undefined && unrestorable.length > 0) {
+          if (input.requestId !== undefined && unrestorable.length + alsoLeft.length > 0) {
             events.push(
               yield* makeEvent({
                 type: "thread.metadata-updated",
@@ -659,9 +668,10 @@ export const layer: Layer.Layer<
                   ...freshContext.thread,
                   rollbackUnrestored: {
                     requestId: input.requestId,
-                    repositories: unrestorable.map(
-                      (repository) => repository.label ?? path.basename(repository.cwd),
-                    ),
+                    repositories: [
+                      ...unrestorable.map(({ label, cwd }) => label ?? path.basename(cwd)),
+                      ...alsoLeft,
+                    ],
                   },
                   updatedAt: now,
                 },

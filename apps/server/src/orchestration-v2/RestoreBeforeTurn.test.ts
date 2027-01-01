@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Effect's FileSystem has no time of the last change.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -21,6 +22,7 @@ import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/provi
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -463,6 +465,42 @@ it.live.each([
         yield* service.execute({ ...rewind, restoreFiles: true });
         assert.deepEqual(yield* files, beforeMessage);
       }
+    }),
+  ),
+);
+
+it.live("a rewind that is cut off while it looks for repositories that stay is not undone", () =>
+  withWorktree(({ cwd, repoDir, scope, git, write, files }) =>
+    Effect.gen(function* () {
+      const checkpointId = CheckpointId.make("before-turn-checkpoint");
+      yield* write("vendor/b.txt", "theirs\n");
+      yield* git("init", "-b", "main", "vendor");
+      yield* pause;
+      const startedAt = yield* DateTime.now;
+      yield* pause;
+      yield* write("app.py", "turn\n");
+      yield* recordThread({ cwd, repoDir, scope }, checkpointId, startedAt, [
+        { startedAt, endedAt: startedAt, turn: "started" },
+      ]);
+      // Git waits for its rules from there until someone writes, and only the look asks for them.
+      const rules = `${cwd}/vendor/.git/info/exclude`;
+      yield* Effect.promise(() => NodeFSP.rm(rules, { force: true }));
+      NodeChildProcess.execFileSync("mkfifo", [rules]);
+
+      const service = yield* CheckpointRollbackService.CheckpointRollbackServiceV2;
+      const rewind = yield* service
+        .execute({ threadId, providerThreadId, checkpointId, scopeId, restoreFiles: true })
+        .pipe(Effect.forkChild);
+      // It opens only when there is a reader.
+      const flags = NodeFSP.constants.O_WRONLY | NodeFSP.constants.O_NONBLOCK;
+      const handles: Array<NodeFSP.FileHandle> = [];
+      const open = () => NodeFSP.open(rules, flags).then((handle) => handles.push(handle));
+      yield* Effect.promise(() => expect.poll(open, { timeout: 20_000 }).toBe(1));
+      yield* Fiber.interrupt(rewind);
+      yield* Effect.promise(() => handles[0]!.close());
+
+      assert.equal((yield* files)["app.py"], "start");
+      assert.notInclude(yield* git("for-each-ref"), "pre-rewind");
     }),
   ),
 );

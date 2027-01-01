@@ -21,6 +21,14 @@ import { changedOnlyByCommits } from "./commitsSinceTurn.ts";
 import { isAnyMadeOutsideTurns, type TurnTime } from "./madeOutsideTurns.ts";
 import { turnStartRef } from "./turnStart.ts";
 
+/** A folder that is back, and its submodules that came back with it. */
+export interface RestoredFolder {
+  readonly driver: VcsDriver.VcsDriver["Service"];
+  readonly cwd: string;
+  readonly excludePaths?: ReadonlyArray<string> | undefined;
+  readonly submodules: ReadonlyArray<string>;
+}
+
 export interface BeforeTurn {
   /** When the first turn that goes started, in epoch milliseconds. */
   readonly startedAt: number;
@@ -32,6 +40,8 @@ export interface BeforeTurn {
   readonly turns?: ReadonlyArray<TurnTime>;
   /** The folder as it is now. Without one, it is captured here. */
   readonly currentCheckpointRef?: CheckpointRef;
+  /** Told of each folder once it is back. */
+  readonly onRestored?: (folder: RestoredFolder) => void;
 }
 
 const operation = "CheckpointStore.restoreBeforeTurn";
@@ -137,7 +147,7 @@ const isListed = (blob: string) => /[^0]/.test(blob);
 /** For `update-index -z --index-info`. */
 const line = ({ mode, blob, path }: Omit<Entry, "blobBefore">) => `${mode} ${blob}\t${path}\0`;
 
-const foldersAbove = (path: string) =>
+export const foldersAbove = (path: string) =>
   Array.from(path.matchAll(/\//g), ({ index }) => path.slice(0, index));
 
 const changedAt = (info: NodeFS.Stats) => Math.max(info.mtimeMs, info.ctimeMs, info.birthtimeMs);
@@ -629,6 +639,12 @@ export const restoreBeforeTurn = Effect.fn("restoreBeforeTurn")(function* (
       restoreCheckpoint({ ...input, unreadableIn: current, ...target }).pipe(
         // Git may not list them from the folder any more.
         Effect.ensuring(Effect.forEach(target.submodules.keys(), cleanUp, { discard: true })),
+        Effect.tap(() => {
+          const submodules = Array.from(target.submodules.keys());
+          return Effect.sync(() =>
+            beforeTurn.onRestored?.({ driver, cwd, excludePaths, submodules }),
+          );
+        }),
       ),
     ),
     Effect.ensuring(cleanUp(cwd)),
