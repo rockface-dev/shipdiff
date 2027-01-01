@@ -4292,14 +4292,23 @@ describe("CursorAdapter", () => {
   );
 });
 
-const liveAgentOptions = (model: string, cwd: string, threadId: string, runtimeMode: RuntimeMode) =>
-  makeCursorAgentOptions({
+const liveAgentOptions = (
+  model: string,
+  cwd: string,
+  threadId: string,
+  runtimeMode: RuntimeMode,
+) => {
+  const options = makeCursorAgentOptions({
     apiKey: "synthetic-cursor-api-key",
     modelSelection: { instanceId: CURSOR_INSTANCE, model },
     runtimePolicy: { runtimeMode, interactionMode: "default", cwd },
     threadId: ThreadId.make(threadId),
     platform: "linux",
   });
+  // No sandbox choice: these runs execute no command, and a container may offer no sandbox.
+  const { sandboxOptions: _, ...local } = options.local ?? {};
+  return { ...options, local };
+};
 
 const liveCursorEnv = Effect.fn("CursorTest.liveEnv")(function* (prefix: string) {
   const fileSystem = yield* FileSystem.FileSystem;
