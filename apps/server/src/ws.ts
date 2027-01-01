@@ -94,6 +94,10 @@ import {
   ProjectWriteFileError,
   ProjectMutationError,
 } from "@t3tools/contracts/project";
+import {
+  PROJECT_THREADS_ELSEWHERE,
+  ProjectThreadsElsewhereError,
+} from "@t3tools/contracts/projectThreadsElsewhere";
 import { ProviderUploadFeedbackError } from "@t3tools/contracts/provider";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { ProviderSetupError } from "@t3tools/contracts/providerSetup";
@@ -322,6 +326,7 @@ import { linkCreatedPullRequest } from "./git/linkCreatedPullRequest.ts";
 import * as ReviewService from "./review/ReviewService.ts";
 import * as ProjectEnrichmentService from "./project/ProjectEnrichmentService.ts";
 import * as ProjectService from "./project/ProjectService.ts";
+import { readThreadsElsewhere } from "./project/threadsElsewhere.ts";
 import { threadWorkspaceRoot } from "./project/threadWorkspaceRoot.ts";
 import * as ManagedProjectFolders from "./project/ManagedProjectFolders.ts";
 import * as ThreadWorkspaceService from "./project/ThreadWorkspaceService.ts";
@@ -4827,6 +4832,18 @@ const layerWsRpc = (
                       cause._tag === "ProjectNotEmptyError" || cause._tag === "ProjectInvalidError"
                         ? cause.message
                         : "Failed to mutate project.",
+                    cause,
+                  }),
+              ),
+            ),
+          [PROJECT_THREADS_ELSEWHERE]: ({ projectId }) =>
+            readThreadsElsewhere(sql, projectId).pipe(
+              Effect.map((threads) => ({ threads })),
+              Effect.mapError(
+                (cause) =>
+                  new ProjectThreadsElsewhereError({
+                    projectId,
+                    message: "Failed to list the project's threads in other projects.",
                     cause,
                   }),
               ),

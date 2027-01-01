@@ -25,6 +25,7 @@ import * as Path from "effect/Path";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import { withCommandMetrics } from "../observability/Metrics.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
@@ -45,6 +46,7 @@ import { deletedProjectOverridePatch } from "../provider/ProjectSettingsOverride
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ProjectEnrichmentService from "./ProjectEnrichmentService.ts";
+import { readThreadsElsewhere } from "./threadsElsewhere.ts";
 import { makeIsWorktreeContainer } from "./worktreeContainer.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import {
@@ -79,6 +81,7 @@ export interface ProjectDeleteInput {
   readonly force?: boolean;
   readonly expectedThreadIds?: ReadonlyArray<ThreadId>;
   readonly snapshotSequence?: number;
+  readonly expectedThreadIdsElsewhere?: ReadonlyArray<ThreadId>;
 }
 
 export class ProjectNotFoundError extends Schema.TaggedError<ProjectNotFoundError>()(
@@ -125,6 +128,8 @@ export class ProjectInvalidError extends Schema.TaggedError<ProjectInvalidError>
     return this.message;
   }
 }
+
+const isProjectInvalidError = Schema.is(ProjectInvalidError);
 
 export class ProjectOperationError extends Schema.TaggedError<ProjectOperationError>()(
   "ProjectOperationError",
@@ -218,6 +223,7 @@ export const make = Effect.gen(function* () {
   const projectEnrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
   const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
   const threadProjections = yield* ProjectionStore.ProjectionStoreV2;
+  const sql = yield* SqlClient.SqlClient;
   const eventSink = yield* EventSink.EventSinkV2;
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const legacyImporter = yield* LegacyV1ThreadImporter.LegacyV1ThreadImporter;
@@ -941,6 +947,12 @@ export const make = Effect.gen(function* () {
     }
   });
 
+  const threadsSinceConfirmed = (projectId: ProjectId) =>
+    new ProjectInvalidError({
+      projectId,
+      detail: "The project has new threads since removal was confirmed. Review them and try again.",
+    });
+
   // Subagents in other projects, or started after removal listed this project's threads, go with
   // their parent as when it is deleted alone. They go first, so a retry finds the rest through
   // the parent. `claimed` starts as the listed threads, which have turns of their own. The caller
@@ -949,11 +961,20 @@ export const make = Effect.gen(function* () {
     input: ProjectDeleteInput,
     parentId: ThreadId,
     claimed: Set<ThreadId>,
-  ): Effect.fn.Return<void, Effect.Error<ReturnType<typeof deleteChildThread>>> {
+  ): Effect.fn.Return<
+    void,
+    Effect.Error<ReturnType<typeof deleteChildThread>> | ProjectInvalidError
+  > {
     for (const child of yield* threadProjections.listLiveNestedThreads(parentId)) {
       if (child.parentThreadId !== parentId || claimed.has(child.threadId)) continue;
       // A side chat the user moved out of a lost folder stays, with its own subagents.
       if (child.sideChat) continue;
+      // Handed over since the check below, so the person was never asked about it.
+      if (
+        child.projectId !== input.projectId &&
+        input.expectedThreadIdsElsewhere?.includes(child.threadId) === false
+      )
+        return yield* threadsSinceConfirmed(input.projectId);
       claimed.add(child.threadId);
       yield* threadCommands.withLock(
         child.threadId,
@@ -997,12 +1018,19 @@ export const make = Effect.gen(function* () {
             ),
           );
         if (sequence > input.snapshotSequence) {
-          return yield* new ProjectInvalidError({
-            projectId,
-            detail:
-              "The project has new threads since removal was confirmed. Review them and try again.",
-          });
+          return yield* threadsSinceConfirmed(projectId);
         }
+      }
+    }
+    if (input.expectedThreadIdsElsewhere !== undefined) {
+      const expected = new Set(input.expectedThreadIdsElsewhere);
+      const elsewhere = yield* readThreadsElsewhere(sql, projectId).pipe(
+        Effect.mapError(
+          (cause) => new ProjectOperationError({ operation: "list-threads", projectId, cause }),
+        ),
+      );
+      if (elsewhere.some(({ threadId }) => !expected.has(threadId))) {
+        return yield* threadsSinceConfirmed(projectId);
       }
     }
     const claimed = new Set(projectThreads.map((thread) => thread.id));
@@ -1023,9 +1051,10 @@ export const make = Effect.gen(function* () {
             ),
           )
           .pipe(
-            Effect.mapError(
-              (cause) =>
-                new ProjectOperationError({ operation: "delete-thread", projectId, cause }),
+            Effect.mapError((cause) =>
+              isProjectInvalidError(cause)
+                ? cause
+                : new ProjectOperationError({ operation: "delete-thread", projectId, cause }),
             ),
           ),
       { concurrency: 1, discard: true },

@@ -129,23 +129,32 @@ export function deletedTaskLines(threads: ReadonlyArray<ScopedThreadRef>, m: M):
   ];
 }
 
-/** The same for removed projects, whose threads are deleted, also those this page never loaded. */
+/**
+ * The same for removed projects, whose threads are deleted, also those this page never loaded.
+ * `elsewhere` are the threads in other projects that go with them.
+ */
 export function deletedProjectTaskLines(
   projects: ReadonlyArray<{ readonly environmentId: EnvironmentId; readonly id: ProjectId }>,
+  elsewhere: ReadonlyArray<ScopedThreadRef>,
   m: M,
 ): string[] {
+  const keysElsewhere = new Set(elsewhere.map(scopedThreadKey));
   const isRemoved = (environmentId: EnvironmentId, projectId: ProjectId | null) =>
     projects.some((project) => project.environmentId === environmentId && project.id === projectId);
   return [
     ...stoppedProgramLines(
       readThreadShells()
         .filter((thread) => isRemoved(thread.environmentId, thread.projectId))
-        .map((thread) => scopeThreadRef(thread.environmentId, thread.id)),
+        .map((thread) => scopeThreadRef(thread.environmentId, thread.id))
+        .concat(elsewhere),
       m,
     ),
     ...taskLines(
       projects.map((project) => project.environmentId),
-      (environmentId, task) => task.threadId !== null && isRemoved(environmentId, task.projectId),
+      (environmentId, { threadId, projectId }) =>
+        threadId !== null &&
+        (isRemoved(environmentId, projectId) ||
+          keysElsewhere.has(scopedThreadKey(scopeThreadRef(environmentId, threadId)))),
       m,
     ),
   ];

@@ -6,7 +6,7 @@ import { Button } from "../../components/ui/Button";
 import { ProjectFavicon } from "../../components/ProjectFavicon";
 import * as Dialog from "../../components/ui/Dialog";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
-import { planProjectRemoval } from "@t3tools/client-runtime/state/projects";
+import { planProjectRemoval, readThreadsElsewhere } from "@t3tools/client-runtime/state/projects";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -63,6 +63,7 @@ export function SettingsProjectOverviewRouteScreen() {
   const startRemoval = () => {
     if (removalPending.current) return false;
     removalPending.current = true;
+    setIsRemoving(true);
     return true;
   };
   const finishRemoval = () => {
@@ -123,7 +124,6 @@ export function SettingsProjectOverviewRouteScreen() {
             environments={selectedTargets}
             hasOtherMembers={members.length < (group?.members.length ?? 0)}
             isRemoving={isRemoving}
-            setIsRemoving={setIsRemoving}
             startRemoval={startRemoval}
             finishRemoval={finishRemoval}
             projectKey={selectedProjectKey}
@@ -143,7 +143,6 @@ function ProjectOverviewContent(props: {
   readonly environments: readonly SettingsTarget[];
   readonly hasOtherMembers: boolean;
   readonly isRemoving: boolean;
-  readonly setIsRemoving: (isRemoving: boolean) => void;
   readonly startRemoval: () => boolean;
   readonly finishRemoval: () => void;
   readonly projectKey: string | null;
@@ -151,7 +150,7 @@ function ProjectOverviewContent(props: {
 }) {
   const m = useMessages();
   const gt = useGT();
-  const { isRemoving, setIsRemoving, startRemoval, finishRemoval } = props;
+  const { isRemoving, startRemoval, finishRemoval } = props;
   const representative = props.members[0]!;
   const displayName = deriveProjectGroupLabel({
     groupKey: props.group.key,
@@ -166,6 +165,9 @@ function ProjectOverviewContent(props: {
     removableEnvironments.has(member.environmentId),
   );
   const deleteProject = useAtomCommand(projectEnvironment.delete, { reportFailure: false });
+  const readElsewhere = useAtomCommand(projectEnvironment.threadsElsewhere, {
+    reportFailure: false,
+  });
   const updateProject = useAtomCommand(projectEnvironment.update, {
     label: "project name update",
     reportFailure: true,
@@ -238,9 +240,11 @@ function ProjectOverviewContent(props: {
     return false;
   };
 
-  const removeMembers = (members: readonly EnvironmentProject[]) => {
+  const removeMembers = async (members: readonly EnvironmentProject[]) => {
     if (!checkRemovalAccess(members) || !startRemoval()) return;
     const projectKey = props.projectKey;
+    const serverConfigs = appAtomRegistry.get(environmentServerConfigsAtom);
+    const elsewhere = await readThreadsElsewhere(members, serverConfigs, readElsewhere);
     const threads = appAtomRegistry.get(environmentThreadShells.threadShellsAtom);
     const plan = planProjectRemoval(
       {
@@ -255,7 +259,8 @@ function ProjectOverviewContent(props: {
         checkouts: allMembers,
         displayName,
         threads,
-        serverConfigs: appAtomRegistry.get(environmentServerConfigsAtom),
+        serverConfigs,
+        elsewhere,
         unloadedThreadCount: readUnloadedThreadCount(members, threads),
         snapshotSequence: (environmentId) =>
           shellSnapshotSequence(
@@ -272,7 +277,6 @@ function ProjectOverviewContent(props: {
       onCancel: finishRemoval,
       onConfirm: () => {
         void (async () => {
-          setIsRemoving(true);
           if (!checkRemovalAccess(members)) return;
           const removed: EnvironmentProject[] = [];
           const deleteMembers = async () => {
@@ -465,7 +469,7 @@ function ProjectOverviewContent(props: {
                 <RemoveCheckoutAction
                   member={member}
                   disabled={isRemoving}
-                  onPress={() => removeMembers([member])}
+                  onPress={() => void removeMembers([member])}
                 />
               ) : null}
             </View>
@@ -513,7 +517,7 @@ function ProjectOverviewContent(props: {
           tone="danger"
           disabled={!canRemoveGroup || isRemoving}
           loading={isRemoving}
-          onPress={() => removeMembers(props.members)}
+          onPress={() => void removeMembers(props.members)}
         />
       </SettingsSection>
     </>

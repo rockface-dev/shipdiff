@@ -5,7 +5,7 @@ import {
   pickableProjectGroups,
   type ProjectGroup,
 } from "@t3tools/client-runtime/state/project-grouping";
-import { planProjectRemoval } from "@t3tools/client-runtime/state/projects";
+import { planProjectRemoval, readThreadsElsewhere } from "@t3tools/client-runtime/state/projects";
 import {
   runAtomCommand,
   squashAtomCommandFailure,
@@ -19,7 +19,7 @@ import {
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import * as Atom from "effect/reactivity/Atom";
 import { msg, plural, part } from "gt-i18n";
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { useNavigation, useRoute } from "nitro-ui-navigation";
 import type { StackNavigationProp } from "nitro-ui-navigation";
 
@@ -32,6 +32,7 @@ import { appAtomRegistry } from "../../state/registry.ts";
 import { environmentSession, sessionHasScope } from "../../state/server.ts";
 import { environmentServerConfigsAtom } from "../../state/threadList.ts";
 import { environmentThreadShells, readUnloadedThreadCount } from "../../state/threads.ts";
+import { ActivityIndicator } from "../../ui/ActivityIndicator.tsx";
 import { ContextMenu } from "../../ui/ContextMenu.tsx";
 import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
 import { SwipeActions } from "../../ui/SwipeActions.tsx";
@@ -46,6 +47,7 @@ import {
   TextBlock,
   ToggleRow,
 } from "./controls.tsx";
+import type { RowQuestion } from "./confirmRow.logic.ts";
 import { ProjectRepositoriesSection } from "./ProjectRepositoriesSection.tsx";
 
 type Navigation = StackNavigationProp<SettingsRoutes & AddProjectRoutes>;
@@ -73,13 +75,22 @@ const removableEnvironmentIdsAtom = Atom.make(
     ),
 ).pipe(Atom.withLabel("nitro:removable-project-environments"));
 
-function planRemoval(
+type Removal = ReturnType<typeof planProjectRemoval<EnvironmentThreadShell>>;
+
+/** Asks the servers what goes in other projects, then plans with the threads held by then. */
+async function planRemoval(
   group: ProjectGroup<EnvironmentProject>,
   targets: ReadonlyArray<EnvironmentProject>,
-  presentations: Presentations,
-  threads: ReadonlyArray<EnvironmentThreadShell>,
   m: MessageResolver,
-) {
+): Promise<Removal> {
+  const serverConfigs = appAtomRegistry.get(environmentServerConfigsAtom);
+  const elsewhere = await readThreadsElsewhere(targets, serverConfigs, (target) =>
+    runAtomCommand(appAtomRegistry, projectEnvironment.threadsElsewhere, target, {
+      reportFailure: false,
+    }),
+  );
+  const presentations = appAtomRegistry.get(environmentPresentations.presentationsAtom);
+  const threads = appAtomRegistry.get(environmentThreadShells.threadShellsAtom);
   const members = group.members.map((member) => member.project);
   return planProjectRemoval(
     {
@@ -96,7 +107,8 @@ function planRemoval(
         members,
       }),
       threads,
-      serverConfigs: appAtomRegistry.get(environmentServerConfigsAtom),
+      elsewhere,
+      serverConfigs,
       unloadedThreadCount: readUnloadedThreadCount(targets, threads),
       snapshotSequence: (environmentId) =>
         shellSnapshotSequence(appAtomRegistry.get(environmentShell.stateValueAtom(environmentId))),
@@ -107,7 +119,7 @@ function planRemoval(
 
 /** Runs `deleteAll`, then moves the unsent chats of the checkouts it removed, even if it stopped early. */
 async function removeMembers(
-  removal: ReturnType<typeof planRemoval>,
+  removal: Removal,
   deleteAll: (
     deleteMember: (member: EnvironmentProject) => Promise<AtomCommandResult<unknown, unknown>>,
   ) => Promise<boolean>,
@@ -131,20 +143,18 @@ async function removeMembers(
   return allRemoved;
 }
 
-let removing = false;
+/** The project that is being removed, from the tap on: its servers are asked before the person is. */
+const removingKeyAtom = Atom.make<string | null>(null).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("nitro:removing-project"),
+);
 
 async function confirmRemoveProject(group: ProjectGroup<EnvironmentProject>): Promise<boolean> {
-  if (removing) return false;
+  if (appAtomRegistry.get(removingKeyAtom) !== null) return false;
   const members = group.members.map((member) => member.project);
-  const removal = planRemoval(
-    group,
-    members,
-    appAtomRegistry.get(environmentPresentations.presentationsAtom),
-    appAtomRegistry.get(environmentThreadShells.threadShellsAtom),
-    mNow,
-  );
-  removing = true;
+  appAtomRegistry.set(removingKeyAtom, group.key);
   try {
+    const removal = await planRemoval(group, members, mNow);
     const confirmed = await confirmAlert({
       title: mNow(msg("Remove project")),
       message: removal.confirmationMessage,
@@ -176,7 +186,7 @@ async function confirmRemoveProject(group: ProjectGroup<EnvironmentProject>): Pr
       return true;
     });
   } finally {
-    removing = false;
+    appAtomRegistry.set(removingKeyAtom, null);
   }
 }
 
@@ -186,6 +196,7 @@ export function ProjectsScreen() {
   const theme = useTheme();
   const groups = useAtomValue(projectGroupsAtom);
   const removableEnvironmentIds = useAtomValue(removableEnvironmentIdsAtom);
+  const removingKey = useAtomValue(removingKeyAtom);
   const open = pickableProjectGroups(groups);
   const archived = groups.filter((group) => group.archived);
   const row = (group: ProjectGroup<EnvironmentProject>) => {
@@ -197,6 +208,8 @@ export function ProjectsScreen() {
         subtitle={checkoutCount(group.members.length, m)}
         {...(group.offline ? { detail: m(msg({ context: "connection status" })`Offline`) } : {})}
         chevron
+        disabled={group.key === removingKey}
+        accessory={group.key === removingKey ? <ActivityIndicator /> : null}
         onPress={() => navigation.push("Project", { groupKey: group.key })}
       />
     );
@@ -215,6 +228,7 @@ export function ProjectsScreen() {
             title: m(msg("Remove")),
             accessibilityLabel: m(msg`Remove ${{ name: group.label }}`),
             tone: "danger",
+            fullSwipe: "close",
           },
         ]}
         onAction={() => confirmRemoveProject(group)}
@@ -284,7 +298,6 @@ function ProjectOverview(props: { readonly group: ProjectGroup<EnvironmentProjec
   const navigation = useNavigation<Navigation>();
   const m = useMessages();
   const presentations = useAtomValue(environmentPresentations.presentationsAtom);
-  const threads = useAtomValue(environmentThreadShells.threadShellsAtom);
   const members = props.group.members.map((member) => member.project);
   const displayName = deriveProjectGroupLabel({
     groupKey: props.group.key,
@@ -333,30 +346,26 @@ function ProjectOverview(props: { readonly group: ProjectGroup<EnvironmentProjec
         input: { projectId: member.id, ...input },
       }),
     );
-  const plan = (targets: ReadonlyArray<EnvironmentProject>) =>
-    planRemoval(props.group, targets, presentations, threads, m);
-  // The plan each row was armed with: later renders may hold threads its prompt never counted.
-  const armedRemovals = useRef(new Map<string, ReturnType<typeof plan>>());
-  const removalRow = (key: string, targets: ReadonlyArray<EnvironmentProject>) => {
-    const removal = plan(targets);
-    return {
-      confirmTitle: removal.confirmationMessage,
-      onArm: () => armedRemovals.current.set(key, removal),
-      onConfirm: () => {
-        const armed = armedRemovals.current.get(key) ?? removal;
-        void removeMembers(armed, (deleteMember) => runAll(targets, deleteMember)).then(
-          (removed) => {
-            if (!removed || targets.length !== members.length) return;
-            // goBack() closes whichever page is on top, and the user may have left this one.
-            const top = navigation.getState().routes.at(-1);
-            if (top?.name !== "Project") return;
-            const { groupKey } = top.params as SettingsRoutes["Project"];
-            if (groupKey === props.group.key) navigation.goBack();
-          },
-        );
-      },
-    };
-  };
+  // All of it is of the first tap: later renders may hold checkouts and threads nobody asked about.
+  const removalOf = (targets: ReadonlyArray<EnvironmentProject>) => ({
+    ask: async (): Promise<RowQuestion> => {
+      const removal = await planRemoval(props.group, targets, m);
+      return {
+        confirmTitle: removal.confirmationMessage,
+        onConfirm: () =>
+          void removeMembers(removal, (deleteMember) => runAll(targets, deleteMember)).then(
+            (removed) => {
+              if (!removed || !removal.isWholeGroup) return;
+              // goBack() closes whichever page is on top, and the user may have left this one.
+              const top = navigation.getState().routes.at(-1);
+              if (top?.name !== "Project") return;
+              const { groupKey } = top.params as SettingsRoutes["Project"];
+              if (groupKey === props.group.key) navigation.goBack();
+            },
+          ),
+      };
+    },
+  });
   const trimmed = name.trim();
   const offline = members.find((member) => member.offline);
 
@@ -424,7 +433,7 @@ function ProjectOverview(props: { readonly group: ProjectGroup<EnvironmentProjec
                   title={m(msg("Remove checkout"))}
                   destructive
                   disabled={pending || !connected(member)}
-                  {...removalRow(`${member.environmentId}:${member.id}`, [member])}
+                  {...removalOf([member])}
                 />,
               ]
             : []),
@@ -447,7 +456,7 @@ function ProjectOverview(props: { readonly group: ProjectGroup<EnvironmentProjec
           title={m(msg("Remove project"))}
           destructive
           disabled={pending || !members.every(connected)}
-          {...removalRow("project", members)}
+          {...removalOf(members)}
         />
       </GroupedSection>
       {error === null ? null : <Note tone="danger">{error}</Note>}

@@ -265,6 +265,8 @@ export const ProjectMutation = Schema.Union([
     expectedThreadIds: Schema.optional(Schema.Array(ThreadId)),
     // The shell sequence those threads were read at: a thread changed after it was not confirmed.
     snapshotSequence: Schema.optional(NonNegativeInt),
+    // The threads in other projects the confirm counted: one more refuses the delete as well.
+    expectedThreadIdsElsewhere: Schema.optional(Schema.Array(ThreadId)),
   }),
 ]);
 export type ProjectMutation = typeof ProjectMutation.Type;
