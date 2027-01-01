@@ -3,6 +3,11 @@ import { isListedThreadLineage } from "@t3tools/contracts/orchestrationV2";
 
 import { removedProjectWorktreeLines } from "../worktreeDeletionNotes.ts";
 import type { EnvironmentProject, EnvironmentThreadShell } from "./models.ts";
+import {
+  removalMayReach,
+  type ProjectThreadsElsewhere,
+  threadsElsewhereNotes,
+} from "./threadsElsewhere.ts";
 import { mSource, msg, plural, part } from "gt-i18n";
 import type { M } from "gt-i18n";
 
@@ -17,7 +22,7 @@ export function planProjectRemoval<
     >;
     readonly groupMemberCount: number;
     readonly hasOtherMembers: boolean;
-    /** Every checkout of the project, `members` included; only `draftMoves` reads it. */
+    /** Every checkout of the project, `members` included. */
     readonly checkouts: ReadonlyArray<Pick<EnvironmentProject, "id" | "environmentId">>;
     readonly displayName: string;
     readonly threads: ReadonlyArray<Thread>;
@@ -26,6 +31,8 @@ export function planProjectRemoval<
     /** The shell sequence `threads` were read at, per environment. */
     readonly snapshotSequence?: (environmentId: EnvironmentId) => number | undefined;
     readonly serverConfigs?: Parameters<typeof removedProjectWorktreeLines>[1];
+    /** What the servers said goes in other projects, as `readThreadsElsewhere` answers. */
+    readonly elsewhere?: ReadonlyArray<ProjectThreadsElsewhere>;
   },
   resolve: M = mSource,
 ) {
@@ -43,6 +50,12 @@ export function planProjectRemoval<
   const singleMember = members.length === 1 ? members[0]! : null;
   const targetLabel = singleMember?.title ?? displayName;
   const worktreeLines = removedProjectWorktreeLines(members, options.serverConfigs, resolve);
+  const elsewhere = threadsElsewhereNotes(options.elsewhere ?? [], options.serverConfigs, resolve);
+  const othersUnaffected = !options.checkouts.some(
+    (checkout) =>
+      !memberKeys.has(`${checkout.environmentId}:${checkout.id}`) &&
+      removalMayReach(options.elsewhere ?? [], checkout),
+  );
   const confirmationMessage = [
     threadCount > 0
       ? targetKind === "checkout"
@@ -88,10 +101,13 @@ export function planProjectRemoval<
             msg("Any archived threads are deleted from T3 Code. Provider sessions are kept."),
           ),
         ]),
+    ...elsewhere.lines,
     ...worktreeLines,
     ...(!isWholeGroup || hasOtherMembers
-      ? [resolve(msg("Other entries in this grouped project are unaffected."))]
-      : worktreeLines.length === 0
+      ? othersUnaffected
+        ? [resolve(msg("Other entries in this grouped project are unaffected."))]
+        : []
+      : worktreeLines.length === 0 && !elsewhere.filesMayGo
         ? [resolve(msg("This removes only the project entries, not the files on disk."))]
         : []),
     resolve(msg("This action cannot be undone.")),
@@ -107,9 +123,17 @@ export function planProjectRemoval<
   /** What a member's delete sends so the server refuses threads this confirm did not count. */
   const confirmedThreads = (member: Pick<EnvironmentProject, "id" | "environmentId">) => {
     const snapshotSequence = sequences.get(member.environmentId);
+    const counted = options.elsewhere?.find(
+      (entry) => entry.environmentId === member.environmentId && entry.projectId === member.id,
+    )?.threads;
+    const alsoElsewhere =
+      counted !== undefined && typeof counted !== "string"
+        ? { expectedThreadIdsElsewhere: counted.map((thread) => thread.threadId) }
+        : {};
     return snapshotSequence === undefined
-      ? {}
+      ? alsoElsewhere
       : {
+          ...alsoElsewhere,
           expectedThreadIds: projectThreads.flatMap((thread) =>
             thread.environmentId === member.environmentId && thread.projectId === member.id
               ? [thread.id]

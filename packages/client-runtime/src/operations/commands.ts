@@ -108,6 +108,7 @@ export interface DeleteProjectInput extends CommandMetadata {
   readonly force?: boolean;
   readonly expectedThreadIds?: ReadonlyArray<ThreadId>;
   readonly snapshotSequence?: number;
+  readonly expectedThreadIdsElsewhere?: ReadonlyArray<ThreadId>;
 }
 
 export interface ThreadCommandInput extends CommandMetadata {
@@ -602,6 +603,7 @@ const mutateProject = Effect.fn("EnvironmentCommands.mutateProject")(function* (
         readonly force?: boolean;
         readonly expectedThreadIds?: ReadonlyArray<ThreadId>;
         readonly snapshotSequence?: number;
+        readonly expectedThreadIdsElsewhere?: ReadonlyArray<ThreadId>;
       },
 ) {
   return yield* request(WS_METHODS.projectsMutate, mutation);
@@ -666,6 +668,9 @@ export const deleteProject = Effect.fn("EnvironmentCommands.deleteProject")(func
       ? {}
       : { expectedThreadIds: input.expectedThreadIds }),
     ...(input.snapshotSequence === undefined ? {} : { snapshotSequence: input.snapshotSequence }),
+    ...(input.expectedThreadIdsElsewhere === undefined
+      ? {}
+      : { expectedThreadIdsElsewhere: input.expectedThreadIdsElsewhere }),
   });
 });
 

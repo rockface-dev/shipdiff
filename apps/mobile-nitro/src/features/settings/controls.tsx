@@ -2,7 +2,7 @@ import { Platform } from "nitro-ui-core";
 import { msg, type Msg } from "gt-i18n";
 import type { ScopedSwitch } from "@t3tools/client-runtime/scoped-switch";
 import { plainTypedText } from "@t3tools/client-runtime/typed-text";
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { type RefreshControl, Text, TextInput, View } from "nitro-ui-renderer";
 
 import { useMessages } from "../../i18n/messages.ts";
@@ -17,6 +17,7 @@ import { Switch } from "../../ui/Switch.tsx";
 import { rem, useTextRoles } from "../../ui/typography.ts";
 import { useTheme } from "../../ui/theme.ts";
 import { alert } from "../../ui/uikit.ts";
+import { makeConfirmRow, type ConfirmRowState, type RowAction } from "./confirmRow.logic.ts";
 
 export const NOT_AVAILABLE_YET = msg("Not available yet");
 
@@ -282,27 +283,38 @@ export function ScopedToggleRow(props: {
 
 /**
  * A row for an action that changes or deletes something. alpha.17 has no alert host, so the first
- * tap arms it and the second runs it.
+ * tap arms it and the second runs it. With `ask`, the row arms once the promise has resolved.
  */
-export function ConfirmRow(props: {
-  readonly icon: string;
-  readonly title: string;
-  readonly confirmTitle: string;
-  readonly detail?: string;
-  readonly disabled?: boolean;
-  readonly destructive?: boolean;
-  /** Runs on the first tap, for an action that must confirm exactly what was shown then. */
-  readonly onArm?: () => void;
-  readonly onConfirm: () => void;
-}) {
+export function ConfirmRow(
+  props: {
+    readonly icon: string;
+    readonly title: string;
+    readonly detail?: string;
+    readonly disabled?: boolean;
+    readonly destructive?: boolean;
+  } & RowAction,
+) {
   const theme = useTheme();
   const m = useMessages();
-  const [armed, setArmed] = useState(false);
-  if (props.disabled === true && armed) setArmed(false);
-  const iconTint =
-    props.disabled === true ? theme.tertiary : props.destructive ? theme.danger : theme.icon;
-  const textTint =
-    props.disabled === true ? theme.tertiary : props.destructive ? theme.danger : theme.foreground;
+  const isDisabled = props.disabled === true;
+  const [shown, setShown] = useState<ConfirmRowState>("idle");
+  const [row] = useState(() => makeConfirmRow(setShown));
+  // Disabling the row or leaving the page gives up its question, asked or awaited.
+  useEffect(() => {
+    if (isDisabled) row.cancel();
+    return row.cancel;
+  }, [row, isDisabled]);
+  const state = isDisabled ? "idle" : shown;
+  const question = typeof state === "string" ? null : state;
+  useEffect(() => {
+    if (question === null) return;
+    // The next animation frame comes after the one with the question is committed.
+    const frame = requestAnimationFrame(row.drawn);
+    return () => cancelAnimationFrame(frame);
+  }, [row, question]);
+  const isInert = isDisabled || state === "waiting";
+  const iconTint = isInert ? theme.tertiary : props.destructive ? theme.danger : theme.icon;
+  const textTint = isInert ? theme.tertiary : props.destructive ? theme.danger : theme.foreground;
   const content = (
     <View
       layout={{
@@ -316,10 +328,11 @@ export function ConfirmRow(props: {
     >
       <Icon name={props.icon} size={22} color={iconTint} />
       <Text fontSize={17} color={textTint} numberOfLines={0} layout={{ flex: 1 }}>
-        {armed ? props.confirmTitle : props.title}
+        {question?.confirmTitle ?? (state === "waiting" ? `${props.title}…` : props.title)}
       </Text>
-      {armed ? (
-        <Pressable onPress={() => setArmed(false)}>
+      {state === "waiting" ? <ActivityIndicator /> : null}
+      {state !== "idle" ? (
+        <Pressable onPress={row.cancel}>
           <Text fontSize={15} color={theme.secondary}>
             {m(msg("Cancel"))}
           </Text>
@@ -331,22 +344,8 @@ export function ConfirmRow(props: {
       )}
     </View>
   );
-  if (props.disabled === true) return content;
-  return (
-    <Pressable
-      onPress={() => {
-        if (!armed) {
-          props.onArm?.();
-          setArmed(true);
-          return;
-        }
-        setArmed(false);
-        props.onConfirm();
-      }}
-    >
-      {content}
-    </Pressable>
-  );
+  // Without a Pressable, so a finger that is down while the row waits cannot confirm.
+  return isInert ? content : <Pressable onPress={() => row.tap(props)}>{content}</Pressable>;
 }
 
 /** An action row; `busy` swaps its title for progress text and ignores taps. */

@@ -51,6 +51,7 @@ import {
   ChatGptHandoffInput,
   ChatGptHandoffState,
 } from "./providerSetup.ts";
+import { WsProjectThreadsElsewhereRpc } from "./projectThreadsElsewhere.ts";
 import * as Schema from "effect/Schema";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
@@ -3006,6 +3007,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsThreadsMoveWorkspaceRpc,
   WsProjectsWriteFileRpc,
   WsProjectsMutateRpc,
+  WsProjectThreadsElsewhereRpc,
   WsShellOpenInEditorRpc,
   WsFilesystemBrowseRpc,
   WsWorkspaceListFoldersRpc,

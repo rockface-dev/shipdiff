@@ -22,21 +22,30 @@ export const deletedThreadWorktreeNote = (keepWhen: WorktreeKeepWhen, keepsOwnEn
     ? WORKTREE_KEEP_WHEN[keepWhen].description
     : DELETED_THREAD_NOTES[keepWhen];
 
+/** What that rule does in one project. Null when it is off there. */
+export function projectWorktreeNote(
+  config: ServerConfig | undefined,
+  projectId: ProjectId,
+  resolve: M,
+): string | null {
+  if (config === undefined) return null;
+  const rules = resolveWorktreeCleanup(config.settings, projectId);
+  const { keepsOwnEnvFiles } = config.environment.capabilities;
+  return rules.worktreeOnDelete
+    ? resolve(deletedThreadWorktreeNote(rules.worktreeKeepWhen, keepsOwnEnvFiles === true))
+    : null;
+}
+
 /** What removing these projects deletes from the disk by that rule. Empty when it is off for all. */
 export function removedProjectWorktreeLines(
   members: ReadonlyArray<{ readonly id: ProjectId; readonly environmentId: EnvironmentId }>,
   serverConfigs: ReadonlyMap<EnvironmentId, ServerConfig> | undefined,
   resolve: M,
 ): string[] {
-  const notes = members.flatMap((member) => {
-    const config = serverConfigs?.get(member.environmentId);
-    if (config === undefined) return [];
-    const rules = resolveWorktreeCleanup(config.settings, member.id);
-    const { keepsOwnEnvFiles } = config.environment.capabilities;
-    return rules.worktreeOnDelete
-      ? [resolve(deletedThreadWorktreeNote(rules.worktreeKeepWhen, keepsOwnEnvFiles === true))]
-      : [];
-  });
+  const notes = members.flatMap(
+    (member) =>
+      projectWorktreeNote(serverConfigs?.get(member.environmentId), member.id, resolve) ?? [],
+  );
   return notes.length === 0
     ? []
     : [

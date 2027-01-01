@@ -1,8 +1,13 @@
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { planProjectRemoval } from "@t3tools/client-runtime/state/projects";
+import {
+  planProjectRemoval,
+  readThreadsElsewhere,
+  threadRefsElsewhere,
+} from "@t3tools/client-runtime/state/projects";
 import { mapAtomCommandResult, settlePromise } from "@t3tools/client-runtime/state/runtime";
 import { shellSnapshotSequence } from "@t3tools/client-runtime/state/shell";
 import { useGT, useMessages } from "gt-react";
+import { useRef } from "react";
 
 import { DraftId, useComposerDraftStore } from "../composerDraftStore";
 import { releaseProjectDraftUploads } from "../lib/composerDraftUploads";
@@ -15,6 +20,7 @@ import { projectEnvironment } from "../state/projects";
 import { deletedProjectTaskLines } from "../state/deletedTasks";
 import { environmentServerConfigsAtom } from "../state/server";
 import { environmentShell } from "../state/shell";
+import { useAtomCommand } from "../state/use-atom-command";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import {
   checkProjectAccess,
@@ -32,6 +38,12 @@ export function useRemoveProjectMembers() {
   const deleteProject = useOrchestrationCommand(projectEnvironment.delete, {
     reportFailure: false,
   });
+  // The question says it when this fails.
+  const readElsewhere = useAtomCommand(projectEnvironment.threadsElsewhere, {
+    reportFailure: false,
+    reportDefect: false,
+  });
+  const reading = useRef(false);
 
   return async (
     members: ReadonlyArray<SidebarProjectGroupMember>,
@@ -40,8 +52,16 @@ export function useRemoveProjectMembers() {
   ): Promise<boolean> => {
     if (checkProjectAccess(members, gt`Failed to remove project`, resolveMessage)) return false;
     const api = readLocalApi();
-    if (!api) return false;
+    // A second click while the server is asked would put the question twice.
+    if (!api || reading.current) return false;
 
+    reading.current = true;
+    const serverConfigs = appAtomRegistry.get(environmentServerConfigsAtom);
+    const elsewhere = await readThreadsElsewhere(members, serverConfigs, readElsewhere).finally(
+      () => {
+        reading.current = false;
+      },
+    );
     const hasOtherMembers = group.memberProjects.length < allMembers.length;
     const threads = readThreadShells();
     const { projectThreads, isWholeGroup, confirmationMessage, confirmedThreads, draftMoves } =
@@ -53,7 +73,8 @@ export function useRemoveProjectMembers() {
           checkouts: allMembers,
           displayName: group.displayName,
           threads,
-          serverConfigs: appAtomRegistry.get(environmentServerConfigsAtom),
+          serverConfigs,
+          elsewhere,
           unloadedThreadCount: readUnloadedThreadCount(members, threads),
           snapshotSequence: (environmentId) =>
             shellSnapshotSequence(
@@ -64,7 +85,10 @@ export function useRemoveProjectMembers() {
       );
     const confirmed = await settlePromise(() =>
       api.dialogs.confirm(
-        [confirmationMessage, ...deletedProjectTaskLines(members, resolveMessage)].join("\n"),
+        [
+          confirmationMessage,
+          ...deletedProjectTaskLines(members, threadRefsElsewhere(elsewhere), resolveMessage),
+        ].join("\n"),
         { variant: "destructive" },
       ),
     );

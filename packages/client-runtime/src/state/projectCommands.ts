@@ -3,6 +3,7 @@ import { type MarkedText, markedTextEnglish } from "../errors/translatable.ts";
 import { type EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import type { ProjectReadFileResult } from "@t3tools/contracts/project";
+import { PROJECT_THREADS_ELSEWHERE } from "@t3tools/contracts/projectThreadsElsewhere";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -207,6 +208,11 @@ export function createProjectEnvironmentAtoms<R, E>(
       execute: deleteProject,
       scheduler: projectScheduler,
       concurrency: projectConcurrency,
+    }),
+    // A command, so that every removal asks anew.
+    threadsElsewhere: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:projects:threads-elsewhere",
+      tag: PROJECT_THREADS_ELSEWHERE,
     }),
     // Finds or creates the environment's Scratch project and resolves once the
     // project is in the client store, since drafts key off its stored path.
