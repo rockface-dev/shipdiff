@@ -6,7 +6,12 @@ import { Button } from "../../components/ui/Button";
 import { ProjectFavicon } from "../../components/ProjectFavicon";
 import * as Dialog from "../../components/ui/Dialog";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
-import { planProjectRemoval, readThreadsElsewhere } from "@t3tools/client-runtime/state/projects";
+import { deletedProjectTaskLines } from "@t3tools/client-runtime/state/deleted-tasks";
+import {
+  planProjectRemoval,
+  readThreadsElsewhere,
+  threadRefsElsewhere,
+} from "@t3tools/client-runtime/state/projects";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -42,6 +47,7 @@ import {
   useEnvironmentsWithScope,
 } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { readListsForDeletion } from "../home/confirm-deletion";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
 import { ListActionRow as SettingsActionRow } from "../../components/ui/ListActionRow";
@@ -244,7 +250,10 @@ function ProjectOverviewContent(props: {
     if (!checkRemovalAccess(members) || !startRemoval()) return;
     const projectKey = props.projectKey;
     const serverConfigs = appAtomRegistry.get(environmentServerConfigsAtom);
-    const elsewhere = await readThreadsElsewhere(members, serverConfigs, readElsewhere);
+    const [elsewhere, lists] = await Promise.all([
+      readThreadsElsewhere(members, serverConfigs, readElsewhere),
+      readListsForDeletion(members.map((member) => member.environmentId)),
+    ]);
     const threads = appAtomRegistry.get(environmentThreadShells.threadShellsAtom);
     const plan = planProjectRemoval(
       {
@@ -271,7 +280,10 @@ function ProjectOverviewContent(props: {
     );
     Dialog.confirm({
       title: plan.targetKind === "checkout" ? gt`Remove checkout` : gt`Remove project`,
-      message: plan.confirmationMessage,
+      message: [
+        plan.confirmationMessage,
+        ...deletedProjectTaskLines(members, threadRefsElsewhere(elsewhere), lists, m),
+      ].join("\n"),
       confirmText: plan.targetKind === "checkout" ? gt`Remove checkout` : gt`Remove project`,
       destructive: true,
       onCancel: finishRemoval,

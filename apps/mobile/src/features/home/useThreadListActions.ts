@@ -44,6 +44,7 @@ import {
   threadDropLifecycle,
 } from "../threads/threadOrder";
 import { confirmArchive } from "./confirm-archive";
+import { confirmDeletion } from "./confirm-deletion";
 import { threadCanArchive } from "./threadArchive";
 import { resolveThreadTitleRename } from "../threads/thread-title-rename";
 import { useStableCallback } from "../../lib/useStableCallback";
@@ -276,7 +277,7 @@ function confirmThreadDeletion(
   const message = m(
     msg`“${{ title: thread.title }}” will be permanently deleted, including its terminal history.`,
   );
-  Dialog.confirm({
+  void confirmDeletion([thread], m, {
     title,
     message,
     confirmText: m(msg({ context: "verb, confirms deleting a thread" })`Delete`),
@@ -1668,7 +1669,7 @@ export function useThreadListActions(): {
     let confirmRunning = false;
     const count = targets.length;
     const only = count === 1 ? targets[0]! : null;
-    Dialog.confirm({
+    void confirmDeletion(targets, m, {
       title:
         only !== null
           ? m(msg("Delete thread?"))

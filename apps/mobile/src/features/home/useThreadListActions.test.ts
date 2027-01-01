@@ -74,6 +74,10 @@ vi.mock("./confirm-archive", () => ({
     return true;
   },
 }));
+vi.mock("./confirm-deletion", () => ({
+  confirmDeletion: (_threads: unknown, _m: unknown, dialog: (typeof state.dialogs)[number]) =>
+    state.dialogs.push(dialog),
+}));
 vi.mock("../archive/useArchivedThreadSnapshots", () => ({
   refreshArchivedThreadsForEnvironment: (environmentId: string) => {
     state.archivedRefreshes.push(environmentId);

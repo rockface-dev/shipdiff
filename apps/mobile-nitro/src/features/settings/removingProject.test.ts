@@ -57,8 +57,19 @@ vi.mock("../../state/projects.ts", async () => {
   };
 });
 vi.mock("../../state/server.ts", async () => {
-  const session = (await import("effect/reactivity/Atom")).make(null);
-  return { environmentSession: { sessionStateAtom: () => session }, sessionHasScope: () => true };
+  const { AsyncResult, Atom } = await import("effect/reactivity");
+  const session = Atom.make(null);
+  const tasks = [{ threadId: "unloaded", projectId: "site", title: "Nightly report" }];
+  return {
+    environmentSession: { sessionStateAtom: () => session },
+    readEnvironmentScope: () => true,
+    serverEnvironment: { scheduledTasksLive: () => Atom.make(AsyncResult.success({ tasks })) },
+    sessionHasScope: () => true,
+  };
+});
+vi.mock("../../state/terminal.ts", async () => {
+  const { AsyncResult, Atom } = await import("effect/reactivity");
+  return { terminalEnvironment: { metadata: () => Atom.make(AsyncResult.success([])) } };
 });
 vi.mock("../../state/threadList.ts", async () => {
   const { make } = await import("effect/reactivity/Atom");
@@ -118,5 +129,8 @@ it("shows that a project's servers are asked, and asks them once however often i
 
   expect(mocks.readElsewhere).toHaveBeenCalledOnce();
   expect(mocks.confirmAlert).toHaveBeenCalledOnce();
+  expect(mocks.confirmAlert.mock.lastCall![0].message.split("\n")).toContain(
+    "Scheduled task that will be deleted: Nightly report",
+  );
   expect(rowOf("site")).toMatchObject({ isBusy: false, isDisabled: false });
 });

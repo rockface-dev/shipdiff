@@ -70,8 +70,17 @@ vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: (command: unknown) => command ?? vi.fn(),
 }));
 vi.mock("../../state/server", async () => {
-  const { make } = await import("effect/reactivity/Atom");
-  return { environmentServerConfigsAtom: make(() => mocks.configs) };
+  const { AsyncResult, Atom } = await import("effect/reactivity");
+  const tasks = [{ threadId: "handed-over", projectId: "project-b", title: "Nightly report" }];
+  return {
+    environmentServerConfigsAtom: Atom.make(() => mocks.configs),
+    serverEnvironment: { scheduledTasksLive: () => Atom.make(AsyncResult.success({ tasks })) },
+  };
+});
+vi.mock("../../state/terminal", async () => {
+  const { AsyncResult, Atom } = await import("effect/reactivity");
+  const terminals = [{ threadId: "handed-over", label: "vite", hasRunningSubprocess: true }];
+  return { terminalEnvironment: { metadata: () => Atom.make(AsyncResult.success(terminals)) } };
 });
 vi.mock("../../state/shell", async () => {
   const { make } = await import("effect/reactivity/Atom");
@@ -143,6 +152,10 @@ it("names the threads in other projects, once, and sends which ones it counted",
   expect(question.message.split("\n")).toContain(
     "Threads its agents started in other projects will be deleted too: 1 (B)",
   );
+  expect(question.message.split("\n").slice(-2)).toEqual([
+    "Still running in a terminal, will be stopped: vite",
+    "Scheduled task that will be deleted: Nightly report",
+  ]);
 
   act(() => question.onCancel());
   expect(remove.dataset.loading).toBe("false");

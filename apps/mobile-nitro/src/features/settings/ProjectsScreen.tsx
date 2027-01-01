@@ -5,7 +5,12 @@ import {
   pickableProjectGroups,
   type ProjectGroup,
 } from "@t3tools/client-runtime/state/project-grouping";
-import { planProjectRemoval, readThreadsElsewhere } from "@t3tools/client-runtime/state/projects";
+import { deletedProjectTaskLines } from "@t3tools/client-runtime/state/deleted-tasks";
+import {
+  planProjectRemoval,
+  readThreadsElsewhere,
+  threadRefsElsewhere,
+} from "@t3tools/client-runtime/state/projects";
 import {
   runAtomCommand,
   squashAtomCommandFailure,
@@ -38,6 +43,7 @@ import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
 import { SwipeActions } from "../../ui/SwipeActions.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { confirmAlert, showAlert } from "../../ui/uikit.ts";
+import { readListsForDeletion } from "../home/confirmDeletion.ts";
 import {
   ActionRow,
   ConfirmRow,
@@ -84,15 +90,18 @@ async function planRemoval(
   m: MessageResolver,
 ): Promise<Removal> {
   const serverConfigs = appAtomRegistry.get(environmentServerConfigsAtom);
-  const elsewhere = await readThreadsElsewhere(targets, serverConfigs, (target) =>
-    runAtomCommand(appAtomRegistry, projectEnvironment.threadsElsewhere, target, {
-      reportFailure: false,
-    }),
-  );
+  const [elsewhere, lists] = await Promise.all([
+    readThreadsElsewhere(targets, serverConfigs, (target) =>
+      runAtomCommand(appAtomRegistry, projectEnvironment.threadsElsewhere, target, {
+        reportFailure: false,
+      }),
+    ),
+    readListsForDeletion(targets.map((target) => target.environmentId)),
+  ]);
   const presentations = appAtomRegistry.get(environmentPresentations.presentationsAtom);
   const threads = appAtomRegistry.get(environmentThreadShells.threadShellsAtom);
   const members = group.members.map((member) => member.project);
-  return planProjectRemoval(
+  const removal = planProjectRemoval(
     {
       members: targets.map((member) => ({
         ...member,
@@ -115,6 +124,8 @@ async function planRemoval(
     },
     m,
   );
+  const lines = deletedProjectTaskLines(targets, threadRefsElsewhere(elsewhere), lists, m);
+  return { ...removal, confirmationMessage: [removal.confirmationMessage, ...lines].join("\n") };
 }
 
 /** Runs `deleteAll`, then moves the unsent chats of the checkouts it removed, even if it stopped early. */

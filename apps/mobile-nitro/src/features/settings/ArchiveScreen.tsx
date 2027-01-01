@@ -44,8 +44,9 @@ import { type SwipeActionSpec, SwipeActions } from "../../ui/SwipeActions.tsx";
 import { filterGroup, filterMenu, NavigationBar } from "../../ui/NavigationBar.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { rem, useTextRoles } from "../../ui/typography.ts";
-import { chooseOption, confirmAlert, showAlert } from "../../ui/uikit.ts";
+import { chooseOption, showAlert } from "../../ui/uikit.ts";
 import { formatCompactRelativeTime } from "@t3tools/client-runtime/relative-time";
+import { confirmDeletion } from "../home/confirmDeletion.ts";
 import { useNowMinuteMs } from "../usage/UsageLimits.tsx";
 import { Note, SETTINGS_SECTION_GAP, SettingsPage } from "./controls.tsx";
 
@@ -178,12 +179,12 @@ async function runThreadAction(
 }
 
 async function confirmDelete(thread: EnvironmentThreadShell): Promise<boolean> {
-  const confirmed = await confirmAlert({
+  const confirmed = await confirmDeletion([thread], {
     title: mNow(msg("Delete thread?")),
     message: mNow(
       msg`“${{ title: thread.title }}” will be permanently deleted, including its terminal history.`,
     ),
-    confirmTitle: mNow(msg({ context: "verb, confirms deleting a thread" })`Delete`),
+    confirmText: mNow(msg({ context: "verb, confirms deleting a thread" })`Delete`),
     destructive: true,
   });
   return confirmed && (await runThreadAction("delete", thread));
