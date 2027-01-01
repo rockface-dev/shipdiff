@@ -42,7 +42,6 @@ import type { BeforeTurn } from "../checkpointing/restoreBeforeTurn.ts";
 import { makeCaptureTurnStart, noteStartSaved } from "../checkpointing/turnStart.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { CHECKPOINT_REFS_PREFIX } from "../vcs/VcsDriver.ts";
-import { GIT_INDEX_LOCKED_DETAIL } from "../vcs/VcsProcess.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 
@@ -1200,7 +1199,7 @@ export const layer: Layer.Layer<
                         command: "git",
                         cwd: target.scope.cwd,
                         exitCode: 128,
-                        detail: GIT_INDEX_LOCKED_DETAIL,
+                        detail: locked,
                       }),
                     ),
                   )

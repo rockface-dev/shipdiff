@@ -82,6 +82,7 @@ import { releaseIndexLock } from "./gitIndexLock.ts";
 import { indexRefreshCreatedAt } from "./gitIndexRefreshCopy.ts";
 import { makeLooseCheckpointRefs } from "./gitLooseCheckpointRef.ts";
 import { EXCLUDE_NUL_FILES, isNulFileFailure } from "./gitNulFiles.ts";
+import { describeIndexLock } from "./leftIndexLock.ts";
 import * as VcsDriver from "./VcsDriver.ts";
 import * as VcsProcess from "./VcsProcess.ts";
 import type { PreparedCheckout } from "./worktreeCheckoutCache.ts";
@@ -4127,9 +4128,9 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
               args: ["rev-parse", "--git-path", "index"],
             })).stdout.replace(/\r?\n$/, ""),
           );
-        return yield* fileSystem.exists(`${indexPath}.lock`);
+        return yield* describeIndexLock(fileSystem, `${indexPath}.lock`);
       },
-      Effect.orElseSucceed(() => false),
+      Effect.orElseSucceed(() => false as const),
     ),
 
     prepareRestore: Effect.fn("GitVcsDriver.checkpoints.prepareRestore")(
