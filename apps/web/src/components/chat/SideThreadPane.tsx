@@ -39,7 +39,7 @@ import {
 import { useQuietThreadProjection, useQuietThreadShell } from "../../state/entities";
 import { providersIgnoringCheckedAtAtom } from "../../state/server";
 import { orchestrationEnvironment } from "../../state/orchestration";
-import { deletedTaskLines } from "../../state/deletedTasks";
+import { confirmDeletion } from "../../state/deletedTasks";
 import { useEnvironmentScope } from "../../state/session";
 import { useEnvironmentShellStatus } from "../../state/shell";
 import { threadEnvironment, useEnvironmentThread } from "../../state/threads";
@@ -245,13 +245,14 @@ export default function SideThreadPane(props: {
       const api = readLocalApi();
       if (!api) return;
       const confirmed = await settlePromise(() =>
-        api.dialogs.confirm(
+        confirmDeletion(
+          api,
+          [threadRef],
           [
             gt`Delete side chat "${{ title: shell.title }}"?`,
             gt`This permanently clears its conversation history.`,
-            ...deletedTaskLines([threadRef], m),
-          ].join("\n"),
-          { variant: "destructive" },
+          ],
+          m,
         ),
       );
       if (confirmed._tag === "Failure" || !confirmed.value) return;

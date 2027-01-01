@@ -201,7 +201,7 @@ import { environmentProjects, projectIconFallbacksByKeyAtom } from "../state/pro
 import { isLatestPendingTriage, threadEnvironment } from "../state/threads";
 import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "../state/olderSettledShelf";
 import { useThreadSearch } from "../state/queries";
-import { archivedProgramLines, asksBeforeStopping, deletedTaskLines } from "../state/deletedTasks";
+import { archivedProgramLines, asksBeforeStopping, confirmDeletion } from "../state/deletedTasks";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
 import {
   readEnvironmentScope,
@@ -3493,7 +3493,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       if (clicked.value !== "delete") return;
       if (confirmThreadDelete) {
         const confirmed = await settlePromise(() =>
-          api.dialogs.confirm(
+          confirmDeletion(
+            api,
+            threadKeys.flatMap((key) => parseScopedThreadKey(key) ?? []),
             [
               gt`${plural(
                 { count },
@@ -3504,12 +3506,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               )}`,
               ...threadNameLines(selectedThreads),
               gt`This permanently clears conversation history for these threads.`,
-              ...deletedTaskLines(
-                threadKeys.flatMap((key) => parseScopedThreadKey(key) ?? []),
-                messages,
-              ),
-            ].join("\n"),
-            { variant: "destructive" },
+            ],
+            messages,
           ),
         );
         if (confirmed._tag === "Failure" || !confirmed.value) return;
@@ -3896,13 +3894,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           case "delete": {
             if (confirmThreadDelete) {
               const confirmed = await settlePromise(() =>
-                api.dialogs.confirm(
+                confirmDeletion(
+                  api,
+                  [threadRef],
                   [
                     gt`Delete thread "${{ title: thread.title }}"?`,
                     gt`This permanently clears conversation history for this thread.`,
-                    ...deletedTaskLines([threadRef], messages),
-                  ].join("\n"),
-                  { variant: "destructive" },
+                  ],
+                  messages,
                 ),
               );
               if (confirmed._tag === "Failure" || !confirmed.value) return;

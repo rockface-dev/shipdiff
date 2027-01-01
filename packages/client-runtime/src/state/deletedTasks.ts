@@ -100,14 +100,12 @@ export function stoppedProgramLines(
   ];
 }
 
-/** What the server ends and deletes with these threads, as lines for the question. */
-export function deletedTaskLines(
+/** The keys of these threads and of all that goes with them: side chats and subagents. */
+export function withNestedThreads(
   threads: ReadonlyArray<ScopedThreadRef>,
-  lists: DeletionLists,
-  m: M,
-): string[] {
-  // Side chats and subagents are deleted with their parent.
-  const nested = lists.threads.filter(
+  shells: ReadonlyArray<EnvironmentThreadShell>,
+): ReadonlySet<string> {
+  const nested = shells.filter(
     ({ lineage }) => lineage.sideChat === true || lineage.relationshipToParent === "subagent",
   );
   const deleted = new Set(threads.map(scopedThreadKey));
@@ -119,6 +117,16 @@ export function deletedTaskLines(
       deleted.add(scopedThreadKey(scopeThreadRef(environmentId, id)));
     }
   }
+  return deleted;
+}
+
+/** What the server ends and deletes with these threads, as lines for the question. */
+export function deletedTaskLines(
+  threads: ReadonlyArray<ScopedThreadRef>,
+  lists: DeletionLists,
+  m: M,
+): string[] {
+  const deleted = withNestedThreads(threads, lists.threads);
   return [
     ...stoppedProgramLines(
       [...deleted].flatMap((key) => parseScopedThreadKey(key) ?? []),

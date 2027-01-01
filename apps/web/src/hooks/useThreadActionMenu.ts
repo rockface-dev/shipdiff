@@ -57,7 +57,7 @@ import {
   readThreadShell,
 } from "../state/entities";
 import { usePrimaryEnvironmentId } from "../state/environments";
-import { archivedProgramLines, asksBeforeStopping, deletedTaskLines } from "../state/deletedTasks";
+import { archivedProgramLines, asksBeforeStopping, confirmDeletion } from "../state/deletedTasks";
 import { readLocalApi } from "../localApi";
 import { settleAndAdvance, snoozeAndAdvance } from "../settleAndAdvance";
 import { configuredHostedAppUrl } from "../hostedPairing";
@@ -507,13 +507,14 @@ export function useThreadActionMenu(input: {
         case "delete": {
           if (confirmThreadDelete) {
             const confirmed = await settlePromise(() =>
-              api.dialogs.confirm(
+              confirmDeletion(
+                api,
+                [threadRef],
                 [
                   m(msg`Delete thread "${{ title: thread.title }}"?`),
                   m(msg("This permanently clears conversation history for this thread.")),
-                  ...deletedTaskLines([threadRef], m),
-                ].join("\n"),
-                { variant: "destructive" },
+                ],
+                m,
               ),
             );
             if (confirmed._tag === "Failure" || !confirmed.value) return;

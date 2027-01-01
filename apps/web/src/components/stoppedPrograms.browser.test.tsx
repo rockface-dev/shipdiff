@@ -37,6 +37,7 @@ const LINE = /Still running in a terminal, will be stopped: vite/;
 const IDLE = "stops-idle";
 const FAMILY = "stops-family";
 const AGENT = "stops-agent";
+const HIDDEN = "stops-hidden";
 
 const terminal = (threadId: string) => ({
   threadId,
@@ -47,7 +48,7 @@ const terminal = (threadId: string) => ({
   pid: 123,
   exitCode: null,
   exitSignal: null,
-  hasRunningSubprocess: ![IDLE, FAMILY, AGENT].includes(threadId),
+  hasRunningSubprocess: ![IDLE, FAMILY, AGENT, HIDDEN].includes(threadId),
   label: threadId.endsWith("-subagent") ? "node" : "vite",
   updatedAt: "2026-01-01T00:00:00.000Z",
 });
@@ -63,6 +64,8 @@ const snapshot: TerminalMetadataStreamEvent = {
     AGENT,
     `${FAMILY}-side`,
     `${FAMILY}-subagent`,
+    HIDDEN,
+    `${HIDDEN}-subagent`,
   ].map(terminal),
 };
 
@@ -156,6 +159,23 @@ it("names the program in the one question before a deletion", async () => {
   await choose("Delete…");
   await expect.element(question).toMatchTextContent(/This permanently clears conversation history/);
   await expect.element(question).toMatchTextContent(LINE);
+  await answer("Cancel");
+});
+
+it("names before a deletion what runs in an idle subagent that the page's own list leaves out", async () => {
+  const parent = threadWithHistory(HIDDEN, 1).id;
+  const { cleanup, choose } = await openBeside(HIDDEN, [
+    {
+      ...threadWithHistory(`${HIDDEN}-subagent`, 1),
+      providerSubagentOf: parent,
+      olderSettled: true,
+    },
+  ]);
+  await using _cleanup = cleanup;
+  await choose("Delete…");
+  await expect
+    .element(question)
+    .toMatchTextContent(/Still running in a terminal, will be stopped: node/);
   await answer("Cancel");
 });
 

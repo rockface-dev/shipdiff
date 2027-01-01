@@ -49,6 +49,23 @@ export function readThreadsElsewhere(
   );
 }
 
+export const COULD_NOT_CHECK_ELSEWHERE = msg(
+  "Could not check whether its agents started threads in other projects. Those would be deleted too.",
+);
+
+// A line break in a title would read as a line of the question.
+export const elsewhereTitle = (projectTitle: string, resolve: M) =>
+  projectTitle === SCRATCH_PROJECT_TITLE
+    ? resolve(msg("No project"))
+    : projectTitle.replace(/\s+/g, " ");
+
+/** How many threads go in other projects, and in which: one title for each thread. */
+export const threadsElsewhereLine = (titles: ReadonlyArray<string>, resolve: M) =>
+  `${resolve(msg("Threads its agents started in other projects will be deleted too:"))} ${titles.length} (${[...new Set(titles)].join(", ")})`;
+
+export const elsewhereWorktreeLine = (project: string, note: string, resolve: M) =>
+  `${resolve(msg`Unused worktrees of its threads in ${{ project }} are deleted.`)} ${note}`;
+
 /** Each thread once, without those in a project that is removed as well: they are counted there. */
 function threadsGoing(elsewhere: ReadonlyArray<ProjectThreadsElsewhere>) {
   const going = new Map<string, ProjectThreadElsewhere & ScopedThreadRef>();
@@ -98,38 +115,24 @@ export function threadsElsewhereNotes(
   ].map((group) => {
     const { environmentId, projectId, projectTitle } = group[0]!;
     return {
-      // A line break in a title would read as a line of the question.
-      title:
-        projectTitle === SCRATCH_PROJECT_TITLE
-          ? resolve(msg("No project"))
-          : projectTitle.replace(/\s+/g, " "),
+      title: elsewhereTitle(projectTitle, resolve),
       note: projectWorktreeNote(serverConfigs?.get(environmentId), projectId, resolve),
     };
   });
-  const titles = [...new Set(projects.map((project) => project.title))].join(", ");
   const fileLines = projects.flatMap(({ title, note }) =>
-    note === null
-      ? []
-      : [
-          `${resolve(msg`Unused worktrees of its threads in ${{ project: title }} are deleted.`)} ${note}`,
-        ],
+    note === null ? [] : [elsewhereWorktreeLine(title, note, resolve)],
   );
   return {
     lines: [
       ...(threads.length === 0
         ? []
         : [
-            `${resolve(msg("Threads its agents started in other projects will be deleted too:"))} ${threads.length} (${titles})`,
-          ]),
-      ...(unanswered
-        ? [
-            resolve(
-              msg(
-                "Could not check whether its agents started threads in other projects. Those would be deleted too.",
-              ),
+            threadsElsewhereLine(
+              threads.map((thread) => elsewhereTitle(thread.projectTitle, resolve)),
+              resolve,
             ),
-          ]
-        : []),
+          ]),
+      ...(unanswered ? [resolve(COULD_NOT_CHECK_ELSEWHERE)] : []),
       ...(cannotSay
         ? [
             resolve(

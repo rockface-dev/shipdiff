@@ -67,6 +67,7 @@ vi.mock("../../state/server.ts", async () => {
     sessionHasScope: () => true,
   };
 });
+vi.mock("../../state/orchestration.ts", () => ({ orchestrationEnvironment: {} }));
 vi.mock("../../state/terminal.ts", async () => {
   const { AsyncResult, Atom } = await import("effect/reactivity");
   return { terminalEnvironment: { metadata: () => Atom.make(AsyncResult.success([])) } };
@@ -80,6 +81,7 @@ vi.mock("../../state/threadList.ts", async () => {
 vi.mock("../../state/threads.ts", async () => {
   const { make } = await import("effect/reactivity/Atom");
   return {
+    environmentProjects: {},
     environmentThreadShells: { threadShellsAtom: make([]) },
     readUnloadedThreadCount: () => 0,
   };

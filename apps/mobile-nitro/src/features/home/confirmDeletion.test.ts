@@ -1,8 +1,10 @@
 // oxlint-disable t3code/no-mock-soup-in-tests -- the native window and the connection exist only in the app.
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { scopeThreadShell } from "@t3tools/client-runtime/state/shell";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { expect, it, vi } from "vite-plus/test";
 
-const confirm = vi.hoisted(() => vi.fn(async (_question: object) => true));
+const confirm = vi.hoisted(() => vi.fn(async (_question: { readonly message: string }) => true));
+const state = vi.hoisted(() => ({ family: null as unknown[] | null }));
 
 vi.mock("../../ui/uikit.ts", () => ({ confirm }));
 vi.mock("../../state/registry.ts", async () => ({
@@ -23,13 +25,33 @@ vi.mock("../../state/terminal.ts", async () => {
 });
 vi.mock("../../state/threads.ts", async () => {
   const { Atom } = await import("effect/reactivity");
-  return { environmentThreadShells: { threadShellsAtom: Atom.make([]) } };
+  return {
+    environmentProjects: { projectsAtom: Atom.make([]) },
+    environmentThreadShells: { threadShellsAtom: Atom.make([]) },
+  };
+});
+vi.mock("../../state/threadList.ts", async () => {
+  const { Atom } = await import("effect/reactivity");
+  const configs = new Map([["here", { shellThreadFamilies: true }]]);
+  return { environmentServerConfigsAtom: Atom.make(configs) };
+});
+vi.mock("../../state/orchestration.ts", async () => {
+  const { AsyncResult, Atom } = await import("effect/reactivity");
+  const family = () =>
+    state.family === null
+      ? AsyncResult.fail("no family")
+      : AsyncResult.success({ threads: state.family });
+  return { orchestrationEnvironment: { threadFamily: () => Atom.make(family) } };
 });
 
+import { v2ThreadShell } from "../../../../../packages/client-runtime/src/state/orchestrationV2TestFixtures.ts";
 import { confirmDeletion } from "./confirmDeletion.ts";
 
+const shell = (id: string) =>
+  scopeThreadShell(EnvironmentId.make("here"), { ...v2ThreadShell, id: ThreadId.make(id) });
+
 it("names what goes with the thread below the app's own question, once for two taps", async () => {
-  const thread = { environmentId: "here", id: "site" } as unknown as EnvironmentThreadShell;
+  const thread = shell("site");
   const question = {
     title: "Delete thread?",
     message: "It goes.",
@@ -43,8 +65,27 @@ it("names what goes with the thread below the app's own question, once for two t
     ...question,
     message: [
       "It goes.",
+      "Could not check whether its agents started threads in other projects. Those would be deleted too.",
       "Still running in a terminal, will be stopped: vite",
       "Scheduled task that will be deleted: Nightly report",
     ].join("\n"),
   });
+});
+
+it("names what an idle subagent runs, and that it goes in another project", async () => {
+  const lineage = {
+    rootThreadId: ThreadId.make("parent"),
+    parentThreadId: ThreadId.make("parent"),
+    relationshipToParent: "subagent" as const,
+  };
+  const idle = { ...v2ThreadShell, id: ThreadId.make("site"), projectId: ProjectId.make("shop") };
+  state.family = [{ ...idle, lineage }];
+  const question = { title: "Delete thread?", message: "It goes.", confirmText: "Delete" };
+  await confirmDeletion([shell("parent")], question);
+  expect(confirm.mock.lastCall![0].message.split("\n")).toEqual([
+    "It goes.",
+    "Threads its agents started in other projects will be deleted too: 1 (shop)",
+    "Still running in a terminal, will be stopped: vite",
+    "Scheduled task that will be deleted: Nightly report",
+  ]);
 });

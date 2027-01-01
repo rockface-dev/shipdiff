@@ -251,6 +251,7 @@
     "./state/terminal": "./src/state/terminal.ts",
     "./state/running-programs": "./src/state/runningPrograms.ts",
     "./state/deleted-tasks": "./src/state/deletedTasks.ts",
+    "./state/deleted-families": "./src/state/deletedFamilies.ts",
     "./state/threads": "./src/state/threads.ts",
     "./state/thread-activity-announcement": "./src/state/threadActivityAnnouncement.ts",
     "./state/subagent-display": "./src/state/subagentDisplay.ts",

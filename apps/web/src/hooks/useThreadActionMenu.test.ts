@@ -85,7 +85,13 @@ vi.mock("../state/threadHandoff", () => ({
   readCanMoveThreads: () => false,
 }));
 vi.mock("../state/environments", () => ({ usePrimaryEnvironmentId: () => "primary" }));
-vi.mock("../state/deletedTasks", () => ({ deletedTaskLines: () => [] }));
+vi.mock("../state/deletedTasks", () => ({
+  confirmDeletion: (
+    api: { dialogs: { confirm: (question: string, options: object) => Promise<boolean> } },
+    _threads: unknown,
+    question: ReadonlyArray<string>,
+  ) => api.dialogs.confirm(question.join("\n"), { variant: "destructive" }),
+}));
 vi.mock("../state/threads", () => ({ threadEnvironment: { updateMetadata: "metadata" } }));
 vi.mock("../state/use-atom-command", () => ({
   useAtomCommand: () => async () => {

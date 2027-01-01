@@ -367,6 +367,7 @@ function archivedShell(
     projectId: ProjectId.make("project"),
     title: "Archived worktree thread",
     worktreePath,
+    pendingBackgroundTasks: [],
     lineage: lineage ?? { parentThreadId: null, relationshipToParent: null, rootThreadId: id },
     session: null,
     runtime: null,

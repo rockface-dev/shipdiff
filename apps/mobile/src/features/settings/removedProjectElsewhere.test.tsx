@@ -64,6 +64,7 @@ vi.mock("./settings-navigation", () => ({ leaveSettingsPage: vi.fn() }));
 vi.mock("../layout/workspace/workspace-selection-store", () => ({ workspaceHasColumns: vi.fn() }));
 vi.mock("../layout/workspace/workspace-tab-navigation", () => ({ DEFAULT_SETTINGS_PAGE: "x" }));
 vi.mock("../../state/projects", () => ({
+  environmentProjects: {},
   projectEnvironment: { delete: mocks.deleteProject, threadsElsewhere: mocks.readElsewhere },
 }));
 vi.mock("../../state/use-atom-command", () => ({
@@ -77,6 +78,7 @@ vi.mock("../../state/server", async () => {
     serverEnvironment: { scheduledTasksLive: () => Atom.make(AsyncResult.success({ tasks })) },
   };
 });
+vi.mock("../../state/orchestration", () => ({ orchestrationEnvironment: {} }));
 vi.mock("../../state/terminal", async () => {
   const { AsyncResult, Atom } = await import("effect/reactivity");
   const terminals = [{ threadId: "handed-over", label: "vite", hasRunningSubprocess: true }];
