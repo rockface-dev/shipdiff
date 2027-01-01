@@ -22,6 +22,7 @@ import { compareExactServiceVersions } from "../cloud/serviceProtocol.ts";
 import * as ServerConfig from "../config.ts";
 import * as ManagedLimits from "../policy/managedLimits.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import { closedToNetwork, formatClosedServer } from "./closedServer.ts";
 import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
 import {
   connectSubcommands,
@@ -68,6 +69,8 @@ interface Setup {
   /** An installed service with no T3CODE_LAN or T3CODE_HOST keeps the old default: on. */
   readonly lanFromOldDefault: boolean;
   readonly host: string | undefined;
+  /** The server that runs now, outside the service, listens on this machine only. */
+  readonly closed: boolean;
 }
 
 /**
@@ -111,6 +114,7 @@ const readSetup = Effect.fn("cli.up.read_setup")(function* () {
     lan: Option.getOrElse(lan, () => servesThisHome),
     lanFromOldDefault: Option.isNone(lan) && servesThisHome && entries.T3CODE_HOST === undefined,
     host: entries.T3CODE_HOST,
+    closed: yield* closedToNetwork,
   } satisfies Setup;
 });
 
@@ -204,20 +208,22 @@ const formatSetup = (setup: Setup, hints: Hints) => {
       "Local network",
       setup.host !== undefined
         ? `overridden · T3CODE_HOST=${setup.host}`
-        : setup.lanFromOldDefault
-          ? "on · kept from an older install"
-          : setup.lan
-            ? "on · pairing code only"
-            : setup.connect
-              ? "T3 Connect devices only"
-              : "off",
+        : setup.lan && setup.closed
+          ? "off for now: the running T3 Code only listens on this machine"
+          : setup.lanFromOldDefault
+            ? "on · kept from an older install"
+            : setup.lan
+              ? "on · pairing code only"
+              : setup.connect
+                ? "T3 Connect devices only"
+                : "off",
     ],
   ];
   const notes = [
-    ...(setup.host === undefined && setup.lan
+    ...(setup.host === undefined && setup.lan && !setup.closed
       ? ["Anyone on your LAN or tailnet can reach the port. A pairing code is the only lock."]
       : []),
-    ...(setup.lanFromOldDefault
+    ...(setup.lanFromOldDefault && !setup.closed
       ? [`Older installs keep LAN access on. Turn it off: \`${hints.upNoLan}\`.`]
       : []),
   ];
@@ -227,12 +233,17 @@ const formatSetup = (setup: Setup, hints: Hints) => {
   ].join("\n");
 };
 
-const formatNextSteps = (routes: Routes, serviceInstalled: boolean, hints: Hints) =>
+const formatNextSteps = (
+  routes: Routes,
+  serviceInstalled: boolean,
+  hints: Hints,
+  openLan = `Run \`${hints.pair}\`. Use the code on your other device.`,
+) =>
   [
     ...(routes.connect
       ? ["On your other device, sign in to T3 Connect with the same account."]
       : []),
-    ...(routes.lan ? [`Run \`${hints.pair}\`. Use the code on your other device.`] : []),
+    ...(routes.lan ? [openLan] : []),
     ...(routes.connect || routes.lan
       ? []
       : [
@@ -499,6 +510,7 @@ const setUp = Effect.fn("cli.up")(function* (flags: {
       { connect: after.connect === true, lan: after.lan },
       after.service.installed,
       hints,
+      after.closed ? yield* formatClosedServer(flags.baseDir, after.service.installed) : undefined,
     )}`,
   );
 });
