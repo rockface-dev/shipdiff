@@ -1058,7 +1058,7 @@ const CHECKOUT_FAILURE_DETAILS: ReadonlyArray<readonly [RegExp, string]> = [
   ],
   [
     /^error: (?:The following untracked working tree files would be (?:overwritten|removed) by checkout|Updating the following directories would lose untracked files in them):/m,
-    "Untracked files would be overwritten by switching branches. Commit, move, or delete them, then switch again.",
+    "Untracked files (ignored ones such as .env too) would be overwritten by switching branches. Commit, move, or delete them, then switch again.",
   ],
   [
     /^error: you need to resolve your current index first/m,
@@ -13450,7 +13450,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       const checkoutResult = yield* executeGitWithStableDiagnostics(
         "GitVcsDriver.switchRef.checkout",
         input.cwd,
-        [...checkoutArgs, "--"],
+        [...checkoutArgs, "--no-overwrite-ignore", "--"],
         {
           // Killing a checkout midway (large or LFS repos) leaves a half-updated working tree.
           timeoutMs: null,
