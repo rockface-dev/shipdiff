@@ -1,0 +1,440 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 22:51:11 -0600
+Subject: [PATCH] web: a scheduled task names its permission and starts with
+ the default
+
+Intent: a person with "Default permissions" on "Supervised" got scheduled tasks that ran with full access, and neither the form nor the list said so. A new task now starts with the default of its project, as a new thread there does. The form names the permission and offers the modes, says that a run waits when the agent asks, and the list shows it. A task that exists keeps what it has.
+
+Kind: temporary. The control goes when upstream merges #64921, which keeps full access for new tasks; the default goes when upstream takes it from the settings.
+
+Upstream: #64921.
+
+Check: packages/client-runtime/src/scheduledTaskAccess.test.ts; 'gives a new task the default permissions of its project until a mode is picked', 'shows a task's permissions and changes them only when a mode is picked' and 'shows the permission of the thread a task continues, locked' in apps/web/src/components/settings/ScheduledTasksSettings.browser.test.tsx.
+Fork-Patch: task-permission.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/components/settings/ScheduledTaskPermission.tsx b/apps/web/src/components/settings/ScheduledTaskPermission.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..0d332861a55da51615889843584bdf921f34d031
+--- /dev/null
++++ b/apps/web/src/components/settings/ScheduledTaskPermission.tsx
+@@ -0,0 +1,100 @@
++import { SCHEDULED_TASK_WAITS_NOTE } from "@t3tools/client-runtime/scheduled-task-access";
++import { scopeThreadRef } from "@t3tools/client-runtime/environment";
++import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
++import { chosenRuntimeMode } from "@t3tools/client-runtime/state/threads";
++import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
++import { useGT, useMessages } from "gt-react";
++
++import { useQuietThreadShellSelector } from "../../state/entities";
++import { useManagedPolicy } from "../../state/managedPolicy";
++import {
++  resolveCompatibleRuntimeMode,
++  resolveRuntimeModeOptions,
++  runtimeModeConfig,
++} from "../chat/runtimeModeConfig";
++import { Label } from "../ui/label";
++import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
++
++const shellMode = (shell: EnvironmentThreadShell | null) =>
++  shell === null ? null : chosenRuntimeMode(shell);
++
++/** Which permission a task's runs have, with the choice "Default permissions" offers. */
++export function ScheduledTaskPermission(props: {
++  readonly mode: RuntimeMode;
++  readonly supportedModes: ReadonlyArray<RuntimeMode> | undefined;
++  readonly environmentId: EnvironmentId;
++  /** Runs in an existing thread have that thread's permission, so it is shown and locked. */
++  readonly threadId: string;
++  readonly disabled: boolean;
++  readonly onPick: (mode: RuntimeMode) => void;
++}) {
++  const gt = useGT();
++  const messages = useMessages();
++  const bound = props.threadId !== "";
++  const threadMode = useQuietThreadShellSelector(
++    bound ? scopeThreadRef(props.environmentId, props.threadId as ThreadId) : null,
++    shellMode,
++  );
++  const policy = useManagedPolicy(props.environmentId);
++  const mode = bound ? threadMode : props.mode;
++  // The list can leave an old thread out; the task's own mode would be the wrong one to name.
++  if (mode === null) return null;
++  const { modes } = resolveCompatibleRuntimeMode(mode, props.supportedModes);
++  const { icon: Icon, label } = runtimeModeConfig[mode];
++  // A provider without the mode runs supervised.
++  const asks = mode !== "full-access" || !modes.includes(mode);
++  return (
++    <div className="space-y-1.5">
++      <Label htmlFor="scheduled-task-permissions">{gt`Permissions`}</Label>
++      <Select
++        value={mode}
++        disabled={props.disabled || bound}
++        onValueChange={(value) => {
++          if (value) props.onPick(value);
++        }}
++      >
++        <SelectTrigger
++          size="sm"
++          id="scheduled-task-permissions"
++          aria-describedby={asks ? "scheduled-task-permissions-note" : undefined}
++        >
++          <Icon className="size-3.5 shrink-0 text-muted-foreground" />
++          <SelectValue>{messages(label)}</SelectValue>
++        </SelectTrigger>
++        <SelectPopup alignItemWithTrigger={false}>
++          {resolveRuntimeModeOptions(modes, policy, messages).map((option) => (
++            <SelectItem
++              key={option.mode}
++              value={option.mode}
++              disabled={option.disabledReason !== undefined}
++              className="min-w-64"
++            >
++              <div className="grid gap-0.5">
++                <span className="inline-flex items-center gap-1.5 font-medium">
++                  <option.icon className="size-3.5 shrink-0 text-muted-foreground" />
++                  {option.label}
++                </span>
++                <span className="text-xs leading-4 text-muted-foreground">
++                  {option.disabledReason ?? option.description}
++                </span>
++              </div>
++            </SelectItem>
++          ))}
++        </SelectPopup>
++      </Select>
++      {asks ? (
++        <p id="scheduled-task-permissions-note" className="text-xs text-muted-foreground">
++          {messages(SCHEDULED_TASK_WAITS_NOTE)}
++        </p>
++      ) : null}
++    </div>
++  );
++}
++
++/** For the list: the permission of a task that starts its own threads. */
++export function ScheduledTaskPermissionLabel({ mode }: { readonly mode: RuntimeMode }) {
++  const gt = useGT();
++  const label = useMessages()(runtimeModeConfig[mode].label);
++  return <span>{gt`Permissions: ${{ label }}`}</span>;
++}
+diff --git a/apps/web/src/components/settings/ScheduledTasksSettings.browser.test.tsx b/apps/web/src/components/settings/ScheduledTasksSettings.browser.test.tsx
+index a4c071190799028e542ebdd60f9b3152ef4722e7..bbd510f3973d21a434f22d29acb091db7ac4a010 100644
+--- a/apps/web/src/components/settings/ScheduledTasksSettings.browser.test.tsx
++++ b/apps/web/src/components/settings/ScheduledTasksSettings.browser.test.tsx
+@@ -12,3 +12,4 @@ import {
+ import { ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+-import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
++import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
++import type { ScheduledTask, ScheduledTaskUpsertInput } from "@t3tools/contracts/scheduledTask";
+ import type { ServerProvider } from "@t3tools/contracts/server";
+@@ -83,2 +84,3 @@ const state = vi.hoisted(() => ({
+   projectId: "",
++  threadShell: null as object | null,
+   upsert: vi.fn(),
+@@ -109,2 +111,3 @@ function setup() {
+   state.projectId = projectId;
++  state.threadShell = null;
+   state.upsert.mockReset().mockReturnValue(Effect.succeed({ id: task.id }));
+@@ -227,2 +230,4 @@ vi.mock(import("../../state/entities"), async (original) => ({
+   ]) as never,
++  useQuietThreadShellSelector: ((_ref: unknown, select: (shell: object | null) => unknown) =>
++    select(state.threadShell)) as never,
+ }));
+@@ -613,2 +618,115 @@ describe("ScheduledTasksSettings", () => {
+ 
++  it("gives a new task the default permissions of its project until a mode is picked", async () => {
++    setupEffortTask();
++    const defaults = (mode: RuntimeMode) => ({
++      ...state.settings,
++      defaultRuntimeMode: mode,
++      projectSettingsOverrides: { [otherProjectId]: { defaultRuntimeMode: "auto" as const } },
++    });
++    state.settings = defaults("approval-required");
++    await using screen = await render(<ScheduledTasksSettings />);
++    const permission = page.getByRole("combobox", { name: "Permissions" });
++    const choose = async (field: string, option: RegExp) => {
++      await page.getByRole("combobox", { name: field }).click();
++      await page.getByRole("option", { name: option }).click();
++    };
++    const create = async (runtimeMode: RuntimeMode) => {
++      await fillTitleAndPrompt();
++      await page.getByRole("button", { name: "Create task" }).click();
++      await vi.waitFor(() =>
++        expect(state.upsert).toHaveBeenLastCalledWith(expect.anything(), {
++          environmentId,
++          input: expect.objectContaining({ runtimeMode }),
++        }),
++      );
++      await expect.element(permission).not.toBeInTheDocument();
++      await screen.getByRole("button", { name: "New task" }).click();
++    };
++    await screen.getByRole("button", { name: "New task" }).click();
++    await choose("Workspace", /^Use the project checkout/);
++    await expect.element(permission).toHaveTextContent("Supervised");
++    await expect.element(permission).toHaveAccessibleDescription(/waits for your answer/);
++    await create("approval-required");
++
++    await choose("Workspace", /^Use the project checkout/);
++    await choose("Project", /^Other project/);
++    await expect.element(permission).toHaveTextContent("Auto");
++    // The default changes while the form is open.
++    await choose("Project", /^Project/);
++    state.settings = defaults("full-access");
++    await fillTitleAndPrompt();
++    await expect.element(permission).toHaveTextContent("Full access");
++    await expect.element(permission).not.toHaveAccessibleDescription();
++    await create("full-access");
++
++    await choose("Workspace", /^Use the project checkout/);
++    await choose("Permissions", /^Auto-accept edits/);
++    await choose("Project", /^Other project/);
++    await create("auto-accept-edits");
++  });
++
++  it("shows a task's permissions and changes them only when a mode is picked", async () => {
++    setupEffortTask();
++    state.tasks = [{ ...state.tasks[0]!, runtimeMode: "auto" }];
++    state.settings = { ...state.settings, defaultRuntimeMode: "approval-required" };
++    await using screen = await render(<ScheduledTasksSettings />);
++    await expect.element(screen.getByText("Permissions: Auto")).toBeVisible();
++    const permission = page.getByRole("combobox", { name: "Permissions" });
++    const save = async (sent: Partial<ScheduledTaskUpsertInput>) => {
++      await page.getByRole("button", { name: "Save task" }).click();
++      await vi.waitFor(() =>
++        expect(state.upsert).toHaveBeenLastCalledWith(expect.anything(), {
++          environmentId,
++          input: expect.objectContaining(sent),
++        }),
++      );
++      await screen.rerender(<ScheduledTasksSettings />);
++      await screen.rerender(<ScheduledTasksSettings taskId={task.id} />);
++    };
++    const pick = async (mode: RegExp) => {
++      await permission.click();
++      await page.getByRole("option", { name: mode }).click();
++    };
++    await screen.rerender(<ScheduledTasksSettings taskId={task.id} />);
++    await expect.element(permission).toHaveTextContent("Auto");
++    await userEvent.fill(page.getByRole("textbox", { name: "Name" }), "New title");
++    await save({ title: "New title", runtimeMode: "auto", unedited: ["enabled", "runtimeMode"] });
++
++    // Another device lowers it between two picks; the second one is still the person's choice.
++    await pick(/^Full access/);
++    await act(() => {
++      state.tasks = [{ ...state.tasks[0]!, runtimeMode: "approval-required" }];
++    });
++    await expect.element(permission).toHaveTextContent("Full access");
++    await pick(/^Auto Supported/);
++    await save({ runtimeMode: "auto", unedited: ["enabled"] });
++  });
++
++  it("shows the permission of the thread a task continues, locked", async () => {
++    setup();
++    state.threadShell = { title: "Bound", runtimeMode: "approval-required" };
++    await using _screen = await render(<ScheduledTasksSettings taskId={task.id} />);
++    const permission = page.getByRole("combobox", { name: "Permissions" });
++    await expect.element(permission).toHaveTextContent("Supervised");
++    await expect.element(permission).toBeDisabled();
++    await expect.element(permission).toHaveAccessibleDescription(/waits for your answer/);
++  });
++
++  it("says that a run waits where the continued thread's provider lacks full access", async () => {
++    setupEffortTask();
++    // The thread runs on "codex", the task's own model is another provider's.
++    const [codex] = AtomRegistry.make().get(state.providers);
++    const instanceId = ProviderInstanceId.make("other");
++    state.providers = Atom.make<ReadonlyArray<ServerProvider>>([
++      { ...codex!, supportedRuntimeModes: ["approval-required"] },
++      { ...codex!, instanceId },
++    ]);
++    state.tasks = [{ ...task, modelSelection: { ...task.modelSelection, instanceId } }];
++    state.threadShell = { title: "Bound", runtimeMode: "full-access" };
++    await using _screen = await render(<ScheduledTasksSettings taskId={task.id} />);
++    const permission = page.getByRole("combobox", { name: "Permissions" });
++    await expect.element(permission).toHaveTextContent("Full access");
++    await expect.element(permission).toHaveAccessibleDescription(/waits for your answer/);
++  });
++
+   it("shows loading instead of disconnected while a machine's config is pending", async () => {
+diff --git a/apps/web/src/components/settings/ScheduledTasksSettings.tsx b/apps/web/src/components/settings/ScheduledTasksSettings.tsx
+index 7bf714de182b89ed398c4d70eee0c143b6f2073b..a038af478fc70326b130b39ffbf99c7252081518 100644
+--- a/apps/web/src/components/settings/ScheduledTasksSettings.tsx
++++ b/apps/web/src/components/settings/ScheduledTasksSettings.tsx
+@@ -39,3 +39,2 @@ import {
+ } from "@t3tools/contracts/baseSchemas";
+-import { clampManagedRuntimeMode } from "@t3tools/contracts/managedPolicy";
+ import type {
+@@ -74,2 +73,3 @@ import {
+ import { scheduledTaskDefaultModel } from "@t3tools/client-runtime/scheduled-task-model";
++import { scheduledTaskAccess } from "@t3tools/client-runtime/scheduled-task-access";
+ import {
+@@ -111,2 +111,3 @@ import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
+ import { ScheduledRelativeLabel } from "./ScheduledRelativeLabel";
++import { ScheduledTaskPermission, ScheduledTaskPermissionLabel } from "./ScheduledTaskPermission";
+ import {
+@@ -256,3 +257,3 @@ const EMPTY_DRAFT: DraftState = {
+   modelSelection: null,
+-  runtimeMode: "full-access",
++  runtimeMode: null,
+   interactionMode: "default",
+@@ -1078,2 +1079,3 @@ function ScheduledTaskRow({
+           ) : null}
++          {task.threadId === null ? <ScheduledTaskPermissionLabel mode={task.runtimeMode} /> : null}
+           {task.threadId !== null && scheduledTaskThreadMode(task) !== "new_thread" ? (
+@@ -1824,2 +1826,8 @@ function ScheduledTaskEditorForm({
+   const activeModel = activeSelection?.model ?? "";
++  const runtimeMode = scheduledTaskAccess(
++    draft.runtimeMode,
++    { settings, providers, managedPolicy },
++    selectedProject,
++    activeInstanceId,
++  );
+   const boundModelSelection = useThreadModelSelection(
+@@ -1955,6 +1963,3 @@ function ScheduledTaskEditorForm({
+       modelSelection: selection,
+-      // Tasks have no mode picker; a mode above the administrator's ceiling would fail every run.
+-      runtimeMode:
+-        clampManagedRuntimeMode(environment?.serverConfig?.managedPolicy, draft.runtimeMode) ??
+-        draft.runtimeMode,
++      runtimeMode,
+       interactionMode: draft.interactionMode,
+@@ -2305,2 +2310,14 @@ function ScheduledTaskEditorForm({
+ 
++          <ScheduledTaskPermission
++            mode={runtimeMode}
++            supportedModes={
++              instanceEntries.find((entry) => entry.instanceId === shownInstanceId)?.snapshot
++                .supportedRuntimeModes
++            }
++            environmentId={environmentId}
++            threadId={draft.threadId}
++            disabled={saving || !connected}
++            onPick={(picked) => setDraft((current) => ({ ...current, runtimeMode: picked }))}
++          />
++
+           <div className="space-y-3">
+diff --git a/apps/web/src/components/settings/scheduledTasksSettings.logic.ts b/apps/web/src/components/settings/scheduledTasksSettings.logic.ts
+index 4f3beae43b556c206b704b9a06b8b5de2e154273..e1510425a6e9a73311452f430ad94801fece1895 100644
+--- a/apps/web/src/components/settings/scheduledTasksSettings.logic.ts
++++ b/apps/web/src/components/settings/scheduledTasksSettings.logic.ts
+@@ -150,3 +150,4 @@ export interface DraftState extends WebhookDedupeDraft {
+   readonly modelSelection: ModelSelection | null;
+-  readonly runtimeMode: RuntimeMode;
++  /** Null until picked: the default of the project, as it is then. */
++  readonly runtimeMode: RuntimeMode | null;
+   readonly interactionMode: ProviderInteractionMode;
+diff --git a/packages/client-runtime/package.json b/packages/client-runtime/package.json
+index 982298774ea942ab175392495282e6e6f1661160..7743ed72fff8edb4b3c346db38ddfbcd32ff99be 100644
+--- a/packages/client-runtime/package.json
++++ b/packages/client-runtime/package.json
+@@ -147,2 +147,3 @@
+     "./scheduled-task-model": "./src/scheduledTaskModel.ts",
++    "./scheduled-task-access": "./src/scheduledTaskAccess.ts",
+     "./scheduled-task-worktree": "./src/scheduledTaskWorktree.ts",
+diff --git a/packages/client-runtime/src/scheduledTaskAccess.test.ts b/packages/client-runtime/src/scheduledTaskAccess.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..a1697e876a87a88f87681f3d163e557ebde34fbb
+--- /dev/null
++++ b/packages/client-runtime/src/scheduledTaskAccess.test.ts
+@@ -0,0 +1,54 @@
++import { describe, expect, it } from "@effect/vitest";
++import { ProjectId } from "@t3tools/contracts/baseSchemas";
++import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
++import type { ServerConfig } from "@t3tools/contracts/server";
++import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
++
++import { scheduledTaskAccess } from "./scheduledTaskAccess.ts";
++
++const project = { id: ProjectId.make("project") };
++const own = { id: ProjectId.make("own") };
++const source = (defaultRuntimeMode: RuntimeMode, maxRuntimeMode?: RuntimeMode) =>
++  ({
++    settings: {
++      ...DEFAULT_SERVER_SETTINGS,
++      defaultRuntimeMode,
++      projectSettingsOverrides: { [own.id]: { defaultRuntimeMode: "auto" } },
++    },
++    providers: [
++      { instanceId: "some", supportedRuntimeModes: ["approval-required", "full-access"] },
++      { instanceId: "all" },
++    ],
++    ...(maxRuntimeMode && {
++      managedPolicy: { organization: "Example", lockedSettings: [], limits: { maxRuntimeMode } },
++    }),
++  }) as unknown as ServerConfig;
++
++describe("scheduledTaskAccess", () => {
++  it("takes the default of the task's project until a mode is picked", () => {
++    const supervised = source("approval-required");
++    expect(scheduledTaskAccess(null, supervised, project)).toBe("approval-required");
++    expect(scheduledTaskAccess(null, supervised, own)).toBe("auto");
++    expect(scheduledTaskAccess(null, source("full-access"), project)).toBe("full-access");
++    expect(scheduledTaskAccess("full-access", supervised, project)).toBe("full-access");
++  });
++
++  it("stays within a company's ceiling, picked or not", () => {
++    const capped = source("full-access", "auto-accept-edits");
++    expect(scheduledTaskAccess(null, capped, project)).toBe("auto-accept-edits");
++    expect(scheduledTaskAccess("full-access", capped, project)).toBe("auto-accept-edits");
++    expect(scheduledTaskAccess("approval-required", capped, project)).toBe("approval-required");
++  });
++
++  it("is supervised while the settings are not here", () => {
++    expect(scheduledTaskAccess(null, null, project)).toBe("approval-required");
++    expect(scheduledTaskAccess("auto", null, project)).toBe("auto");
++  });
++
++  it("names Supervised where the provider lacks the default, and leaves a picked mode", () => {
++    const auto = source("auto");
++    expect(scheduledTaskAccess(null, auto, project, "some")).toBe("approval-required");
++    expect(scheduledTaskAccess(null, auto, project, "all")).toBe("auto");
++    expect(scheduledTaskAccess("auto", auto, project, "some")).toBe("auto");
++  });
++});
+diff --git a/packages/client-runtime/src/scheduledTaskAccess.ts b/packages/client-runtime/src/scheduledTaskAccess.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..0bc5dcb7f9ff69e87d7d708f4c2e5f00484cffb6
+--- /dev/null
++++ b/packages/client-runtime/src/scheduledTaskAccess.ts
+@@ -0,0 +1,38 @@
++import type { ProjectId } from "@t3tools/contracts/baseSchemas";
++import { clampManagedRuntimeMode } from "@t3tools/contracts/managedPolicy";
++import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
++import type { ModelListSource } from "@t3tools/shared/listedModels";
++import {
++  resolveProjectSettings,
++  type LegacyProjectSettingsFields,
++} from "@t3tools/shared/projectSettings";
++import { msg } from "gt-i18n";
++
++/** Said beside every mode in which an agent can ask: nobody may be there to answer a task's run. */
++export const SCHEDULED_TASK_WAITS_NOTE = msg(
++  "If the agent asks, the run waits for your answer, even at night.",
++);
++
++/**
++ * What a task's own threads may do: the mode picked for it, else (`null`) the one a new thread of
++ * its project starts with. A company's ceiling lowers both. The strictest until settings are here.
++ */
++export function scheduledTaskAccess(
++  picked: RuntimeMode | null,
++  source: ModelListSource | null,
++  project: (LegacyProjectSettingsFields & { readonly id: ProjectId }) | null | undefined,
++  instanceId?: string,
++): RuntimeMode {
++  if (!source) return picked ?? "approval-required";
++  const allowed = (mode: RuntimeMode) =>
++    clampManagedRuntimeMode(source.managedPolicy, mode) ?? mode;
++  if (picked !== null) return allowed(picked);
++  const mode = allowed(
++    resolveProjectSettings(source.settings, project?.id ?? null, project).settings
++      .defaultRuntimeMode,
++  );
++  const offered = source.providers.find(
++    (provider) => provider.instanceId === instanceId,
++  )?.supportedRuntimeModes;
++  return !offered?.length || offered.includes(mode) ? mode : "approval-required";
++}

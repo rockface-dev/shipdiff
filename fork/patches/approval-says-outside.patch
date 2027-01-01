@@ -1,0 +1,1618 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 19:49:31 -0600
+Subject: [PATCH] server, web, mobile: a file change approval says when a file
+ lies outside the thread's folder
+
+Intent: the card named a file the way the agent wrote it. A link inside the project that leads out of it stood there by its name in the project, `../../` was left for the person to count, and the end of a long path lay below the edge of the box, so somebody could approve a change to a file elsewhere on the computer without a hint. The server now looks where each file really lies, links and dots resolved, and the card says it above everything else, in the warning colour: "Outside this thread's folder:" and the real path. It does so for Claude, for Codex and for every agent that speaks ACP, for a file that does not exist yet and for a link to one, and for a folder Codex asks to write to. A path that an update of the call named before counts too, also one that the policy cannot check, such as `~/.ssh/config`. A `file://` address is read decoded and as it stands, and nothing is said while one of the two may lie inside. The thread's worktree and the other folders it was given count as inside. Deleting a link touches only the link, so nothing is said then. Three places are named, and how many more there are. A name over 200 characters is cut in the middle, so its end is always in sight, also in the line that Claude, Kiro and a folder request of Codex put on the card. An older web page or phone app drops the new field and looks as before. Not covered: agents with a request form of their own (Copilot, OpenCode, Muse, Pi) and Codex's old form of the request.
+
+Kind: temporary. Goes when upstream says on the approval card where a file really lies. Needs approval-shows-change.patch.
+
+Upstream: none known.
+
+Check: packages/provider-acp/src/server/approvalReach.test.ts and apps/server/src/orchestration-v2/approvalSaysOutside.test.ts, with real folders and links, packages/provider-kiro/src/server/approvalNames.test.ts, and apps/web/src/components/chat/approvalSaysOutside.browser.test.tsx
+Fork-Patch: approval-says-outside.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/mobile/src/features/threads/ApprovalChangeLines.tsx b/apps/mobile/src/features/threads/ApprovalChangeLines.tsx
+index 832bd8367a358813e47ccfd7153ec66b9c74ba7c..a99842ab6763bd7038cddf3775c2a8e4ce41ba57 100644
+--- a/apps/mobile/src/features/threads/ApprovalChangeLines.tsx
++++ b/apps/mobile/src/features/threads/ApprovalChangeLines.tsx
+@@ -1,5 +1,7 @@
+ import {
++  APPROVAL_OUTSIDE,
+   approvalChangeLines,
+   approvalChangeNotes,
++  approvalOutsidePaths,
+ } from "@t3tools/client-runtime/state/approval-file-change";
+ import type { ApprovalTextPart } from "@t3tools/client-runtime/state/thread-requests";
+@@ -37,4 +39,21 @@ export function ApprovalChangeLines(props: { readonly parts: ReadonlyArray<Appro
+ }
+ 
++/** Files that lie outside the thread's folder, by their real place, above all else on the card. */
++export function ApprovalOutsideNote(props: {
++  readonly change: ProviderApprovalFileChange | undefined;
++}) {
++  const m = useMessages();
++  return approvalOutsidePaths(props.change).map((parts, index) => (
++    <Text
++      // oxlint-disable-next-line react/no-array-index-key -- places never reorder and two may read alike
++      key={index}
++      selectable
++      className="font-sans text-xs leading-normal text-warning-foreground"
++    >
++      {`${m(APPROVAL_OUTSIDE)} ${parts.map((part) => part.text).join("")}`}
++    </Text>
++  ));
++}
++
+ /** Why the card shows no line, or what must be known about those it shows. */
+ export function ApprovalChangeNote(props: {
+diff --git a/apps/mobile/src/features/threads/PendingApprovalCard.tsx b/apps/mobile/src/features/threads/PendingApprovalCard.tsx
+index 3a350dae9aae42fda18c6d2b0ad78b76efc4d867..65efb6749b8b72758d9a03d3a090d951cf50998e 100644
+--- a/apps/mobile/src/features/threads/PendingApprovalCard.tsx
++++ b/apps/mobile/src/features/threads/PendingApprovalCard.tsx
+@@ -23,5 +23,9 @@ import { useFormattingLocale } from "../../i18n/formattingLocale";
+ import type { PendingApproval } from "@t3tools/client-runtime/work-log/thread-feed";
+ import { useEnvironmentScope } from "../../state/session";
+-import { ApprovalChangeLines, ApprovalChangeNote } from "./ApprovalChangeLines";
++import {
++  ApprovalChangeLines,
++  ApprovalChangeNote,
++  ApprovalOutsideNote,
++} from "./ApprovalChangeLines";
+ 
+ export interface PendingApprovalCardProps {
+@@ -70,4 +74,5 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
+           : (props.approval.appName ?? props.approval.requestKind)}
+       </Text>
++      <ApprovalOutsideNote change={props.approval.fileChange} />
+       {pushHooks ? (
+         <View className="gap-1.5">
+diff --git a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts
+index c28739c23535258701473675faf708520d90c248..6ee2dcf6a2ede3816f8bccf0a9ebc469b0d2b173 100644
+--- a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts
++++ b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts
+@@ -42,4 +42,5 @@ import {
+ } from "./claudeAutoMemoryRollback.ts";
+ import type { ProviderApprovalFileChange } from "@t3tools/contracts/approvalFileChange";
++import { nameOnOneLine } from "@t3tools/provider-acp/server/approvalFileChange";
+ import { claudeApprovalFileChange } from "../approvalFileChange.ts";
+ import { copyBeforeCompaction, isClaudeResumeHeadNotFound } from "./claudeRewindCopy.ts";
+@@ -5519,5 +5520,5 @@ function summarizeClaudeToolRequest(toolName: string, input: ClaudeNativeToolInp
+   const path = firstStringInputField(input, ["file_path", "path", "filename", "fileName"]);
+   if (path !== undefined) {
+-    return `${toolName}: ${withoutTrailingHighSurrogate(path.slice(0, 400))}`;
++    return `${toolName}: ${nameOnOneLine(path)}`;
+   }
+   const serialized = jsonStringifyForTool(claudeNativeToolInputValue(input));
+@@ -16892,5 +16893,5 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
+             nativeRequestId,
+             requestKind,
+-            prompt,
++            prompt: requestKind === "file-change" ? nameOnOneLine(prompt) : prompt,
+             presentation: claudeApprovalPresentation({
+               permissionMode: context.queryPolicy.permissionMode,
+@@ -16898,5 +16899,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
+               callbackOptions,
+             }),
+-            ...claudeApprovalFileChange(normalizedClaudeToolName(toolName), toolInput),
++            ...claudeApprovalFileChange(
++              normalizedClaudeToolName(toolName),
++              toolInput,
++              context.input.runtimePolicy,
++            ),
+           });
+           const decision = yield* Deferred.make<ClaudeApprovalResponse, never>();
+diff --git a/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts b/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts
+index b744c036e2670f401f4eede38f733e9284d56296..342ecc9909be969227902bc2d78a6a0da548706b 100644
+--- a/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts
++++ b/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts
+@@ -33,5 +33,9 @@ import {
+ import type { ManagedServerProvider } from "@t3tools/provider-core/server/snapshot";
+ import type { ProviderApprovalFileChange } from "@t3tools/contracts/approvalFileChange";
+-import { codexApprovalFileChange, codexPatchUpdated } from "../approvalFileChange.ts";
++import {
++  codexAccessFileChange,
++  codexApprovalFileChange,
++  codexPatchUpdated,
++} from "../approvalFileChange.ts";
+ import { nameOnOneLine } from "@t3tools/provider-acp/server/approvalFileChange";
+ import type { CodexEffectiveRuntime } from "../../provider/CodexManagedRuntime.ts";
+@@ -376,5 +380,5 @@ function codexPermissionsApprovalPrompt(
+   }
+   if (permissions.network?.enabled) lines.add("network");
+-  return [...lines].join("\n") || undefined;
++  return [...lines].map(nameOnOneLine).join("\n") || undefined;
+ }
+ 
+@@ -7712,4 +7716,6 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
+               ...codexApprovalFileChange(
+                 context.runningFileChangeItems.get(payload.itemId)?.changes,
++                context.input.runtimePolicy,
++                payload.grantRoot,
+               ),
+             });
+@@ -7779,4 +7785,5 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
+               prompt: codexPermissionsApprovalPrompt(payload.permissions) ?? null,
+               reason: payload.reason,
++              ...codexAccessFileChange(payload.permissions, context.input.runtimePolicy),
+             });
+             const decision = yield* Deferred.make<ProviderApprovalDecision, never>();
+diff --git a/apps/server/src/orchestration-v2/approvalFileChange.test.ts b/apps/server/src/orchestration-v2/approvalFileChange.test.ts
+index 266148176b18dced17928a0b0543fbadb8880e98..fc12469c8f355f810dfe81f84086bf5745ba9428 100644
+--- a/apps/server/src/orchestration-v2/approvalFileChange.test.ts
++++ b/apps/server/src/orchestration-v2/approvalFileChange.test.ts
+@@ -171,4 +171,7 @@ type ShownCard = readonly [
+ ];
+ 
++/** Of files outside the thread's folder, as these are: that is said also where no line is shown. */
++const UNSHOWN = ["", "unshown"] as const;
++
+ /** What each approval shows, by the id the agent gave the request. */
+ const shownCards = (harness: AdapterHarness.AdapterHarness): Record<string, ShownCard> =>
+@@ -425,5 +428,5 @@ describe("a file change approval", () => {
+         ],
+         // No text is better than the old one.
+-        unreadable: ["update /w/b.ts", undefined, undefined],
++        unreadable: ["update /w/b.ts", ...UNSHOWN],
+         "never-started": [undefined, undefined, undefined],
+         "broken-name": ["delete /w/e⏎+x.ts", "-gone", undefined],
+@@ -453,5 +456,5 @@ describe("a file change approval", () => {
+       const [first, review] = yield* playRecording("kiro", file);
+       // At its first question Kiro has sent the change only in a form of its own.
+-      assert.deepEqual(first, ["/w/kiro-permission-probe.txt", undefined, undefined]);
++      assert.deepEqual(first, ["/w/kiro-permission-probe.txt", ...UNSHOWN]);
+       assert.deepEqual(review, [
+         "/w/kiro-permission-probe.txt",
+@@ -702,10 +705,10 @@ describe("a file change approval", () => {
+         "id-only": ["/w/a.ts", edit, "earlier"],
+         command: ["npm run format", undefined, undefined],
+-        "one-of-two": ["/w/a.ts", undefined, undefined],
+-        unread: ["/w/a.ts", undefined, undefined],
++        "one-of-two": ["/w/a.ts", ...UNSHOWN],
++        unread: ["/w/a.ts", ...UNSHOWN],
+         "all-of-one": ["/w/a.ts", edit, undefined],
+-        delete: ["delete /w/a.ts", undefined, undefined],
+-        rename: ["move /w/a.ts -> /w/b.ts", undefined, undefined],
+-        move: ["move /w/a.ts\nmove /w/b⏎+c.ts", undefined, undefined],
++        delete: ["delete /w/a.ts", ...UNSHOWN],
++        rename: ["move /w/a.ts -> /w/b.ts", ...UNSHOWN],
++        move: ["move /w/a.ts\nmove /w/b⏎+c.ts", ...UNSHOWN],
+         untold: ["Delete the old notes", undefined, undefined],
+         signs: [
+@@ -715,5 +718,5 @@ describe("a file change approval", () => {
+         ],
+         "sign-deleted": ["delete +page.svelte", undefined, undefined],
+-        private: ["/w/a.ts", undefined, undefined],
++        private: ["/w/a.ts", ...UNSHOWN],
+       });
+     }).pipe(Effect.scoped, Effect.provide(AdapterHarness.testLayer())),
+@@ -973,4 +976,25 @@ describe("a file change approval", () => {
+   });
+ 
++  it.effect("keeps the end of a long name in sight on Claude's card", () =>
++    Effect.gen(function* () {
++      const { harness, claude } = yield* makeSupervisedThread;
++      const file_path = `/workspace/${"deep/".repeat(100)}.ssh/config`;
++      yield* claude
++        .requestToolPermission({
++          toolName: "Write",
++          toolInput: { file_path, content: "x" },
++          toolUseID: "tool-write",
++        })
++        .pipe(Effect.forkScoped);
++      yield* harness.awaitRequest();
++      const { turnItem } = yield* harness.awaitEventOf(
++        "turn_item.updated",
++        (event) => event.turnItem.type === "approval_request",
++      );
++      const prompt = turnItem.type === "approval_request" ? turnItem.prompt : undefined;
++      assert.match(prompt ?? "", /^Write: \/workspace\/deep.* … .*\/deep\/\.ssh\/config$/u);
++    }).pipe(Effect.scoped, Effect.provide(AdapterHarness.testLayer())),
++  );
++
+   it.effect("carries what Claude would write while it waits", () =>
+     Effect.gen(function* () {
+@@ -998,4 +1022,5 @@ describe("a file change approval", () => {
+       assert.deepEqual(waiting.type === "approval_request" ? waiting.fileChange : undefined, {
+         text: " # Notes\n-old line\n+new line",
++        outside: ["/workspace/notes.md"],
+       });
+ 
+diff --git a/apps/server/src/orchestration-v2/approvalFileChange.ts b/apps/server/src/orchestration-v2/approvalFileChange.ts
+index 780441a92324cf325811b97166b1f06ea41357f4..78e4291ed0f41c5ea0e478d2201bb7bb99041e6a 100644
+--- a/apps/server/src/orchestration-v2/approvalFileChange.ts
++++ b/apps/server/src/orchestration-v2/approvalFileChange.ts
+@@ -7,4 +7,5 @@ import type { ProviderApprovalFileChange } from "@t3tools/contracts/approvalFile
+ import {
+   approvalFileChange,
++  approvalOnDisk,
+   COMPARED,
+   comparedLines,
+@@ -13,4 +14,5 @@ import {
+   signed,
+ } from "@t3tools/provider-acp/server/approvalFileChange";
++import type { ThreadFolders, TouchedPath } from "@t3tools/provider-acp/server/approvalReach";
+ import type * as CodexSchema from "effect-codex-app-server/schema";
+ 
+@@ -75,10 +77,19 @@ function changedLines(
+ }
+ 
++const CLAUDE_FILE_TOOLS = new Set(["write", "edit", "multiedit", "notebookedit"]);
++const NO_FOLDERS: ThreadFolders = { cwd: null };
++
+ /** What Claude's file tools would write, read from the input the user is asked to approve. */
+ export function claudeApprovalFileChange(
+   tool: string,
+   toolInput: Record<string, unknown>,
++  folders: ThreadFolders = NO_FOLDERS,
+ ): { readonly fileChange?: ProviderApprovalFileChange } {
+-  return approvalFileChange(() => changedLines(tool, toolInput));
++  const paths = CLAUDE_FILE_TOOLS.has(tool) ? [toolInput.file_path, toolInput.notebook_path] : [];
++  return approvalOnDisk(
++    approvalFileChange(() => changedLines(tool, toolInput)),
++    () => ({ touched: paths.flatMap((path) => (typeof path === "string" ? [{ path }] : [])) }),
++    folders,
++  );
+ }
+ 
+@@ -124,9 +135,53 @@ function codexLines(
+ }
+ 
++interface CodexChange {
++  readonly path: string;
++  readonly kind: { readonly type: string; readonly move_path?: string | null };
++}
++
++/** The files a change of Codex touches, and the folder it wants to write to besides. */
++function codexTouched(
++  changes: ReadonlyArray<CodexChange>,
++  grantRoot: string | null | undefined,
++): ReadonlyArray<TouchedPath> {
++  const files = changes.flatMap(({ path, kind }) =>
++    kind.move_path
++      ? [{ path, removed: true }, { path: kind.move_path }]
++      : [{ path, removed: kind.type === "delete" }],
++  );
++  return grantRoot?.trim() ? [...files, { path: grantRoot }] : files;
++}
++
+ /** What Codex would write: the changes of the item an approval names, as they were proposed. */
+ export function codexApprovalFileChange(
+   changes: ReadonlyArray<CodexSchema.V2FileUpdateChange> = [],
++  folders: ThreadFolders = NO_FOLDERS,
++  grantRoot?: string | null,
+ ): { readonly fileChange?: ProviderApprovalFileChange } {
+-  return approvalFileChange(() => (changes.length === 0 ? undefined : codexLines(changes)));
++  return approvalOnDisk(
++    approvalFileChange(() => (changes.length === 0 ? undefined : codexLines(changes))),
++    () => ({ touched: codexTouched(changes, grantRoot) }),
++    folders,
++  );
++}
++
++/** The place a grant begins at. The project's own folder and unnamed ones have none to look up. */
++function codexGrantedFolder(path: CodexSchema.V2FileSystemPath): ReadonlyArray<string> {
++  if (path.type === "path") return [path.path];
++  if (path.type === "glob_pattern") return [path.pattern.replace(/[^\\/]*[*?[{].*$/su, "") || "."];
++  if (path.value.kind === "root") return ["/"];
++  return path.value.kind === "slash_tmp" ? ["/tmp"] : [];
++}
++
++/** The folders Codex asks to write to. */
++export function codexAccessFileChange(
++  { fileSystem }: CodexSchema.PermissionsRequestApprovalParams["permissions"],
++  folders: ThreadFolders,
++): { readonly fileChange?: ProviderApprovalFileChange } {
++  const entries = (fileSystem?.entries ?? []).flatMap(({ access, path }) =>
++    access === "write" ? codexGrantedFolder(path) : [],
++  );
++  const touched = [...(fileSystem?.write ?? []), ...entries].map((path) => ({ path }));
++  return approvalOnDisk({}, () => ({ touched }), folders);
+ }
+ 
+diff --git a/apps/server/src/orchestration-v2/approvalSaysOutside.test.ts b/apps/server/src/orchestration-v2/approvalSaysOutside.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..a0a8e604f74920e197df9640bd7ad62a1e7e30bb
+--- /dev/null
++++ b/apps/server/src/orchestration-v2/approvalSaysOutside.test.ts
+@@ -0,0 +1,227 @@
++import { assert, describe, it } from "@effect/vitest";
++import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
++import * as Effect from "effect/Effect";
++import * as FileSystem from "effect/FileSystem";
++import * as Layer from "effect/Layer";
++import * as Path from "effect/Path";
++
++import {
++  acpCards,
++  type ApprovalCard,
++  codexCards,
++  makeProjectFolder,
++} from "../../testkit/ApprovalCards.ts";
++import * as ServerSettings from "../serverSettings.ts";
++import { claudeApprovalFileChange, codexAccessFileChange } from "./approvalFileChange.ts";
++
++const TestLayer = Layer.merge(AdapterHarness.testLayer(), ServerSettings.layerTest());
++
++/** A project whose `notes.txt` is a link to `keys/config` beside the project's folder. */
++const makeLinkedProject = Effect.gen(function* () {
++  const fileSystem = yield* FileSystem.FileSystem;
++  const path = yield* Path.Path;
++  const { home, project } = yield* makeProjectFolder;
++  const config = path.join(home, "keys", "config");
++  yield* fileSystem.makeDirectory(path.dirname(config));
++  yield* fileSystem.writeFileString(config, "Host a\n");
++  yield* fileSystem.symlink(config, path.join(project, "notes.txt"));
++  yield* fileSystem.writeFileString(path.join(project, "a.txt"), "a\n");
++  return { home, project, config };
++});
++
++const outsideOf = (cards: Readonly<Record<string, ApprovalCard>>) =>
++  Object.fromEntries(Object.entries(cards).map(([id, card]) => [id, card.fileChange?.outside]));
++
++describe("a card for a file outside the thread's folder", () => {
++  it.effect("names its real place for an ACP agent, with and without the change", () =>
++    Effect.gen(function* () {
++      const { project, config } = yield* makeLinkedProject;
++      const diff = (path: string) =>
++        ({ type: "diff", path, oldText: "a\n", newText: "b\n" }) as const;
++      const cards = yield* acpCards({ cwd: project }, [
++        { toolCallId: "link", kind: "edit", content: [diff(`${project}/notes.txt`)] },
++        { toolCallId: "no-change", kind: "edit", locations: [{ path: "notes.txt" }] },
++        { toolCallId: "input", kind: "edit", rawInput: { file_path: "../../keys/config" } },
++        { toolCallId: "moved", kind: "move", rawInput: { oldPath: "a.txt", newPath: "notes.txt" } },
++        { toolCallId: "deleted", kind: "delete", locations: [{ path: "notes.txt" }] },
++        // Neither word of the agent makes a write one that touches only the link.
++        {
++          toolCallId: "says-delete",
++          kind: "delete",
++          locations: [{ path: "notes.txt" }],
++          content: [diff("notes.txt")],
++        },
++        { toolCallId: "says-old", kind: "edit", rawInput: { oldPath: "notes.txt" } },
++        { toolCallId: "inside", kind: "edit", content: [diff("a.txt")] },
++        {
++          toolCallId: "many",
++          kind: "edit",
++          locations: ["1", "2", "a.txt", "3", "4", "5"].map((name) => ({ path: `../${name}` })),
++        },
++      ]);
++      const beside = (name: string) => project.replace(/project$/u, name);
++      assert.deepEqual(outsideOf(cards), {
++        link: [config],
++        "no-change": [config],
++        input: [config],
++        moved: [config],
++        // Only the link goes.
++        deleted: undefined,
++        "says-delete": [config],
++        "says-old": [config],
++        inside: undefined,
++        many: [beside("1"), beside("2"), beside("a.txt"), "… +3"],
++      });
++      assert.equal(cards["no-change"]?.fileChange?.note, "unshown");
++      assert.include(cards.link?.fileChange?.text, "\n-a\n+b");
++    }).pipe(Effect.scoped, Effect.provide(TestLayer)),
++  );
++
++  it.effect("knows the thread's other folders", () =>
++    Effect.gen(function* () {
++      const { home, project, config } = yield* makeLinkedProject;
++      const cards = yield* acpCards(
++        { cwd: project, workspace: { folders: [], extraRoots: [`${home}/keys`] } },
++        [
++          { toolCallId: "added", kind: "edit", locations: [{ path: config }] },
++          { toolCallId: "beside", kind: "edit", locations: [{ path: `${home}/b.txt` }] },
++        ],
++      );
++      assert.deepEqual(outsideOf(cards), { added: undefined, beside: [`${home}/b.txt`] });
++    }).pipe(Effect.scoped, Effect.provide(TestLayer)),
++  );
++
++  it.effect("names it also when an update of the call named one that cannot be checked", () =>
++    Effect.gen(function* () {
++      const { project, config } = yield* makeLinkedProject;
++      const call = (toolCallId: string, ...paths: ReadonlyArray<string>) =>
++        ({
++          sessionUpdate: "tool_call",
++          toolCallId,
++          title: "Edit",
++          kind: "edit",
++          locations: paths.map((path) => ({ path })),
++        }) as const;
++      const path = "~/.t3-none/config";
++      const cards = yield* acpCards(
++        { cwd: project },
++        [
++          { toolCallId: "home" },
++          { toolCallId: "replaced" },
++          { toolCallId: "own", locations: [{ path: config }] },
++          { toolCallId: "dropped", kind: "edit", locations: [{ path: config }] },
++          { toolCallId: "chunk" },
++        ],
++        [
++          call("home", path),
++          call("replaced", path),
++          { ...call("replaced", "a.txt"), sessionUpdate: "tool_call_update" },
++          call("own", path),
++          { unread: "dropped" },
++          call("chunk", "a.txt"),
++          {
++            sessionUpdate: "tool_call_content_chunk",
++            toolCallId: "chunk",
++            content: { type: "diff", path, newText: "a" },
++          },
++        ],
++      );
++      const home = cards.home?.fileChange?.outside?.[0] ?? "";
++      assert.match(home, /^\/.*\/\.t3-none\/config$/u);
++      assert.deepEqual(outsideOf(cards), {
++        home: [home],
++        replaced: [home],
++        own: [config, home],
++        dropped: [config],
++        chunk: [home],
++      });
++    }).pipe(Effect.scoped, Effect.provide(TestLayer)),
++  );
++
++  it.effect("keeps the end of a folder in sight that Codex asks to write to", () =>
++    Effect.gen(function* () {
++      const { project } = yield* makeLinkedProject;
++      const { cards } = yield* codexCards({ cwd: project }, [
++        { id: "folder", write: `/w/${"deep/".repeat(60)}.ssh` },
++      ]);
++      assert.match(cards.folder?.prompt ?? "", /^write \/w\/deep.* … .*\/deep\/\.ssh$/u);
++    }).pipe(Effect.scoped, Effect.provide(TestLayer)),
++  );
++
++  it.effect("names it for Codex, also of a new name and of a folder it asks for", () =>
++    Effect.gen(function* () {
++      const { home, project, config } = yield* makeLinkedProject;
++      const diff = "@@ -1 +1 @@\n-a\n+b\n";
++      const { cards } = yield* codexCards({ cwd: project }, [
++        {
++          id: "link",
++          changes: [
++            { path: `${project}/notes.txt`, kind: { type: "update", move_path: null }, diff },
++          ],
++        },
++        {
++          id: "moved",
++          changes: [
++            {
++              path: `${project}/a.txt`,
++              kind: { type: "update", move_path: `${project}/../../keys/new` },
++              diff,
++            },
++          ],
++        },
++        {
++          id: "folder",
++          changes: [{ path: `${project}/b.txt`, kind: { type: "add" }, diff: "b" }],
++          grantRoot: `${home}/keys`,
++        },
++        {
++          id: "inside",
++          changes: [{ path: `${project}/a.txt`, kind: { type: "delete" }, diff: "a" }],
++        },
++      ]);
++      assert.deepEqual(outsideOf(cards), {
++        link: [config],
++        moved: [`${home}/keys/new`],
++        folder: [`${home}/keys`],
++        inside: undefined,
++      });
++      assert.deepEqual(
++        codexAccessFileChange(
++          {
++            fileSystem: {
++              read: ["/usr/share"],
++              write: [`${project}/build`],
++              entries: [
++                { access: "write", path: { type: "path", path: `${project}/notes.txt` } },
++                { access: "write", path: { type: "glob_pattern", pattern: `${home}/keys/*.pem` } },
++                { access: "write", path: { type: "glob_pattern", pattern: "**/*.ts" } },
++                { access: "write", path: { type: "special", value: { kind: "root" } } },
++              ],
++            },
++          },
++          { cwd: project },
++        ),
++        {
++          fileChange: {
++            text: "",
++            note: "unshown",
++            outside: [config, `${home}/keys`, "/"],
++          },
++        },
++      );
++    }).pipe(Effect.scoped, Effect.provide(TestLayer)),
++  );
++
++  it.effect("names it for Claude's file tools, and says nothing about another field", () =>
++    Effect.gen(function* () {
++      const { project, config } = yield* makeLinkedProject;
++      const said = (tool: string, input: Record<string, unknown>) =>
++        claudeApprovalFileChange(tool, input, { cwd: project }).fileChange?.outside;
++      const edit = { old_string: "a", new_string: "b" };
++      assert.deepEqual(said("edit", { file_path: `${project}/notes.txt`, ...edit }), [config]);
++      assert.deepEqual(said("notebookedit", { notebook_path: config, new_source: "" }), [config]);
++      assert.isUndefined(said("write", { file_path: `${project}/a.txt`, content: "b" }));
++      assert.isUndefined(said("bash", { file_path: config }));
++    }).pipe(Effect.scoped, Effect.provide(TestLayer)),
++  );
++});
+diff --git a/apps/server/testkit/ApprovalCards.ts b/apps/server/testkit/ApprovalCards.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..ef63e19ffc61fc237d8ea612c47f8fc00e567c14
+--- /dev/null
++++ b/apps/server/testkit/ApprovalCards.ts
+@@ -0,0 +1,235 @@
++import type { ProviderApprovalFileChange } from "@t3tools/contracts/approvalFileChange";
++import type { RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
++import { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
++import type { ProviderApprovalDecision } from "@t3tools/contracts/providerPolicy";
++import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
++import { CodexSettings } from "@t3tools/contracts/settings";
++import { AcpProviderCapabilities, makeAcpAdapter } from "@t3tools/provider-acp/server/adapter";
++import { makeFakeAcpRuntime } from "@t3tools/provider-acp/testing";
++import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
++import type { ProviderAdapterRuntimePolicy } from "@t3tools/provider-core/server/ProviderAdapter";
++import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
++import { resolveSelfInvocation } from "@t3tools/shared/nodeRuntime";
++import type * as EffectAcpSchema from "effect-acp/compat";
++import type * as CodexSchema from "effect-codex-app-server/schema";
++import * as Digest from "effect/crypto/Digest";
++import * as Effect from "effect/Effect";
++import * as FileSystem from "effect/FileSystem";
++import * as Path from "effect/Path";
++import * as Schema from "effect/Schema";
++
++import { ServerConfig } from "../src/config.ts";
++import { makeFakeCodexClient } from "../src/orchestration-v2/Adapters/CodexFakeClient.ts";
++import * as CodexAdapter from "../src/orchestration-v2/Adapters/CodexAdapter.ts";
++import { CODEX_DEFAULT_INSTANCE_ID } from "../src/orchestration-v2/Adapters/CodexAdapterSupport.ts";
++import { projectTurnItemForWire } from "../src/orchestration-v2/WireProjection.ts";
++import * as CodexSampleUsage from "../src/usage/CodexSampleUsage.ts";
++import { makeReplayServerConfig } from "./ProviderReplayHarness.ts";
++
++const ACP_INSTANCE = ProviderInstanceId.make("acp-approval-cards");
++const ACP_ANSWERS = [
++  { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
++  { optionId: "reject_once", name: "Reject", kind: "reject_once" },
++] as const;
++const CODEX_SETTINGS = Schema.decodeSync(CodexSettings)({});
++const decodeItem = Schema.decodeUnknownSync(OrchestrationV2TurnItem);
++
++type Policy = Partial<ProviderAdapterRuntimePolicy>;
++
++export interface ApprovalCard {
++  readonly prompt: string | undefined;
++  readonly fileChange: ProviderApprovalFileChange | undefined;
++}
++
++/** A folder with a project in it, and what lies beside the project. Real paths, as macOS has links. */
++export const makeProjectFolder = Effect.gen(function* () {
++  const fileSystem = yield* FileSystem.FileSystem;
++  const path = yield* Path.Path;
++  const home = yield* fileSystem.realPath(
++    yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-approval-cards-" }),
++  );
++  const project = path.join(home, "work", "project");
++  yield* fileSystem.makeDirectory(project, { recursive: true });
++  return { home, project };
++});
++
++/** Answers each card by `answer` until the turn ends, and gives the cards by the agent's own ids. */
++const answerCards = Effect.fnUntraced(function* (
++  harness: AdapterHarness.AdapterHarness,
++  answer: (nativeId: string) => ProviderApprovalDecision,
++) {
++  const turn = yield* (yield* harness.ensureThread()).startTurn("Change the files.");
++  const seen = new Set<RuntimeRequestId>();
++  yield* Effect.gen(function* () {
++    while (true) {
++      const { id, nativeRequestRef } = yield* turn.awaitRequest((request) => !seen.has(request.id));
++      seen.add(id);
++      yield* turn.respond({ requestId: id, decision: answer(nativeRequestRef?.nativeId ?? "") });
++    }
++  }).pipe(Effect.forkScoped);
++  yield* turn.awaitTerminal();
++  const cards: Record<string, ApprovalCard> = {};
++  for (const item of harness.turnItems()) {
++    // As a client reads it: what the contract does not know is dropped.
++    const shown = decodeItem(projectTurnItemForWire(item));
++    if (shown.type !== "approval_request") continue;
++    cards[shown.nativeItemRef?.nativeId ?? ""] = {
++      prompt: shown.prompt,
++      fileChange: shown.fileChange,
++    };
++  }
++  return cards;
++});
++
++/** The cards of these requests of an ACP agent, one after the other, all declined. */
++export const acpCards = Effect.fnUntraced(function* (
++  policy: Policy,
++  requests: ReadonlyArray<EffectAcpSchema.ToolCallUpdate>,
++  /** What it sends first. One that is no update of a call is sent as one that nobody can read. */
++  before: ReadonlyArray<EffectAcpSchema.SessionUpdate | { readonly unread: string }> = [],
++) {
++  const adapter = yield* makeAcpAdapter({
++    instanceId: ACP_INSTANCE,
++    selfInvocation: yield* resolveSelfInvocation(),
++    flavor: {
++      driver: ProviderDriverKind.make("acp-test"),
++      capabilities: AcpProviderCapabilities,
++      makeRuntime: (runtimeInput) =>
++        makeFakeAcpRuntime({
++          onPrompt: (_prompt, _options, controller) =>
++            Effect.gen(function* () {
++              for (const update of before) {
++                yield* "unread" in update
++                  ? controller.emitUndecodableNotification("session/update", {
++                      sessionId: controller.sessionId,
++                      update: {
++                        sessionUpdate: "tool_call_update",
++                        toolCallId: update.unread,
++                        locations: [{ path: 7 }],
++                      },
++                    })
++                  : controller.emitSessionUpdate(update);
++              }
++              for (const toolCall of requests) {
++                yield* controller.requestPermission({
++                  sessionId: controller.sessionId,
++                  toolCall,
++                  options: ACP_ANSWERS,
++                });
++              }
++              return { stopReason: "end_turn" as const };
++            }),
++        }).pipe(Effect.map((fake) => fake.attach(runtimeInput))),
++    },
++  });
++  const harness = yield* AdapterHarness.open(adapter, {
++    modelSelection: { instanceId: ACP_INSTANCE, model: "default" },
++    runtimePolicy: { runtimeMode: "approval-required", ...policy },
++  });
++  return yield* answerCards(harness, () => "decline");
++});
++
++export interface CodexAsk {
++  readonly id: string;
++  /** Not announced at all when left out. */
++  readonly changes?: ReadonlyArray<CodexSchema.V2FileUpdateChange>;
++  /** What Codex makes of them before it asks. */
++  readonly updated?: ReadonlyArray<CodexSchema.V2FileUpdateChange> | undefined;
++  readonly grantRoot?: string;
++  /** Asks in the form that Codex had before. */
++  readonly former?: boolean;
++  /** Asks to write to this folder instead. */
++  readonly write?: string;
++  readonly decision?: ProviderApprovalDecision;
++}
++
++/** The cards of these file changes of Codex, one after the other, and what Codex was answered. */
++export const codexCards = Effect.fnUntraced(function* (
++  policy: Policy,
++  asks: ReadonlyArray<CodexAsk>,
++) {
++  const answers: Record<string, unknown> = {};
++  const fake = yield* makeFakeCodexClient({
++    onTurnStart: ({ threadId, turnId, controller }) =>
++      Effect.gen(function* () {
++        for (const { id, changes, updated, grantRoot, former, write } of asks) {
++          if (write !== undefined) {
++            yield* controller.sendServerRequest("item/permissions/requestApproval", {
++              threadId,
++              turnId,
++              itemId: id,
++              cwd: "/",
++              startedAtMs: 1790297014297,
++              permissions: { fileSystem: { write: [write] } },
++            });
++            continue;
++          }
++          if (former) {
++            const answer = yield* controller.sendServerRequest("applyPatchApproval", {
++              callId: id,
++              conversationId: threadId,
++              fileChanges: Object.fromEntries(
++                (changes ?? []).map(({ path, diff, kind }) => [
++                  path,
++                  kind.type === "update"
++                    ? { ...kind, unified_diff: diff }
++                    : { type: kind.type, content: diff },
++                ]),
++              ),
++              grantRoot: grantRoot ?? null,
++            });
++            answers[id] = (answer as CodexSchema.ApplyPatchApprovalResponse).decision;
++            continue;
++          }
++          if (changes !== undefined) {
++            yield* controller.emitItem({
++              phase: "started",
++              threadId,
++              turnId,
++              item: { type: "fileChange", id, status: "inProgress", changes },
++            });
++          }
++          if (updated !== undefined) {
++            yield* controller.emitNotification("item/fileChange/patchUpdated", {
++              threadId,
++              turnId,
++              itemId: id,
++              changes: updated,
++            });
++          }
++          const answer = yield* controller.sendServerRequest("item/fileChange/requestApproval", {
++            threadId,
++            turnId,
++            itemId: id,
++            startedAtMs: 1790297014297,
++            reason: null,
++            grantRoot: grantRoot ?? null,
++          });
++          answers[id] = (answer as CodexSchema.FileChangeRequestApprovalResponse).decision;
++        }
++        yield* controller.completeTurn({ threadId, turnId });
++      }),
++  });
++  const serverConfig = yield* makeReplayServerConfig("approval-cards").pipe(Effect.orDie);
++  const adapter = yield* CodexAdapter.makeCodexAdapter({
++    instanceId: CODEX_DEFAULT_INSTANCE_ID,
++    settings: CODEX_SETTINGS,
++    environment: {},
++    clientFactory: { open: () => Effect.succeed(fake.client) },
++    digest: yield* Digest.Digest,
++    fileSystem: yield* FileSystem.FileSystem,
++    idAllocator: yield* IdAllocator.IdAllocatorV2,
++    serverConfig,
++    sampleUsage: yield* CodexSampleUsage.CodexSampleUsage.pipe(
++      Effect.provide(CodexSampleUsage.layer),
++      Effect.provideService(ServerConfig, serverConfig),
++    ),
++  });
++  const harness = yield* AdapterHarness.open(adapter, {
++    modelSelection: { instanceId: CODEX_DEFAULT_INSTANCE_ID, model: "gpt-5.4" },
++    runtimePolicy: { runtimeMode: "approval-required", ...policy },
++  });
++  const decisions = new Map(asks.map(({ id, decision }) => [id, decision ?? "decline"]));
++  const cards = yield* answerCards(harness, (id) => decisions.get(id) ?? "decline");
++  return { cards, answers };
++});
+diff --git a/apps/web/src/components/chat/ApprovalChangeLines.tsx b/apps/web/src/components/chat/ApprovalChangeLines.tsx
+index d6514476e4894acc39fc9d1611c09ef610c15ced..ab8864ba2fae6ae821eb636a890239969f6a5faf 100644
+--- a/apps/web/src/components/chat/ApprovalChangeLines.tsx
++++ b/apps/web/src/components/chat/ApprovalChangeLines.tsx
+@@ -1,5 +1,7 @@
+ import {
++  APPROVAL_OUTSIDE,
+   approvalChangeLines,
+   approvalChangeNotes,
++  approvalOutsidePaths,
+ } from "@t3tools/client-runtime/state/approval-file-change";
+ import type { ApprovalTextPart } from "@t3tools/client-runtime/state/thread-requests";
+@@ -8,4 +10,37 @@ import { useMessages } from "gt-react";
+ import { cn } from "~/lib/utils";
+ 
++function ApprovalParts({ parts }: { parts: ReadonlyArray<ApprovalTextPart> }) {
++  return parts.map((part, index) => (
++    <span
++      // oxlint-disable-next-line react/no-array-index-key -- parts never reorder and two may read alike
++      key={index}
++      className={part.named ? "rounded-xs bg-warning-surface text-warning-foreground" : undefined}
++    >
++      {part.text}
++    </span>
++  ));
++}
++
++/** Files that lie outside the thread's folder, by their real place, above all else on the card. */
++export function ApprovalOutsideNote({
++  change,
++}: {
++  change: ProviderApprovalFileChange | undefined;
++}) {
++  const m = useMessages();
++  return approvalOutsidePaths(change).map((parts, index) => (
++    <span
++      // oxlint-disable-next-line react/no-array-index-key -- places never reorder and two may read alike
++      key={index}
++      className="block font-sans text-xs text-warning-foreground select-text! wrap-anywhere"
++    >
++      {m(APPROVAL_OUTSIDE)}{" "}
++      <span className="font-mono">
++        <ApprovalParts parts={parts} />
++      </span>
++    </span>
++  ));
++}
++
+ /** The lines of a file change, the wrapped rest of each set in. Lines that stay are dimmed. */
+ export function ApprovalChangeLines({ parts }: { parts: ReadonlyArray<ApprovalTextPart> }) {
+@@ -17,15 +52,5 @@ export function ApprovalChangeLines({ parts }: { parts: ReadonlyArray<ApprovalTe
+     >
+       {line.sign}
+-      {line.parts.map((part, index) => (
+-        <span
+-          // oxlint-disable-next-line react/no-array-index-key -- parts never reorder and two may read alike
+-          key={index}
+-          className={
+-            part.named ? "rounded-xs bg-warning-surface text-warning-foreground" : undefined
+-          }
+-        >
+-          {part.text}
+-        </span>
+-      ))}
++      <ApprovalParts parts={line.parts} />
+     </span>
+   ));
+diff --git a/apps/web/src/components/chat/ApprovalText.tsx b/apps/web/src/components/chat/ApprovalText.tsx
+index 9bcfac11e6208961bb477fd66b358ec0cb5799c3..4d9807d094092bad1a67b3617f5f5f86c545ab57 100644
+--- a/apps/web/src/components/chat/ApprovalText.tsx
++++ b/apps/web/src/components/chat/ApprovalText.tsx
+@@ -7,5 +7,9 @@ import { useFormattingLocale } from "~/i18n/I18nProvider";
+ import { observeResize } from "~/lib/observeResize";
+ import { cn } from "~/lib/utils";
+-import { ApprovalChangeLines, ApprovalChangeNote } from "./ApprovalChangeLines";
++import {
++  ApprovalChangeLines,
++  ApprovalChangeNote,
++  ApprovalOutsideNote,
++} from "./ApprovalChangeLines";
+ 
+ /**
+@@ -33,4 +37,5 @@ export function ApprovalText({
+   return (
+     <>
++      <ApprovalOutsideNote change={change} />
+       <ApprovalTextBox
+         parts={parts}
+diff --git a/apps/web/src/components/chat/approvalSaysOutside.browser.test.tsx b/apps/web/src/components/chat/approvalSaysOutside.browser.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..b92421584fc03b862257180176da9a7c21f387f5
+--- /dev/null
++++ b/apps/web/src/components/chat/approvalSaysOutside.browser.test.tsx
+@@ -0,0 +1,38 @@
++import "~/index.css";
++
++import type { ProviderApprovalFileChange } from "@t3tools/contracts/approvalFileChange";
++import { expect, it } from "vite-plus/test";
++
++import { render } from "../../../test/render";
++import { ApprovalText } from "./ApprovalText";
++
++const card = (change: ProviderApprovalFileChange) =>
++  render(
++    <div role="group" aria-label="card">
++      <ApprovalText text="notes.txt" change={change} />
++    </div>,
++  );
++
++it("says above the names where a file outside the thread's folder really lies", async () => {
++  await using screen = await card({
++    text: "",
++    note: "unshown",
++    outside: ["/srv/a/.ssh/\u202Econfig", "… +3"],
++  });
++  const group = screen.getByRole("group", { name: "card" });
++  await expect.element(group).toBeVisible();
++  expect(Array.from(group.element().children, (line) => line.textContent)).toEqual([
++    "Outside this thread's folder: /srv/a/.ssh/U+202Econfig",
++    "Outside this thread's folder: … +3",
++    "notes.txt",
++    "This card cannot show what would change.",
++  ]);
++  expect(group.element().firstElementChild!.className).toContain("text-warning-foreground");
++});
++
++it("says nothing of a file inside it", async () => {
++  await using screen = await card({ text: "-a\n+b" });
++  const group = screen.getByRole("group", { name: "card" });
++  await expect.element(group).toHaveTextContent("notes.txt-a+b");
++  expect(group.element().children).toHaveLength(1);
++});
+diff --git a/packages/client-runtime/src/state/approvalFileChange.ts b/packages/client-runtime/src/state/approvalFileChange.ts
+index c0374f0d52ca4096587a4636b8b8eec2838c3f51..40027ff59c71f4b4c9d8099e222041ae94bef76a 100644
+--- a/packages/client-runtime/src/state/approvalFileChange.ts
++++ b/packages/client-runtime/src/state/approvalFileChange.ts
+@@ -14,4 +14,11 @@ const WHOLE = {
+ };
+ 
++/** What a card says first of all, once for each of these files. */
++export const APPROVAL_OUTSIDE = msg("Outside this thread's folder:");
++
++/** The real places of files outside the thread's folder, undrawn characters by name. */
++export const approvalOutsidePaths = (change: ProviderApprovalFileChange | undefined) =>
++  (change?.outside ?? []).map((path) => approvalTextParts(path).parts);
++
+ /** What a card says below the change, or in place of it. */
+ const APPROVAL_CHANGE_NOTES = {
+diff --git a/packages/contracts/src/approvalFileChange.ts b/packages/contracts/src/approvalFileChange.ts
+index 220ea4ae59d7653e8cb2f62ac43181d498a5f14f..f9a1ea157084c149cbe0927743f3885765fe8a4e 100644
+--- a/packages/contracts/src/approvalFileChange.ts
++++ b/packages/contracts/src/approvalFileChange.ts
+@@ -9,4 +9,6 @@ export const ProviderApprovalFileChange = Schema.Struct({
+   /** Why the card shows no line, or that the agent sent these before it asked. */
+   note: Schema.optional(Schema.Literals(["unshown", "too-long", "earlier"])),
++  /** The real places of files outside the thread's folders. The last entry may count the rest. */
++  outside: Schema.optional(Schema.Array(Schema.String)),
+   /**
+    * Set when `text` is only the beginning: UTF-16 units left out, and the end after them. `writes`
+diff --git a/packages/provider-acp/package.json b/packages/provider-acp/package.json
+index 30767b68079d8697de82dd08581fb2baf5f7f4e1..c04d93c41fa9427667e9345d6d61cdd681810d86 100644
+--- a/packages/provider-acp/package.json
++++ b/packages/provider-acp/package.json
+@@ -7,4 +7,5 @@
+     "./server/adapter": "./src/server/adapter.ts",
+     "./server/approvalFileChange": "./src/server/approvalFileChange.ts",
++    "./server/approvalReach": "./src/server/approvalReach.ts",
+     "./server/capabilities": "./src/server/capabilities.ts",
+     "./server/clientPolicy": "./src/server/clientPolicy.ts",
+diff --git a/packages/provider-acp/src/server/adapter.ts b/packages/provider-acp/src/server/adapter.ts
+index 3e83cd20b194caa306e104658ad6b6c5dc8af325..06adb8c6b4e927a992e29396839b4f41640c0180 100644
+--- a/packages/provider-acp/src/server/adapter.ts
++++ b/packages/provider-acp/src/server/adapter.ts
+@@ -108,4 +108,5 @@ import {
+ } from "@t3tools/provider-core/server/promptSuggestion";
+ import { acpApprovalPrompt, acpRequestFileChange } from "./approvalFileChange.ts";
++import { namedBy, namedField, namedIn } from "./approvalReach.ts";
+ import {
+   makeAcpMcpOverAcpBridge,
+@@ -8788,4 +8789,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+                       ...stored,
+                       changedPaths: mergeAcpChangedPaths(stored.changedPaths, chunkPaths),
++                      ...namedField(
++                        mergeAcpChangedPaths(stored.changedPaths, chunkPaths),
++                        namedBy(stored),
++                        namedIn({ content: [update.content] }),
++                      ),
+                       ...(update.content.type === "diff" ? { carriedDiff: true as const } : {}),
+                     }
+@@ -9997,4 +10003,5 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+                           unread: (id) => unreadToolCalls.has(params.sessionId, id),
+                           cwd: approvalContext.input.runtimePolicy.cwd,
++                          workspace: approvalContext.input.runtimePolicy.workspace,
+                         }),
+                     ),
+diff --git a/packages/provider-acp/src/server/approvalFileChange.ts b/packages/provider-acp/src/server/approvalFileChange.ts
+index 4d2e339f1d88ab300768a4cd3f34ce398f565e45..f171ae5b000c89e6e5c8df82a1286b1144ae31be 100644
+--- a/packages/provider-acp/src/server/approvalFileChange.ts
++++ b/packages/provider-acp/src/server/approvalFileChange.ts
+@@ -4,4 +4,11 @@ import * as Schema from "effect/Schema";
+ import type * as EffectAcpSchema from "effect-acp/compat";
+ 
++import {
++  namedBy,
++  namedIn,
++  reachOf,
++  type ThreadFolders,
++  type TouchedPath,
++} from "./approvalReach.ts";
+ import { ACP_RAW_INPUT_PATH_KEYS, unknownRecord } from "./clientPolicy.ts";
+ import {
+@@ -127,4 +134,34 @@ export function approvalFileChange(
+ }
+ 
++const MOST_NAMED = 3;
++
++/** The real places of those files that lie outside the thread's folders. */
++function saidOutside(touched: ReadonlyArray<TouchedPath>, folders: ThreadFolders) {
++  const { outside } = reachOf(touched, folders);
++  if (outside.length === 0) return {};
++  const named = outside.slice(0, MOST_NAMED).map(nameOnOneLine);
++  const others = outside.length - named.length;
++  return { outside: others === 0 ? named : [...named, `… +${others}`] };
++}
++
++/**
++ * The approval with what only the disk tells. A path alone does not say where it leads: it may go
++ * through a link, or up and out. This must never cost the approval either.
++ */
++export function approvalOnDisk(
++  approval: ReturnType<typeof approvalFileChange>,
++  asked: () => { readonly touched: ReadonlyArray<TouchedPath> },
++  folders: ThreadFolders,
++): ReturnType<typeof approvalFileChange> {
++  try {
++    const { touched } = asked();
++    const said = saidOutside(touched, folders);
++    if (Object.keys(said).length === 0) return approval;
++    return { fileChange: { ...(approval.fileChange ?? { text: "", note: "unshown" }), ...said } };
++  } catch {
++    return approval;
++  }
++}
++
+ const CONTEXT_LINES = 3;
+ 
+@@ -227,14 +264,10 @@ function kiroReview(request: EffectAcpSchema.RequestPermissionRequest) {
+   if (kiro?.type !== "turn_approval" || !Array.isArray(kiro.files)) return undefined;
+   return kiro.files.map((file) => ({
+-    path: String(unknownRecord(file)?.path ?? ""),
++    path: typeof file === "string" ? file : String(unknownRecord(file)?.path ?? ""),
+     toolCallId: String(unknownRecord(file)?.toolCallId ?? ""),
+   }));
+ }
+ 
+-/**
+- * The change an ACP agent asks about: the one in its request, else the one it sent before for the
+- * same call, which the card then says.
+- */
+-export function acpRequestFileChange(input: {
++interface AcpRequest extends ThreadFolders {
+   readonly driver: string;
+   /** As it came, without what earlier updates said of the call. */
+@@ -246,6 +279,62 @@ export function acpRequestFileChange(input: {
+   /** Whether an update of a call could not be read. */
+   readonly unread: (toolCallId: string) => boolean;
+-  readonly cwd: string | null;
+-}): ReturnType<typeof approvalFileChange> {
++}
++
++/** A field no schema vouches for, when it holds a path. */
++const touchedAt = (path: unknown, removed = false): ReadonlyArray<TouchedPath> =>
++  typeof path === "string" ? [{ path, removed }] : [];
++
++/** The paths that the request and the updates before it name. Policy may know them as one unknown. */
++function acpLocations({ request: { toolCall }, tools }: AcpRequest) {
++  const paths = [
++    ...namedIn({ locations: toolCall.locations }),
++    ...namedBy(tools.get(toolCall.toolCallId)),
++  ];
++  return [...new Set(paths)].map((path) => ({ path }));
++}
++
++/** Every file an ACP request names, in its fields or in its change. */
++function acpTouched(input: AcpRequest): ReadonlyArray<TouchedPath> {
++  const { request, named } = input;
++  const { oldPath, newPath } = unknownRecord(named.rawInput) ?? {};
++  const from = named.kind === "move" && newPath !== oldPath ? oldPath : undefined;
++  const consent = unknownRecord(unknownRecord(unknownRecord(request._meta)?.kiro)?.consent);
++  const deletes = named.kind === "delete";
++  const changes = changesIn(named.content).flatMap((entry) => {
++    if (entry.type !== "diff") return [];
++    // A call that says "delete" and brings a text writes it.
++    if (!("changes" in entry)) {
++      return touchedAt(entry.path, deletes && entry.newText === "");
++    }
++    return (entry.changes ?? []).flatMap((change) => [
++      ...touchedAt(change.path, change.operation === "delete"),
++      ...(change.operation === "move" ? touchedAt(change.oldPath, true) : []),
++    ]);
++  });
++  return [
++    ...(kiroReview(request) ?? []).map(({ path }) => ({ path })),
++    ...(consent?.capability === "fs_write" ? [{ path: String(consent.resource ?? "") }] : []),
++    // Without its kind and its diffs, no two names come back as one "old -> new".
++    ...extractPermissionFilePaths({
++      ...named,
++      kind: null,
++      content: null,
++      locations: acpLocations(input),
++    }).map((path) => ({
++      path,
++      removed: deletes || path === from,
++    })),
++    ...changes,
++  ];
++}
++
++/**
++ * The change an ACP agent asks about: the one in its request, else the one it sent before for the
++ * same call, which the card then says.
++ */
++export const acpRequestFileChange = (input: AcpRequest) =>
++  approvalOnDisk(requestedChange(input), () => ({ touched: acpTouched(input) }), input);
++
++function requestedChange(input: AcpRequest): ReturnType<typeof approvalFileChange> {
+   const { request, named, tools, cwd } = input;
+   const own = (input.driver === "fx" && fxWrite(request.toolCall)) || request.toolCall.content;
+@@ -274,6 +363,15 @@ export function acpRequestFileChange(input: {
+ }
+ 
+-/** A line break in a file's name would pass for the end of it. */
+-export const nameOnOneLine = (name: string) => name.replaceAll("\n", "⏎");
++/** The box of a card shows about this much of one name, and the end of a path says the most. */
++const LONGEST_NAME = 200;
++
++const withEndInSight = (name: string) =>
++  name.length <= LONGEST_NAME
++    ? name
++    : `${name.slice(0, 90).replace(/[\uD800-\uDBFF]$/u, "")} … ${name.slice(-100).replace(/^[\uDC00-\uDFFF]/u, "")}`;
++
++/** A line break in a file's name would pass for the end of it. `name` may be "old -> new". */
++export const nameOnOneLine = (name: string) =>
++  name.replaceAll("\n", "⏎").split(" -> ").map(withEndInSight).join(" -> ");
+ 
+ /** A name alone on its line. `+page.svelte` would look like an added line, `./+page.svelte` not. */
+diff --git a/packages/provider-acp/src/server/approvalReach.test.ts b/packages/provider-acp/src/server/approvalReach.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..3d7e1c42b1d8619b41dc2894f9de4fb7e32e719d
+--- /dev/null
++++ b/packages/provider-acp/src/server/approvalReach.test.ts
+@@ -0,0 +1,173 @@
++// oxlint-disable effecttsgo/node-builtin-import -- lays out real folders and links
++import { assert, describe, it } from "@effect/vitest";
++import * as NodeFS from "node:fs";
++import * as NodeOS from "node:os";
++import * as NodePath from "node:path";
++import * as NodeURL from "node:url";
++
++import { nameOnOneLine } from "./approvalFileChange.ts";
++import { reachOf } from "./approvalReach.ts";
++
++/** `<home>/work/project`, with a file and a folder beside it that links in the project lead to. */
++const makeHome = () => {
++  const made = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-approval-reach-"));
++  const home = NodeFS.realpathSync.native(made);
++  const at = (...names: ReadonlyArray<string>) => NodePath.join(home, ...names);
++  NodeFS.mkdirSync(at("work", "project", "src"), { recursive: true });
++  NodeFS.mkdirSync(at("keys"));
++  NodeFS.writeFileSync(at("keys", "config"), "Host a\n");
++  NodeFS.writeFileSync(at("work", "project", "a.txt"), "a\n");
++  const link = (target: string, name: string) =>
++    NodeFS.symlinkSync(target, at("work", "project", name));
++  link(at("keys", "config"), "notes.txt");
++  link("../../keys", "docs");
++  link("../../keys/not-yet", "later.txt");
++  link("src", "inner");
++  link("loop", "loop");
++  return {
++    at,
++    project: at("work", "project"),
++    [Symbol.dispose]: () => NodeFS.rmSync(home, { recursive: true, force: true }),
++  };
++};
++
++describe("where a change really lands", () => {
++  it("names the real place of what leaves the thread's folders, however it is written", () => {
++    using home = makeHome();
++    const { at, project: cwd } = home;
++    const outside = (path: string) => reachOf([{ path }], { cwd }).outside;
++    const config = [at("keys", "config")];
++    for (const path of [
++      "notes.txt",
++      `${cwd}/notes.txt`,
++      "docs/config",
++      "../../keys/config",
++      `${cwd}/src/none/../../../../keys/config`,
++      at("keys", "config"),
++      `file://${cwd}/src/%2e%2e/%2e%2e/%2e%2e/keys/config`,
++      NodeURL.pathToFileURL(at("keys", "config")).href,
++    ]) {
++      assert.deepEqual(outside(path), config, path);
++    }
++    // Neither the file nor the folder has to exist, nor what a link leads to.
++    assert.deepEqual(outside("docs/new/b.txt"), [at("keys", "new", "b.txt")]);
++    assert.deepEqual(outside("later.txt"), [at("keys", "not-yet")]);
++    assert.deepEqual(outside("~/t3-none.txt"), [NodePath.join(NodeOS.homedir(), "t3-none.txt")]);
++    // The system goes up from where the link leads, so this is no way back into the project.
++    assert.deepEqual(outside("docs/../a.txt"), [at("a.txt")]);
++    for (const path of [
++      "a.txt",
++      "new/deep/b.txt",
++      "inner/new.txt",
++      "..a.txt",
++      `${cwd}/src/../a.txt`,
++      `file://${cwd}/100%.txt`,
++      cwd,
++      // Nobody can write there, or nobody can tell where that is.
++      "loop",
++      "kiro-snapshot://a/b",
++    ]) {
++      assert.deepEqual(outside(path), [], path);
++    }
++  });
++
++  it("reads an address of a file as the agent may have written it, encoded or as it is", () => {
++    using home = makeHome();
++    for (const name of ["my project", "B\u00FCcher", "C#", "what?", "50% off", "a%20b"]) {
++      const cwd = home.at(name);
++      NodeFS.mkdirSync(NodePath.join(cwd, "src"), { recursive: true });
++      for (const file of ["a.txt", "src/a.txt", "new/deep/a.txt"]) {
++        const full = NodePath.join(cwd, file);
++        for (const path of [
++          `file://${full}`,
++          NodeURL.pathToFileURL(full).href,
++          `file://${encodeURI(full)}`,
++        ]) {
++          assert.deepEqual(reachOf([{ path }], { cwd }).outside, [], path);
++        }
++      }
++    }
++    // The name as it is written would lie in the project, but there is no such folder.
++    const { at, project: cwd } = home;
++    NodeFS.symlinkSync(at("keys"), NodePath.join(cwd, "my docs"));
++    const reach = (path: string) => reachOf([{ path }], { cwd });
++    assert.deepEqual(reach(`file://${cwd}/my%20docs/config`).outside, [at("keys", "config")]);
++    assert.deepEqual(reach(`file://${at("keys")}/my%20key`).outside, [at("keys", "my key")]);
++    // An automatic yes needs every reading of it inside.
++    assert.isTrue(reach(`file://${cwd}/my%20file`).inside);
++    const spaced = { cwd: home.at("my project") };
++    const path = NodeURL.pathToFileURL(home.at("my project", "a.txt")).href;
++    assert.isFalse(reachOf([{ path }], spaced).inside);
++  });
++
++  it("says nothing of a place it cannot tell, in a folder that is reached through a link", () => {
++    using home = makeHome();
++    const cwd = home.at("door");
++    NodeFS.symlinkSync(home.project, cwd);
++    NodeFS.symlinkSync("ring", home.at("ring"));
++    const many = Array.from({ length: 1_000 }, () => ({ path: "a.txt" }));
++    for (const path of ["loop", "loop/b.txt", "a.txt/b.txt", `${cwd}/loop`]) {
++      assert.deepEqual(reachOf([{ path }], { cwd }), { outside: [], inside: false }, path);
++    }
++    assert.deepEqual(reachOf([...many, { path: "b.txt" }], { cwd }).outside, []);
++    assert.deepEqual(reachOf([{ path: home.at("ring") }], { cwd }).outside, [home.at("ring")]);
++  });
++
++  it("needs a file's own place inside too, for a rename may replace the link there", () => {
++    using home = makeHome();
++    NodeFS.symlinkSync(NodePath.join(home.project, "a.txt"), home.at("beside"));
++    const folders = { cwd: home.project };
++    assert.deepEqual(reachOf([{ path: home.at("beside") }], folders), {
++      outside: [],
++      inside: false,
++    });
++    assert.isTrue(reachOf([{ path: "inner/new.txt" }], folders).inside);
++  });
++
++  it("takes a deleted link for itself, and not for what it leads to", () => {
++    using home = makeHome();
++    const reach = (path: string) => reachOf([{ path, removed: true }], { cwd: home.project });
++    assert.deepEqual(reach("notes.txt"), { outside: [], inside: true });
++    assert.deepEqual(reach("docs/config").outside, [home.at("keys", "config")]);
++  });
++
++  it("counts the thread's other folders in, and knows no outside without a folder", () => {
++    using home = makeHome();
++    const touched = [{ path: "docs/config" }, { path: "a.txt" }];
++    const workspace = { extraRoots: [home.at("keys")] };
++    assert.deepEqual(reachOf(touched, { cwd: home.project, workspace }), {
++      outside: [],
++      inside: true,
++    });
++    for (const cwd of [null, "", home.at("gone", "\0")]) {
++      assert.deepEqual(reachOf([{ path: "/etc/hosts" }], { cwd }), { outside: [], inside: false });
++    }
++  });
++
++  it("says inside only of what it knows whole", () => {
++    using home = makeHome();
++    const inside = (...paths: ReadonlyArray<string>) =>
++      reachOf(
++        paths.map((path) => ({ path })),
++        { cwd: home.project },
++      ).inside;
++    assert.isTrue(inside("a.txt", "src/new.txt"));
++    for (const paths of [[], ["a.txt", "loop"], ["a.txt", " "], ["c:x"], ["a.txt", "notes.txt"]]) {
++      assert.isFalse(inside(...paths), paths.join());
++    }
++    const many = Array.from({ length: 1_001 }, (_, index) => `${index}.txt`);
++    assert.isFalse(inside(...many));
++    const touched = [...many, "../b.txt"].map((path) => ({ path }));
++    assert.deepEqual(reachOf(touched, { cwd: home.project }).outside, [home.at("work", "b.txt")]);
++  });
++});
++
++it("keeps the end of a long name in sight, of both names of a move", () => {
++  const long = `/w/readme.txt${"\u00A0/".repeat(200)}../.ssh/rc`;
++  const shown = nameOnOneLine(`${long} -> /w/${"x".repeat(300)}\n.md`);
++  const [from, to] = shown.split(" -> ");
++  assert.isTrue(from!.startsWith("/w/readme.txt") && from!.endsWith("../.ssh/rc"));
++  assert.isTrue(to!.startsWith("/w/xxx") && to!.endsWith("x⏎.md"));
++  assert.isBelow(shown.length, 400);
++  assert.equal(nameOnOneLine(`/w/${"y".repeat(190)}`), `/w/${"y".repeat(190)}`);
++});
+diff --git a/packages/provider-acp/src/server/approvalReach.ts b/packages/provider-acp/src/server/approvalReach.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..0424b30660e43507f1a3fbb98898c25a8490ed70
+--- /dev/null
++++ b/packages/provider-acp/src/server/approvalReach.ts
+@@ -0,0 +1,212 @@
++// oxlint-disable effecttsgo/node-builtin-import -- a card is made in one step: links are resolved and files read synchronously, as clientPolicy does
++import * as NodeFS from "node:fs";
++import * as NodeOS from "node:os";
++import * as NodePath from "node:path";
++import * as NodeURL from "node:url";
++
++import {
++  ACP_RAW_INPUT_PATH_KEYS,
++  type AcpChangedPaths,
++  type AcpRuntimePolicy,
++  unknownRecord,
++} from "./clientPolicy.ts";
++
++/** The folder a thread works in, and the others it was given. */
++export type ThreadFolders = Pick<AcpRuntimePolicy, "cwd" | "workspace">;
++
++export interface TouchedPath {
++  readonly path: string;
++  /** Deleted or moved away: of a link, that is the link itself and not what it points to. */
++  readonly removed?: boolean;
++}
++
++/** Of more, only what the names themselves say is read: the card must not wait for the disk. */
++const MOST_PATHS = 1_000;
++const MOST_LINKS = 40;
++
++const codeOf = (cause: unknown) => (cause as NodeJS.ErrnoException | undefined)?.code;
++
++/**
++ * Where a write to this full path lands. A link whose target does not exist yet is followed, since
++ * a write creates that target; `acpCanonicalPathForContainment` calls it unknown.
++ */
++function realPlace(path: string, links = MOST_LINKS): string | undefined {
++  const missing: string[] = [];
++  for (let at = path; ;) {
++    try {
++      return NodePath.resolve(NodeFS.realpathSync.native(at), ...missing);
++    } catch (cause) {
++      if (codeOf(cause) !== "ENOENT") return undefined;
++    }
++    let target: string | undefined;
++    try {
++      target = NodeFS.readlinkSync(at);
++    } catch (cause) {
++      if (codeOf(cause) !== "ENOENT") return undefined;
++    }
++    const parent = NodePath.dirname(at);
++    if (target !== undefined) {
++      const from = NodePath.isAbsolute(target) ? target : `${parent}${NodePath.sep}${target}`;
++      return links === 0 ? undefined : realPlace([from, ...missing].join(NodePath.sep), links - 1);
++    }
++    if (parent === at) return undefined;
++    missing.unshift(NodePath.basename(at));
++    at = parent;
++  }
++}
++
++/** The full paths an agent may mean by this one. None when that cannot be told. */
++function fullPaths(path: string, cwd: string | null): ReadonlyArray<string> {
++  if (path.trim() === "" || path.includes("\0")) return [];
++  if (/^file:\/\//iu.test(path)) {
++    let decoded: ReadonlyArray<string> = [];
++    try {
++      // An address of a file has no part after these, so they belong to the name.
++      decoded = [NodeURL.fileURLToPath(path.replaceAll(/[#?]/gu, encodeURIComponent))];
++    } catch {
++      // Not a file of this computer, or no address at all.
++    }
++    // Some agents put a path there as it is, so a `%` in it may be one of the name.
++    const plain = path.slice("file://".length);
++    return NodePath.sep === "/" && plain.startsWith("/")
++      ? [...new Set([plain, ...decoded])]
++      : decoded;
++  }
++  if (/^~(?:[\\/]|$)/u.test(path)) return [`${NodeOS.homedir()}${path.slice(1)}`];
++  if (NodePath.isAbsolute(path)) return [path];
++  if (cwd === null || cwd.trim() === "" || /^[a-z][\w+.-]*:/iu.test(path)) return [];
++  // Not `join`, which would take `link/..` away before the link is resolved.
++  return [`${NodePath.resolve(cwd)}${NodePath.sep}${path}`];
++}
++
++const isWithin = (path: string, root: string) => {
++  const relative = NodePath.relative(root, path);
++  return (
++    relative !== ".." && !relative.startsWith(`..${NodePath.sep}`) && !NodePath.isAbsolute(relative)
++  );
++};
++
++const isIn = (place: string, folders: ReadonlyArray<string>) =>
++  folders.some((folder) => isWithin(place, folder));
++
++interface Place {
++  /** Where it lies by its own name, links in its folder resolved. A rename replaces what is there. */
++  readonly own: string | undefined;
++  /** Where a write lands. Undefined, as `own`, when nobody can tell. */
++  readonly real: string | undefined;
++  readonly asWritten: string;
++}
++
++type RealPlaces = Map<string, string | undefined>;
++
++function placeOf(full: string, removed: boolean, known: RealPlaces): Place {
++  const realOf = (path: string) => {
++    if (!known.has(path)) known.set(path, realPlace(path));
++    return known.get(path);
++  };
++  const folder = realOf(NodePath.dirname(full));
++  const own = folder && NodePath.join(folder, NodePath.basename(full));
++  return { own, real: removed ? own : realOf(full), asWritten: NodePath.resolve(full) };
++}
++
++/** Of two readings, those whose folder is there: the other one names nothing on this disk. */
++function likely(readings: ReadonlyArray<string>): ReadonlyArray<string> {
++  const there = readings.filter((full) => NodeFS.existsSync(NodePath.dirname(full)));
++  return there.length === 0 ? readings : there;
++}
++
++/**
++ * Which of these paths lie outside the thread's folders, by their real place. `inside` only when
++ * every one of them is known to lie within: an automatic yes may rest on that, and on nothing less.
++ */
++export function reachOf(
++  touched: ReadonlyArray<TouchedPath>,
++  { cwd, workspace }: ThreadFolders,
++): { readonly outside: ReadonlyArray<string>; readonly inside: boolean } {
++  const folders = [cwd ?? "", ...(workspace?.extraRoots ?? [])].flatMap((folder) =>
++    fullPaths(folder, cwd),
++  );
++  const roots = folders.flatMap((folder) => realPlace(folder) ?? []);
++  // Without a folder there is no outside either.
++  if (roots.length === 0) return { outside: [], inside: false };
++  const asWritten = folders.map((folder) => NodePath.resolve(folder));
++  const leaves = (place: Place) =>
++    place.real === undefined
++      ? !isIn(place.asWritten, [...roots, ...asWritten])
++      : !isIn(place.real, roots);
++  const outside = new Set<string>();
++  // Many files lie in one folder, and each is asked about twice below.
++  const known: RealPlaces = new Map();
++  let inside = touched.length > 0;
++  for (const [index, { path, removed }] of touched.entries()) {
++    const onDisk = index < MOST_PATHS;
++    // The system takes `link/..` from where the link leads, some programs from where it stands.
++    const placesOf = (full: string) =>
++      [...new Set([full, NodePath.resolve(full)])].map((each): Place =>
++        onDisk
++          ? placeOf(each, removed === true, known)
++          : { own: undefined, real: undefined, asWritten: NodePath.resolve(each) },
++      );
++    const readings = fullPaths(path, cwd);
++    inside &&=
++      readings.length > 0 &&
++      readings
++        .flatMap(placesOf)
++        .every(({ own, real }) => own && real && isIn(own, roots) && isIn(real, roots));
++    // What only one reading says is no warning, nor what one of several leaves open.
++    const meant = onDisk && readings.length > 1 ? likely(readings) : readings;
++    const left = meant.map((full) => {
++      const places = placesOf(full);
++      const told = meant.length === 1 || places.every(({ real }) => real !== undefined);
++      return told ? places.find(leaves) : undefined;
++    });
++    // Of two, the decoded one: that is what an address means.
++    const last = left.at(-1);
++    if (last !== undefined && !left.includes(undefined)) outside.add(last.real ?? last.asWritten);
++  }
++  return { outside: [...outside], inside };
++}
++
++interface NamingCall {
++  readonly locations?: unknown;
++  readonly content?: unknown;
++  readonly rawInput?: unknown;
++}
++
++const listOf = (value: unknown): ReadonlyArray<Record<string, unknown> | undefined> =>
++  Array.isArray(value) ? value.map(unknownRecord) : [];
++
++/** Every path an ACP call names, also one that policy cannot check, such as `~/a` or an address. */
++export function namedIn({ locations, content, rawInput }: NamingCall): ReadonlyArray<string> {
++  const input = unknownRecord(rawInput);
++  return [
++    ...listOf(locations).map((location) => location?.path),
++    ...listOf(content).flatMap((entry) =>
++      entry?.type === "diff"
++        ? [
++            entry.path,
++            ...listOf(entry.changes).flatMap((change) => [change?.path, change?.oldPath]),
++          ]
++        : [],
++    ),
++    ...ACP_RAW_INPUT_PATH_KEYS.map((key) => input?.[key]),
++  ].filter((path) => typeof path === "string");
++}
++
++interface NamingState {
++  readonly changedPaths?: AcpChangedPaths;
++  readonly named?: ReadonlyArray<string>;
++}
++
++/** Every path the updates of a call have named so far. */
++export const namedBy = (state: NamingState | undefined): ReadonlyArray<string> =>
++  state?.named ?? (state?.changedPaths === "unknown" ? [] : (state?.changedPaths ?? []));
++
++/** Keeps the names of a call whose changed paths are "unknown", which does not say one of them. */
++export function namedField(
++  changedPaths: AcpChangedPaths,
++  ...named: ReadonlyArray<ReadonlyArray<string>>
++): Pick<NamingState, "named"> {
++  const names = new Set(changedPaths === "unknown" ? named.flat() : []);
++  return names.size === 0 ? {} : { named: [...names].slice(0, MOST_PATHS) };
++}
+diff --git a/packages/provider-acp/src/server/runtimeModel.ts b/packages/provider-acp/src/server/runtimeModel.ts
+index 0c0913af0160edf028d24a86058dc18905f3e183..6ed4f6cb1b6e36f2d27a041854878459d038d6bb 100644
+--- a/packages/provider-acp/src/server/runtimeModel.ts
++++ b/packages/provider-acp/src/server/runtimeModel.ts
+@@ -12,4 +12,5 @@ import {
+   type AcpChangedPaths,
+ } from "./clientPolicy.ts";
++import { namedBy, namedField, namedIn } from "./approvalReach.ts";
+ import type { OrchestrationV2ProviderThreadNativeMetadata } from "@t3tools/contracts/orchestrationV2";
+ import type {
+@@ -43,4 +44,6 @@ export interface AcpToolCallState {
+    */
+   readonly changedPaths?: AcpChangedPaths;
++  /** While that is unknown, the paths that were named all the same, for the approval card. */
++  readonly named?: ReadonlyArray<string>;
+   /** Some notification of this call carried a change. A later one that does not takes nothing back. */
+   readonly carriedDiff?: true;
+@@ -851,4 +854,5 @@ function makeToolCallState(
+     data,
+     ...changedPathsField(acpChangedPathsOfToolCall(input)),
++    ...namedField(acpChangedPathsOfToolCall(input), namedIn(input)),
+     ...(acpCarriesDiff(input) ? { carriedDiff: true } : {}),
+   };
+@@ -908,4 +912,9 @@ export function mergeToolCallState(
+     data,
+     ...changedPathsField(mergeAcpChangedPaths(previous?.changedPaths, next.changedPaths)),
++    ...namedField(
++      mergeAcpChangedPaths(previous?.changedPaths, next.changedPaths),
++      namedBy(previous),
++      namedBy(next),
++    ),
+     ...(previous?.carriedDiff || next.carriedDiff ? { carriedDiff: true } : {}),
+   };
+diff --git a/packages/provider-kiro/src/server/acpSupport.ts b/packages/provider-kiro/src/server/acpSupport.ts
+index fee2b2ebacd441ca6b979a97c0d3c3a1f0ded1fb..be39937853b413bc6705e559432a657eabcef32c 100644
+--- a/packages/provider-kiro/src/server/acpSupport.ts
++++ b/packages/provider-kiro/src/server/acpSupport.ts
+@@ -15,4 +15,5 @@ import {
+ } from "@t3tools/provider-acp/server/clientPolicy";
+ import type { AcpApprovalPresentation } from "@t3tools/provider-acp/server/adapter";
++import { nameOnOneLine } from "@t3tools/provider-acp/server/approvalFileChange";
+ import {
+   extractPermissionFilePaths,
+@@ -143,5 +144,5 @@ export function kiroApprovalPresentation(
+     return {
+       requestKind: "file-change",
+-      ...(files.length > 0 ? { prompt: files.join("\n") } : {}),
++      ...(files.length > 0 ? { prompt: files.map(nameOnOneLine).join("\n") } : {}),
+     };
+   }
+@@ -179,6 +180,8 @@ export function kiroApprovalPresentation(
+     ? undefined
+     : requestKind === "file-read" || parsed.kind === "read"
+-      ? `Read ${resource}`
+-      : resource;
++      ? `Read ${nameOnOneLine(resource)}`
++      : capability === "fs_write"
++        ? nameOnOneLine(resource)
++        : resource;
+   if (requestKind === undefined && prompt === undefined) return undefined;
+   return {
+diff --git a/packages/provider-kiro/src/server/approvalNames.test.ts b/packages/provider-kiro/src/server/approvalNames.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..b17be8933644ee1fa33890bfa74e80b35d816111
+--- /dev/null
++++ b/packages/provider-kiro/src/server/approvalNames.test.ts
+@@ -0,0 +1,20 @@
++import { assert, it } from "@effect/vitest";
++import { parsePermissionRequest } from "@t3tools/provider-acp/server/runtimeModel";
++
++import { kiroApprovalPresentation } from "./acpSupport.ts";
++
++it("keeps the end of a long file name in sight, and a command as it is", () => {
++  const resource = `/w/${"deep/".repeat(100)}.ssh/config`;
++  const prompt = (capability: string) => {
++    const request = {
++      sessionId: "session",
++      toolCall: { toolCallId: "tool", status: "pending" as const, title: "Use a tool" },
++      options: [{ optionId: "accept", name: "Allow", kind: "allow_once" as const }],
++      _meta: { kiro: { consent: { capability, resource } } },
++    };
++    return kiroApprovalPresentation(request, parsePermissionRequest(request))?.prompt;
++  };
++  assert.match(prompt("fs_write") ?? "", /^\/w\/deep.* … .*\/deep\/\.ssh\/config$/u);
++  assert.match(prompt("fs_read") ?? "", /^Read \/w\/deep.* … .*\/deep\/\.ssh\/config$/u);
++  assert.equal(prompt("shell"), resource);
++});

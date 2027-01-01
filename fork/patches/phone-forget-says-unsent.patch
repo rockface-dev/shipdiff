@@ -1,0 +1,200 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 04:26:28 +0000
+Subject: [PATCH] mobile: the question before a computer is removed names
+ unsent work
+
+Intent: removing a computer from the phone deletes every message still waiting for it and every unsent text, picture, new-task draft and issue comment for it, but the question names only cached threads, which the computer still has. When there is something of that kind for that computer, the question now says that it is deleted too. A draft that holds only a picked model does not count. The drafts and the queue are read before the question opens; when one of them cannot be read, the sentence is there as well. Both forms of the question have it, and every screen asks through them. Signing out is not changed: it puts such work aside.
+
+Kind: temporary. Goes when upstream keeps unsent work when a computer is removed, or names it in the question.
+
+Upstream: none known.
+
+Check: 'the question before a computer is removed' in apps/mobile/src/state/threadOutboxDelivery.test.ts. The translations of its sentence are UNSENT_WORK_TEXT in fork/apply.ts.
+Fork-Patch: phone-forget-says-unsent.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/mobile/src/state/threadOutboxDelivery.test.ts b/apps/mobile/src/state/threadOutboxDelivery.test.ts
+index 839410c770dbe7f27c3a3aefce55739153eddfaf..b97c5953b75c695c0f405c4d730d9bc72bf15ed1 100644
+--- a/apps/mobile/src/state/threadOutboxDelivery.test.ts
++++ b/apps/mobile/src/state/threadOutboxDelivery.test.ts
+@@ -169,3 +169,9 @@ vi.mock("./thread-outbox", async () => {
+ 
++import {
++  clearIssueCommentDraftsEnvironment,
++  issueCommentDraftAtom,
++} from "@t3tools/client-runtime/state/issues";
++import { getMessages } from "gt-react-native";
+ import * as Option from "effect/Option";
++import { unsentWorkNote } from "./unsent-work";
+ import { scopedThreadKey } from "../lib/scopedEntities";
+@@ -586 +592,70 @@ describe("thread outbox recovery rollback", () => {
+ });
++
++describe("the question before a computer is removed", () => {
++  const computer = EnvironmentId.make("environment-1");
++  const other = EnvironmentId.make("environment-2");
++  const note = async (environmentId = computer) =>
++    unsentWorkNote(environmentId, await getMessages());
++  const sentence = "\n\nMessages and drafts not yet sent to it are deleted too.";
++  const read = async (document: unknown) => {
++    appAtomRegistry.set(composerDrafts.composerDraftsAtom, {});
++    composerDrafts.resetComposerDraftsLoadState();
++    harness.draftFile.setDocument(document);
++    await composerDrafts.waitForComposerDraftsLoaded().catch(() => undefined);
++  };
++  const text = { text: "typed", attachments: [] };
++  const waiting = queuedMessage({ messageId: "waiting", text: "", fileUri: "file:///a.pdf" });
++  const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.6-sol" };
++  const project = { environmentId: computer, projectId: "project-1", createdAt: waiting.createdAt };
++
++  it("does not mention unsent work when there is none for that computer", async () => {
++    await read({
++      schemaVersion: 1,
++      drafts: {
++        "environment-1:thread-1": { text: " ", attachments: [], modelSelection },
++        "environment-2:thread-1": text,
++        "new-task:1": { ...text, project: { ...project, environmentId: other } },
++      },
++      unreadableDrafts: [{ key: "environment-2:thread-2", draft: { text: 1 } }],
++    });
++    await harness.manager.enqueue({ ...waiting, environmentId: other });
++    const comment = issueCommentDraftAtom(other, "https://example.test/1");
++    appAtomRegistry.set(comment, { body: "typed", audience: "internal", posting: false });
++    expect(await note()).toBe("");
++    expect(await note(other)).toBe(sentence);
++    clearIssueCommentDraftsEnvironment(appAtomRegistry, other);
++  });
++
++  it.each([
++    ["an unsent text", { "environment-1:thread-1": text }],
++    ["an unsent picture", { "environment-1:thread-1": { ...waiting, text: "" } }],
++    ["a new task's draft", { "new-task:1": { ...text, project } }],
++    ["a draft of another version", { "environment-1:thread-1": { ...text, runtimeMode: "new" } }],
++  ])("mentions %s", async (_kind, drafts) => {
++    await read({ schemaVersion: 1, drafts });
++    expect(await note()).toBe(sentence);
++    expect(await note(other)).toBe("");
++  });
++
++  it("mentions a waiting message and an unsent issue comment", async () => {
++    await read({ schemaVersion: 1, drafts: {} });
++    await harness.manager.enqueue(waiting);
++    expect(await note()).toBe(sentence);
++    await harness.manager.remove(waiting);
++    expect(await note()).toBe("");
++    const comment = issueCommentDraftAtom(computer, "https://example.test/1");
++    appAtomRegistry.set(comment, { body: "typed", audience: "internal", posting: false });
++    expect(await note()).toBe(sentence);
++    clearIssueCommentDraftsEnvironment(appAtomRegistry, computer);
++  });
++
++  it("says it when the drafts or the queue cannot be read", async () => {
++    await read("damaged");
++    expect(await note()).toBe(sentence);
++    await read({ schemaVersion: 1, drafts: {} });
++    const load = vi.spyOn(harness.manager, "load").mockResolvedValueOnce(false);
++    expect(await note()).toBe(sentence);
++    load.mockRestore();
++    expect(await note()).toBe("");
++  });
++});
+diff --git a/apps/mobile/src/state/unsent-work.ts b/apps/mobile/src/state/unsent-work.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..cf263c632fd693d09a37688efd61cfff8dbba08a
+--- /dev/null
++++ b/apps/mobile/src/state/unsent-work.ts
+@@ -0,0 +1,46 @@
++import { hasIssueCommentDraft } from "@t3tools/client-runtime/state/issues";
++import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
++import { type M, msg } from "gt-react-native";
++
++import { appAtomRegistry } from "./atom-registry";
++import { parseLegacyNewTaskDraftKey } from "./new-task-draft-key";
++import { threadOutboxManager } from "./thread-outbox";
++import {
++  composerDraftsAtom,
++  dropUnreadableComposerDrafts,
++  removeComposerDraftsForEnvironment,
++  waitForComposerDraftsLoaded,
++} from "./use-composer-drafts";
++
++/** Whether removing the computer deletes something of the person's that exists only on this phone. */
++async function hasUnsentWork(environmentId: EnvironmentId): Promise<boolean> {
++  await waitForComposerDraftsLoaded();
++  if (!(await threadOutboxManager.load())) return true;
++  const queues = appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom);
++  if (Object.values(queues).some((queue) => queue[0]?.environmentId === environmentId)) return true;
++  if (hasIssueCommentDraft(appAtomRegistry, environmentId)) return true;
++
++  // The same choice the removal makes; a draft that holds only a picked model is no loss.
++  const drafts = appAtomRegistry.get(composerDraftsAtom);
++  const kept = removeComposerDraftsForEnvironment(drafts, environmentId);
++  const goes = Object.entries(drafts).some(
++    ([key, draft]) =>
++      kept[key] === undefined && (draft.text.trim() !== "" || draft.attachments.length > 0),
++  );
++  if (goes) return true;
++  let unreadable = false;
++  dropUnreadableComposerDrafts((key, { project }) => {
++    unreadable ||=
++      key.startsWith(`${environmentId}:`) ||
++      (project?.environmentId ?? parseLegacyNewTaskDraftKey(key)?.environmentId) === environmentId;
++    // Only looked at: none is dropped here.
++    return false;
++  });
++  return unreadable;
++}
++
++/** A paragraph for the question before a computer is removed, or nothing. In doubt it is said. */
++export async function unsentWorkNote(environmentId: EnvironmentId, m: M): Promise<string> {
++  const unsent = await hasUnsentWork(environmentId).catch(() => true);
++  return unsent ? `\n\n${m(msg("Messages and drafts not yet sent to it are deleted too."))}` : "";
++}
+diff --git a/apps/mobile/src/state/use-remote-environment-registry.ts b/apps/mobile/src/state/use-remote-environment-registry.ts
+index 5f6be5aee4792f88e50d827bb2b2a56a725ee80d..69a0cfa859e63049e49a87d48a769abb51a07f94 100644
+--- a/apps/mobile/src/state/use-remote-environment-registry.ts
++++ b/apps/mobile/src/state/use-remote-environment-registry.ts
+@@ -27,2 +27,3 @@ import {
+ import { serverEnvironment } from "./server";
++import { unsentWorkNote } from "./unsent-work";
+ import { relayEnvironmentDiscovery } from "./relay";
+@@ -196,3 +197,3 @@ export function useRemoteConnections() {
+ 
+-  const onRemoveEnvironmentPress = (environmentId: EnvironmentId, onRemoved?: () => void) => {
++  const onRemoveEnvironmentPress = async (environmentId: EnvironmentId, onRemoved?: () => void) => {
+     const environment = connectedEnvironments.find(
+@@ -203,2 +204,3 @@ export function useRemoteConnections() {
+     }
++    const unsent = await unsentWorkNote(environmentId, m);
+     const remove = {
+@@ -226,3 +228,3 @@ export function useRemoteConnections() {
+           msg`Forget ${{ name: environment.environmentLabel }} and its cached threads on this device.`,
+-        )}\n\n${m(RELAY_REMOVAL_ACCOUNT_NOTE[registration])}`,
++        )}${unsent}\n\n${m(RELAY_REMOVAL_ACCOUNT_NOTE[registration])}`,
+         registration === "unregistered" || !hasCloudPublicConfig()
+@@ -235,5 +237,5 @@ export function useRemoteConnections() {
+       m(msg("Remove from this device?")),
+-      m(
++      `${m(
+         msg`Forget ${{ name: environment.environmentLabel }} and its cached threads on this device. Switch it off instead to keep it saved.`,
+-      ),
++      )}${unsent}`,
+       [{ text: m(msg("Cancel")), style: "cancel" }, remove],
+diff --git a/packages/client-runtime/src/state/issues.ts b/packages/client-runtime/src/state/issues.ts
+index fd70d234f8c365e6be12632ce4203df575b61032..e322268872195816b5cb2d2a8ecceb2aa4fd1634 100644
+--- a/packages/client-runtime/src/state/issues.ts
++++ b/packages/client-runtime/src/state/issues.ts
+@@ -116,2 +116,12 @@ export function clearIssueCommentDraftsEnvironment(
+ 
++export function hasIssueCommentDraft(
++  registry: AtomRegistry.AtomRegistry,
++  environmentId: EnvironmentId,
++) {
++  const prefix = commentDraftEnvironmentPrefix(environmentId);
++  return [...registry.get(commentDrafts)].some(
++    ([key, draft]) => key.startsWith(prefix) && draft.body.trim() !== "",
++  );
++}
++
+ type IssueCommentDraftAtom = ReturnType<typeof issueCommentDraftAtom>;

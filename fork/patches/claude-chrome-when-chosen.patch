@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 09:43:26 +0000
+Subject: [PATCH] server: Claude in Chrome starts only when the person chose it
+
+Intent: every new Claude session started with Claude in Chrome on as soon as the browser extension was installed, so an agent could act in the person's own signed-in browser without anybody having asked for it. It now starts only when the person turned on "Enabled by default" in Claude Code's own /chrome menu, which is what Claude Code itself does. The two sentences of the user guide are in fork/apply.ts.
+
+Kind: fork-only
+
+Check: apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts, the test on Claude in Chrome and the user's choice. Drop it when upstream asks before it turns Claude in Chrome on.
+Fork-Patch: claude-chrome-when-chosen.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts
+index 7e22a315ae0cdb5b099b604903dd92b3a76b22d2..61a837b907f50e43c2f98c65726fa5293e6f1d06 100644
+--- a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts
++++ b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts
+@@ -2514,3 +2514,3 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
+   it.effect(
+-    "defaults Claude in Chrome on only with the extension, browser access, and no opt-out",
++    "defaults Claude in Chrome on only with the extension, browser access, and the user's choice",
+     () =>
+@@ -2554,3 +2554,4 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
+               const openedOpts = h.claude.latestOptions();
+-              assert.notProperty(openedOpts?.extraArgs ?? {}, "chrome");
++              if (opts?.launchArgs !== "--chrome")
++                assert.notProperty(openedOpts?.extraArgs ?? {}, "chrome");
+               return { env: openedOpts?.env, extraArgs: openedOpts?.extraArgs ?? {} };
+@@ -2567,2 +2568,7 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
+         );
++        assert.isUndefined((yield* opened()).env?.CLAUDE_CODE_ENABLE_CFC);
++        yield* fileSystem.writeFileString(
++          path.join(home, ".claude.json"),
++          '{"claudeInChromeDefaultEnabled":true}',
++        );
+         assert.deepStrictEqual((yield* opened()).env, {
+@@ -2609,2 +2615,4 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
+         assert.isUndefined((yield* opened()).env?.CLAUDE_CODE_ENABLE_CFC);
++        // Asked for in the launch arguments, it starts without the menu's choice.
++        assert.isNull((yield* opened({ launchArgs: "--chrome" })).extraArgs.chrome);
+       }).pipe(Effect.provide(layerAdapterTest)),
+diff --git a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts
+index 49c50c6484d3f5efe1764aba19196c0280e40188..5a5ec65f66cebf7984634caac2d5be903a1d16bf 100644
+--- a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts
++++ b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts
+@@ -3174,3 +3174,3 @@ export function makeClaudeQueryOptions(input: {
+   /**
+-   * The adapter found Claude in Chrome and no explicit choice, so the process starts with
++   * The adapter found Claude in Chrome, on by the user's choice, so the process starts with
+    * CLAUDE_CODE_ENABLE_CFC=1. Claude Code still lets user and managed settings turn it off.
+@@ -7537,4 +7537,4 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
+   // Claude Code connects Chrome in SDK sessions only when asked at startup. With browser access on
+-  // and no explicit choice, offer CLAUDE_CODE_ENABLE_CFC=1 as a process default when the machine
+-  // running Claude has the extension. User and managed settings env still win over it in Claude.
++  // and Claude's own "Enabled by default" chosen, offer CLAUDE_CODE_ENABLE_CFC=1 as a process default
++  // when the machine running Claude has the extension. Settings env still wins over it in Claude.
+   const resolveClaudeInChrome = Effect.fn("ClaudeAdapter.resolveClaudeInChrome")(
+@@ -7565,3 +7565,3 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
+         : path.join(hostHome, ".claude.json");
+-      return (yield* readClaudeInChromeDefaultEnabled(accountConfigPath)) !== false;
++      return (yield* readClaudeInChromeDefaultEnabled(accountConfigPath)) === true;
+     },

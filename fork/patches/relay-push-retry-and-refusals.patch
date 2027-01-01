@@ -1,0 +1,1173 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 18:26:04 -0600
+Subject: [PATCH] relay: a notification Apple did not take is tried again, and
+ a refused key raises the alert
+
+Intent: when Apple was busy or down, or the connection broke, the relay closed the job as finished and the person never heard that an agent waits. Now the queue brings the job again after 30 seconds and then in growing pauses, or when Apple says so, five times at most and within the job's ten minutes. Every try reads the phone, its settings and the thread again, so a question answered meanwhile does not ring. What Apple may have taken already is not sent twice: after a timeout there is no second try, and after a broken connection only an ordinary notification goes again, with the same apns-id and apns-collapse-id, which Apple merges into one entry. A silent redraw of a card is not tried again, as before, and no card is sent when the phone already shows one that was queued later: the time a card was queued is stored with the card on show. A finished or failed turn is fresh or not by the time its job was queued, so it still rings when Apple takes it minutes later. A try that comes after the ten minutes ends the job with a warning in the log, and neither the queue nor the alert sees a failure.
+A wrong or revoked Apple key was silent as well, because Apple's refusals are ordinary answers and the alert counts failed jobs. A refusal that is the relay's own fault (403, a topic or header Apple does not take, a key that cannot sign) now fails the job, and one of them is enough for the existing alert. An old token, a phone of the other Apple environment, and a busy Apple raise none. The error holds the status and Apple's one-word reason only.
+
+Kind: temporary. Goes when upstream's relay retries APNs' 429 and 5xx and its push alert sees a refused key.
+
+Upstream: none known.
+
+Check: infra/relay/stories/PushRetries.story.ts and infra/relay/src/agentActivity/apnsOutcomes.test.ts
+
+Fork-Patch: relay-push-retry-and-refusals.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/infra/relay/src/agentActivity/ApnsClient.ts b/infra/relay/src/agentActivity/ApnsClient.ts
+index 6fcd44306ad86ba6ff5aa33a47733ebb13b22076..bee7d79c7a5911541cebaaaad8217d9937d19e3a 100644
+--- a/infra/relay/src/agentActivity/ApnsClient.ts
++++ b/infra/relay/src/agentActivity/ApnsClient.ts
+@@ -49,10 +49,12 @@ interface ApnsPushNotificationRequest {
+ export interface ApnsDeliveryResult {
+   readonly ok: boolean;
+   readonly status: number;
+   readonly reason?: string;
+   readonly apnsId: string | null;
++  readonly retryAfter?: string | null;
++  readonly failure?: "unsigned" | "disconnected" | "not-taken" | "maybe-taken";
+ }
+ 
+ export class ApnsHttpRequestError extends Schema.TaggedError<ApnsHttpRequestError>()(
+   "ApnsHttpRequestError",
+   {
+@@ -352,10 +354,11 @@ const make = Effect.gen(function* () {
+     return {
+       ok: response.status >= 200 && response.status < 300,
+       status: response.status,
+       ...(reason === undefined ? {} : { reason }),
+       apnsId: Option.getOrNull(Headers.get(response.headers, "apns-id")),
++      retryAfter: Option.getOrNull(Headers.get(response.headers, "retry-after")),
+     };
+   });
+ 
+   const sendPushNotificationRequest: ApnsClient["Service"]["sendPushNotificationRequest"] =
+     Effect.fn("relay.apns.send_push_notification_request")(function* (input) {
+@@ -416,10 +419,11 @@ const make = Effect.gen(function* () {
+       return {
+         ok: response.status >= 200 && response.status < 300,
+         status: response.status,
+         ...(reason === undefined ? {} : { reason }),
+         apnsId: Option.getOrNull(Headers.get(response.headers, "apns-id")),
++        retryAfter: Option.getOrNull(Headers.get(response.headers, "retry-after")),
+       };
+     });
+ 
+   return ApnsClient.of({
+     makeLiveActivityRequest,
+diff --git a/infra/relay/src/agentActivity/ApnsDeliveries.ts b/infra/relay/src/agentActivity/ApnsDeliveries.ts
+index 10dbb81e07ab8c77ff98f5c5cffcd2e7306f337b..0931d3c63d5db962d536cc8c67d2c1340c839f98 100644
+--- a/infra/relay/src/agentActivity/ApnsDeliveries.ts
++++ b/infra/relay/src/agentActivity/ApnsDeliveries.ts
+@@ -28,10 +28,11 @@ import {
+   sanitizeApnsNotificationPayload,
+ } from "./agentActivityPayloads.ts";
+ import { makeAggregateState, statusForPhase } from "./agentActivityAggregate.ts";
+ import * as Apns from "./ApnsClient.ts";
+ import { cardHeaders, notificationHeaders } from "./apnsHeaders.ts";
++import * as ApnsOutcomes from "./apnsOutcomes.ts";
+ import { servedTarget } from "./apnsTargets.ts";
+ import {
+   ApnsDeliveryJobLiveActivityAggregateMissing,
+   ApnsDeliveryJobPushNotificationMissing,
+   ApnsDeliveryJobQueuePayloadInvalid,
+@@ -403,10 +404,11 @@ const recoverApnsDeliveryTransportError = (
+     Effect.as({
+       ok: false,
+       status: 0,
+       reason: cause.message,
+       apnsId: null,
++      failure: ApnsOutcomes.apnsFailure(cause),
+     }),
+   );
+ };
+ 
+ interface LiveActivityDeliveryTarget {
+@@ -439,10 +441,11 @@ function expectedCurrentToken(input: {
+       return input.target.push_token;
+   }
+ }
+ 
+ interface SendLiveActivityDeliveryInputBase {
++  readonly queuedAt: string;
+   readonly target: LiveActivityDeliveryTarget;
+   readonly token: string;
+   readonly sourceJobId: string;
+ }
+ 
+@@ -505,23 +508,24 @@ export class ApnsDeliveries extends Context.Service<
+       readonly nowMs: number;
+       readonly replay?: boolean;
+     }) => Effect.Effect<RelayDeliveryResult | null, ApnsDeliveryError>;
+     readonly sendLiveActivity: (
+       input: SendLiveActivityDeliveryInput,
+-    ) => Effect.Effect<RelayDeliveryResult, ApnsDeliveryError>;
++    ) => Effect.Effect<ApnsOutcomes.ApnsJobResult, ApnsOutcomes.ApnsJobError>;
+     readonly processSignedJob: (
+       body: unknown,
+-    ) => Effect.Effect<RelayDeliveryResult, ApnsDeliveryError>;
++    ) => Effect.Effect<ApnsOutcomes.ApnsJobResult, ApnsOutcomes.ApnsJobError>;
+     readonly processBatch: (
+-      stream: Stream.Stream<{ readonly body: unknown }>,
++      stream: Stream.Stream<ApnsOutcomes.ApnsQueueMessage>,
+     ) => Effect.Effect<void, Arr.NonEmptyArray<ApnsDeliveryError>>;
+     readonly sendPushNotification: (input: {
++      readonly queuedAt: string;
+       readonly target: LiveActivityDeliveryTarget;
+       readonly token: string;
+       readonly sourceJobId: string;
+       readonly notification: ApnsNotificationPayload;
+-    }) => Effect.Effect<RelayDeliveryResult, ApnsDeliveryError>;
++    }) => Effect.Effect<ApnsOutcomes.ApnsJobResult, ApnsOutcomes.ApnsJobError>;
+   }
+ >()("t3code-relay/agentActivity/ApnsDeliveries") {}
+ 
+ const make = Effect.gen(function* () {
+   const attempts = yield* DeliveryAttempts.DeliveryAttempts;
+@@ -712,11 +716,11 @@ const make = Effect.gen(function* () {
+     const currentTarget = yield* currentSignedJobTarget({
+       target: input.target,
+       kind: input.kind,
+       token: input.token,
+     });
+-    if (!currentTarget) {
++    if (!currentTarget || ApnsOutcomes.cardWasReplaced(input, currentTarget)) {
+       yield* completeJob({ apnsReason: "Stale APNs delivery job skipped." });
+       return staleJobResult({ deviceId: input.target.device_id, kind: input.kind });
+     }
+     deliveryTarget = currentTarget;
+     const preferences = parsePreferences(currentTarget.preferences_json);
+@@ -734,18 +738,18 @@ const make = Effect.gen(function* () {
+             }) ??
+             alertForNewlyTerminal({
+               previousAggregate,
+               nextAggregate: aggregate,
+               preferences,
+-              nowMs: now.epochMilliseconds,
++              nowMs: Date.parse(input.queuedAt),
+               includeUnobserved: true,
+             }) ??
+             (previousAggregate === null
+               ? alertForFirstResult({
+                   nextAggregate: aggregate,
+                   preferences,
+-                  nowMs: now.epochMilliseconds,
++                  nowMs: Date.parse(input.queuedAt),
+                   // The job names no thread, so its alert text identifies the published row.
+                   isPublished: (row) => {
+                     const rowAlert = alertForActivityRows([row]);
+                     return (
+                       rowAlert?.title === queuedAlert.title && rowAlert.body === queuedAlert.body
+@@ -801,21 +805,25 @@ const make = Effect.gen(function* () {
+         userId: input.target.user_id,
+         deviceId: input.target.device_id,
+         kind: input.kind,
+         aggregate,
+         deliveredAt: iso,
++        queuedAt: input.queuedAt,
+       });
+     } else if (isPermanentApnsTokenFailure(result)) {
+       yield* liveActivities.invalidateDeliveryToken({
+         userId: input.target.user_id,
+         deviceId: input.target.device_id,
+         kind: input.kind,
+         invalidatedAt: iso,
+       });
+     }
+-    yield* completeJob(deliveryAttemptOutcome(result));
++    const later = needsClaim ? ApnsOutcomes.laterTry(result, input, now) : undefined;
++    yield* completeJob(later ? { release: true } : deliveryAttemptOutcome(result));
++    yield* ApnsOutcomes.failWhenRefused(result, config.apns, deliveryTarget);
+     return {
++      ...later,
+       deviceId: input.target.device_id,
+       kind: input.kind,
+       ok: result.ok,
+       apnsStatus: result.status === 0 ? null : result.status,
+       apnsReason: result.reason ?? null,
+@@ -917,11 +925,11 @@ const make = Effect.gen(function* () {
+         ? shouldAlertForActivity({
+             ...notification,
+             phase: notification.phase,
+             updatedAt: notification.updatedAt,
+             preferences,
+-            nowMs: now.epochMilliseconds,
++            nowMs: Date.parse(input.queuedAt),
+           })
+         : preferences?.notificationsEnabled === true;
+     if (!alertAllowed) {
+       yield* attempts.completeSourceJob({
+         sourceJobId: input.sourceJobId,
+@@ -949,15 +957,18 @@ const make = Effect.gen(function* () {
+         deviceId: input.target.device_id,
+         kind: "push_notification",
+         invalidatedAt: DateTime.formatIso(now),
+       });
+     }
++    const later = ApnsOutcomes.laterTry(result, input, now);
+     yield* attempts.completeSourceJob({
+       sourceJobId: input.sourceJobId,
+-      ...deliveryAttemptOutcome(result),
++      ...(later ? { release: true } : deliveryAttemptOutcome(result)),
+     });
++    yield* ApnsOutcomes.failWhenRefused(result, config.apns, deliveryTarget);
+     return {
++      ...later,
+       deviceId: input.target.device_id,
+       kind: "push_notification" as const,
+       ok: result.ok,
+       apnsStatus: result.status === 0 ? null : result.status,
+       apnsReason: result.reason ?? null,
+@@ -980,11 +991,18 @@ const make = Effect.gen(function* () {
+     const now = yield* DateTime.now;
+     const payload = yield* verifySignedApnsDeliveryJob({
+       secret: config.apnsDeliveryJobSigningSecret,
+       job: signedJob,
+       nowMs: now.epochMilliseconds,
+-    }).pipe(Effect.provideService(Mac.Mac, mac));
++    }).pipe(
++      Effect.provideService(Mac.Mac, mac),
++      Effect.catchTags({ ApnsDeliveryJobExpired: ApnsOutcomes.finishExpiredJob }),
++    );
++    if (payload === null) {
++      const { kind, target } = signedJob.payload;
++      return staleJobResult({ deviceId: target.deviceId, kind });
++    }
+     yield* Effect.annotateCurrentSpan({
+       "relay.mobile.device_id": payload.target.deviceId,
+       "relay.delivery.kind": payload.kind,
+       "relay.delivery.job_id": payload.jobId,
+     });
+@@ -1008,10 +1026,11 @@ const make = Effect.gen(function* () {
+               bundle_id: payload.target.bundleId ?? null,
+               aps_environment: payload.target.apsEnvironment ?? null,
+             },
+             token: payload.target.token,
+             sourceJobId: payload.jobId,
++            queuedAt: payload.createdAt,
+             kind: payload.kind,
+             aggregate: payload.aggregate,
+             alert: payload.alert ?? null,
+           });
+         case "live_activity_end":
+@@ -1022,10 +1041,11 @@ const make = Effect.gen(function* () {
+               bundle_id: payload.target.bundleId ?? null,
+               aps_environment: payload.target.apsEnvironment ?? null,
+             },
+             token: payload.target.token,
+             sourceJobId: payload.jobId,
++            queuedAt: payload.createdAt,
+             kind: payload.kind,
+             aggregate: payload.aggregate,
+             alert: payload.alert ?? null,
+           });
+         case "push_notification":
+@@ -1045,10 +1065,11 @@ const make = Effect.gen(function* () {
+               bundle_id: payload.target.bundleId ?? null,
+               aps_environment: payload.target.apsEnvironment ?? null,
+             },
+             token: payload.target.token,
+             sourceJobId: payload.jobId,
++            queuedAt: payload.createdAt,
+             notification: payload.notification,
+           });
+       }
+     }).pipe(withSpanAttributes({ "user.id": payload.target.userId }));
+   });
+@@ -1070,10 +1091,11 @@ const make = Effect.gen(function* () {
+         Effect.forEach(
+           group,
+           (message) =>
+             processSignedJob(message.body).pipe(
+               Effect.withSpan("relay.apn_delivery_queue.process_message"),
++              ApnsOutcomes.settleMessage(message),
+             ),
+           { discard: true },
+         ),
+       { concurrency: 10, discard: true },
+     );
+diff --git a/infra/relay/src/agentActivity/DeliveryAttempts.ts b/infra/relay/src/agentActivity/DeliveryAttempts.ts
+index 2e5824c6ab0fcfab65bc0c57f0976f70965b1397..9115d2b4640cb9fb5dfdcbb3413e69496002c612 100644
+--- a/infra/relay/src/agentActivity/DeliveryAttempts.ts
++++ b/infra/relay/src/agentActivity/DeliveryAttempts.ts
+@@ -44,10 +44,12 @@ export interface DeliveryAttemptInput {
+   readonly transportError?: string;
+ }
+ 
+ export interface DeliveryAttemptCompletionInput {
+   readonly sourceJobId: string;
++  /** Gives the claim back for a later try: its lease counts as run out. */
++  readonly release?: boolean;
+   readonly apnsStatus?: number;
+   readonly apnsReason?: string;
+   readonly apnsId?: string | null;
+   readonly transportError?: string;
+ }
+@@ -207,10 +209,11 @@ const make = Effect.gen(function* () {
+         .set({
+           apnsStatus: input.apnsStatus ?? null,
+           apnsReason: input.apnsReason ?? null,
+           apnsId: input.apnsId ?? null,
+           transportError: input.transportError ?? null,
++          ...(input.release ? { createdAt: "1970-01-01T00:00:00.000Z" } : {}),
+         })
+         .where(eq(relayDeliveryAttempts.sourceJobId, input.sourceJobId))
+         .pipe(
+           Effect.mapError(
+             (cause) =>
+diff --git a/infra/relay/src/agentActivity/LiveActivities.ts b/infra/relay/src/agentActivity/LiveActivities.ts
+index 117de1171c09d17da987a8e180893fb733960372..a6f13abc060516f0e8996599c06649f273cc5d61 100644
+--- a/infra/relay/src/agentActivity/LiveActivities.ts
++++ b/infra/relay/src/agentActivity/LiveActivities.ts
+@@ -176,10 +176,11 @@ export class LiveActivities extends Context.Service<
+       readonly userId: string;
+       readonly deviceId: string;
+       readonly kind: Exclude<RelayDeliveryKind, "live_activity_start">;
+       readonly aggregate: RelayAgentActivityAggregateState | null;
+       readonly deliveredAt: string;
++      readonly queuedAt?: string;
+     }) => Effect.Effect<void, LiveActivityDeliveryMarkPersistenceError>;
+     readonly invalidateDeliveryToken: (input: {
+       readonly userId: string;
+       readonly deviceId: string;
+       readonly kind: Exclude<RelayDeliveryKind, "live_activity_start">;
+@@ -471,10 +472,12 @@ const make = Effect.gen(function* () {
+         const aggregateJson =
+           input.aggregate === null
+             ? null
+             : yield* encodeRelayAgentActivityAggregateStateJson(input.aggregate).pipe(
+                 Effect.flatMap(decodeJsonString),
++                // Tells an older card from this one; readers of the state itself drop it.
++                Effect.map((state) => Object.assign({ queuedAt: input.queuedAt }, state)),
+                 Effect.map(Function.cast<unknown, RelayAgentActivityAggregateState>),
+               );
+ 
+         yield* db
+           .insert(relayLiveActivities)
+diff --git a/infra/relay/src/agentActivity/apnsHeaders.test.ts b/infra/relay/src/agentActivity/apnsHeaders.test.ts
+index aa2723266d6cbc0cf98023b6962a78f8c441ba72..da4adbb40ac141243882b35672639718657a7815 100644
+--- a/infra/relay/src/agentActivity/apnsHeaders.test.ts
++++ b/infra/relay/src/agentActivity/apnsHeaders.test.ts
+@@ -31,11 +31,11 @@ const cardOf = (...phases: ReadonlyArray<RelayAgentAwarenessPhase>) => ({
+ const ALERT = { title: "Thread", body: "Input: Project" };
+ 
+ describe("how long Apple keeps a message for a phone that is away", () => {
+   it("a question lasts an hour, a result a quarter of one", () => {
+     const notification = (phase?: RelayAgentAwarenessPhase) =>
+-      lasts(notificationHeaders({ notification: { phase } }, NOW));
++      lasts(notificationHeaders({ sourceJobId: "job", notification: { phase } }, NOW));
+     expect(notification("waiting_for_input")).toBe(HOUR);
+     expect(notification("waiting_for_approval")).toBe(HOUR);
+     expect(notification("completed")).toBe(15 * MINUTE);
+     expect(notification("failed")).toBe(15 * MINUTE);
+     expect(notification()).toBe(15 * MINUTE);
+@@ -44,11 +44,11 @@ describe("how long Apple keeps a message for a phone that is away", () => {
+   it("a card that rings lasts as long as a notification, a silent one until it is stale", () => {
+     const card = (
+       kind: "live_activity_update" | "live_activity_end",
+       alert: typeof ALERT | null,
+       aggregate: ReturnType<typeof cardOf> | null,
+-    ) => lasts(cardHeaders({ kind, alert, aggregate }, NOW));
++    ) => lasts(cardHeaders({ sourceJobId: "job", kind, alert, aggregate }, NOW));
+     expect(card("live_activity_update", ALERT, cardOf("running", "waiting_for_input"))).toBe(HOUR);
+     expect(card("live_activity_end", ALERT, cardOf("completed"))).toBe(15 * MINUTE);
+     expect(card("live_activity_update", null, cardOf("running"))).toBe(10 * MINUTE);
+     expect(card("live_activity_end", null, cardOf("completed"))).toBe(8 * HOUR);
+     expect(card("live_activity_end", null, null)).toBe(8 * HOUR);
+@@ -58,10 +58,11 @@ describe("how long Apple keeps a message for a phone that is away", () => {
+     const wrong = cardOf("waiting_for_input");
+     const lastsFrom = (updatedAt: string) =>
+       lasts(
+         cardHeaders(
+           {
++            sourceJobId: "job",
+             kind: "live_activity_update",
+             alert: null,
+             aggregate: {
+               ...wrong,
+               activities: wrong.activities.map((row) => ({ ...row, updatedAt })),
+diff --git a/infra/relay/src/agentActivity/apnsHeaders.ts b/infra/relay/src/agentActivity/apnsHeaders.ts
+index d7aff29c774f75e0bee24c189d9258eace5bd647..3bd3fbd290e2ea77b6ee126a0b46362d52c429bb 100644
+--- a/infra/relay/src/agentActivity/apnsHeaders.ts
++++ b/infra/relay/src/agentActivity/apnsHeaders.ts
+@@ -19,20 +19,29 @@ const LONGEST_SECONDS = 24 * 60 * 60;
+ const isQuestion = (phase: RelayAgentAwarenessPhase | undefined): boolean =>
+   phase === "waiting_for_input" || phase === "waiting_for_approval";
+ 
+ const ringsFor = (question: boolean): number => (question ? QUESTION_SECONDS : RESULT_SECONDS);
+ 
++// The job's ID is the same on every try, so Apple can tell a repeated message from a new one.
+ export function notificationHeaders(
+-  job: { readonly notification: { readonly phase?: RelayAgentAwarenessPhase | undefined } },
++  job: {
++    readonly sourceJobId: string;
++    readonly notification: { readonly phase?: RelayAgentAwarenessPhase | undefined };
++  },
+   nowSeconds: number,
+ ) {
+   const until = nowSeconds + ringsFor(isQuestion(job.notification.phase));
+-  return { "apns-expiration": String(until) };
++  return {
++    "apns-id": job.sourceJobId,
++    "apns-collapse-id": job.sourceJobId,
++    "apns-expiration": String(until),
++  };
+ }
+ 
+ export function cardHeaders(
+   job: {
++    readonly sourceJobId: string;
+     readonly kind: "live_activity_update" | "live_activity_end";
+     readonly aggregate: RelayAgentActivityAggregateState | null;
+     readonly alert: unknown;
+   },
+   nowSeconds: number,
+@@ -41,7 +50,7 @@ export function cardHeaders(
+   const until = job.alert
+     ? nowSeconds + ringsFor(aggregate?.activities.some((row) => isQuestion(row.phase)) === true)
+     : job.kind === "live_activity_end" || aggregate === null
+       ? nowSeconds + CARD_LIFETIME_SECONDS
+       : Math.min(staleDateSeconds(aggregate, nowSeconds), nowSeconds + LONGEST_SECONDS);
+-  return { "apns-expiration": String(until) };
++  return { "apns-id": job.sourceJobId, "apns-expiration": String(until) };
+ }
+diff --git a/infra/relay/src/agentActivity/apnsOutcomes.test.ts b/infra/relay/src/agentActivity/apnsOutcomes.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..a1baa45fde4d17c4ebe542aeec00555d5ca3494d
+--- /dev/null
++++ b/infra/relay/src/agentActivity/apnsOutcomes.test.ts
+@@ -0,0 +1,55 @@
++import { describe, expect, it } from "@effect/vitest";
++import * as DateTime from "effect/DateTime";
++
++import { ApnsHttpRequestError } from "./ApnsClient.ts";
++import { apnsFailure, laterTry } from "./apnsOutcomes.ts";
++
++const requestError = (cause: unknown, status: number | null = null) =>
++  new ApnsHttpRequestError({
++    requestKind: "push-notification",
++    event: null,
++    environment: "production",
++    bundleId: "com.t3tools.t3code",
++    tokenSuffix: "00000000",
++    stage: status === null ? "send" : "read-response",
++    status,
++    cause,
++  });
++
++const NOW = DateTime.makeUnsafe("2027-01-15T08:00:00.000Z");
++const unanswered = (cause: unknown, status?: number) => ({
++  ok: false,
++  status: 0,
++  apnsId: null,
++  failure: apnsFailure(requestError(cause, status)),
++});
++const notification = {
++  title: "Thread",
++  body: "Input: Project",
++  environmentId: "env",
++  threadId: "thread",
++  deepLink: "/threads/env/thread",
++};
++
++describe("a request to Apple without an answer", () => {
++  const queuedAt = DateTime.formatIso(NOW);
++
++  it("a broken connection: a notification goes again, a card's alert cannot be merged", () => {
++    const broken = unanswered(new Error("TransportError"));
++    expect(laterTry(broken, { queuedAt, notification }, NOW)).toEqual({ retryInSeconds: 30 });
++    expect(laterTry(broken, { queuedAt }, NOW)).toBeUndefined();
++  });
++
++  it("an answer whose text was cut off counts by its status", () => {
++    const cut = new Error("DecodeError");
++    expect(laterTry(unanswered(cut, 503), { queuedAt }, NOW)).toEqual({ retryInSeconds: 30 });
++    expect(laterTry(unanswered(cut, 200), { queuedAt, notification }, NOW)).toBeUndefined();
++  });
++
++  it("Apple's pause can be a date", () => {
++    const busy = (retryAfter: string) =>
++      laterTry({ ok: false, status: 429, apnsId: null, retryAfter }, { queuedAt }, NOW);
++    expect(busy("Fri, 15 Jan 2027 08:01:30 GMT")).toEqual({ retryInSeconds: 90 });
++    expect(busy("soon")).toEqual({ retryInSeconds: 30 });
++  });
++});
+diff --git a/infra/relay/src/agentActivity/apnsOutcomes.ts b/infra/relay/src/agentActivity/apnsOutcomes.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..37577c72ba9583b85c786f59f5a94a907699a31f
+--- /dev/null
++++ b/infra/relay/src/agentActivity/apnsOutcomes.ts
+@@ -0,0 +1,154 @@
++import type { RelayDeliveryResult } from "@t3tools/contracts/relay";
++import * as Cause from "effect/Cause";
++import * as DateTime from "effect/DateTime";
++import * as Effect from "effect/Effect";
++import * as Option from "effect/Option";
++import * as Schema from "effect/Schema";
++
++import type { ApnsCredentials } from "../Config.ts";
++import type { ApnsDeliveryResult, ApnsError } from "./ApnsClient.ts";
++import type { ApnsDeliveryError } from "./ApnsDeliveries.ts";
++import type { ApnsDeliveryJobExpired, ApnsNotificationPayload } from "./apnsDeliveryJobs.ts";
++
++/** The push alert counts spans of this name: one is enough, because it concerns every phone. */
++export const APNS_REFUSED_SPAN = "relay.apns_deliveries.refused";
++
++const FIRST_PAUSE_SECONDS = 30;
++// A job is valid for ten minutes. A later try has to begin before that, with room for the queue.
++const LAST_TRY_SECONDS = 9.5 * 60;
++
++// The phone's side, not ours: an old or false token, and a connection Apple closed as idle.
++const NOT_OUR_FAULT = new Set([
++  "BadDeviceToken",
++  "DeviceTokenNotForTopic",
++  "Unregistered",
++  "IdleTimeout",
++]);
++
++/** `retryInSeconds`: Apple did not take the message, and the queue should bring the job again. */
++export type ApnsJobResult = RelayDeliveryResult & { readonly retryInSeconds?: number };
++
++export class ApnsRequestRefused extends Schema.TaggedError<ApnsRequestRefused>()(
++  "ApnsRequestRefused",
++  { status: Schema.Number, reason: Schema.String },
++) {
++  override get message(): string {
++    return `Apple refused the relay's own key, topic or request: ${this.status} ${this.reason}.`;
++  }
++}
++
++/** Only sending can end so. Publishing a thread queues, and its callers need not know this one. */
++export type ApnsJobError = ApnsDeliveryError | ApnsRequestRefused;
++
++/** What a request without a usable answer means for a second one. */
++export function apnsFailure(error: ApnsError): NonNullable<ApnsDeliveryResult["failure"]> {
++  if (error._tag !== "ApnsHttpRequestError") return "unsigned";
++  if (error.status !== null) {
++    return error.status === 429 || error.status >= 500 ? "not-taken" : "maybe-taken";
++  }
++  // After a timeout the request is out, and Apple may well deliver it.
++  return !Cause.isTimeoutError(error.cause) &&
++    error.cause instanceof Error &&
++    error.cause.message === "TransportError"
++    ? "disconnected"
++    : "maybe-taken";
++}
++
++const ageSeconds = (queuedAt: string, now: DateTime.DateTime): number =>
++  Math.max(0, Math.floor((now.epochMilliseconds - Date.parse(queuedAt)) / 1_000));
++
++function retryAfterSeconds(value: string | null | undefined, now: DateTime.DateTime): number {
++  if (!value) return 0;
++  if (/^\d{1,6}$/.test(value.trim())) return Number(value);
++  return Option.match(DateTime.make(value), {
++    onNone: () => 0,
++    onSome: (until) =>
++      Math.max(0, Math.ceil((until.epochMilliseconds - now.epochMilliseconds) / 1_000)),
++  });
++}
++
++/**
++ * The pause before the next try, or undefined when there is none. Each lasts as long as the job is
++ * old, so they grow by themselves and end inside its ten minutes, before the queue gives up.
++ */
++export function laterTry(
++  result: ApnsDeliveryResult,
++  job: { readonly queuedAt: string; readonly notification?: ApnsNotificationPayload },
++  now: DateTime.DateTime,
++): { readonly retryInSeconds: number } | undefined {
++  const notTaken =
++    result.status === 429 ||
++    result.status >= 500 ||
++    result.reason === "IdleTimeout" ||
++    result.failure === "not-taken" ||
++    // Apple merges a repeated notification into one entry, but it cannot merge a card's alert.
++    (result.failure === "disconnected" && job.notification !== undefined);
++  if (result.ok || !notTaken) return undefined;
++  const age = ageSeconds(job.queuedAt, now);
++  const pause = Math.max(FIRST_PAUSE_SECONDS, age, retryAfterSeconds(result.retryAfter, now));
++  return age + pause < LAST_TRY_SECONDS ? { retryInSeconds: pause } : undefined;
++}
++
++/** Fails for a refusal that is the relay's own fault, so that the push alert sees it. */
++export const failWhenRefused = Effect.fnUntraced(function* (
++  result: ApnsDeliveryResult,
++  apns: ApnsCredentials,
++  target: { readonly aps_environment?: "sandbox" | "production" | null },
++) {
++  // A development phone gets a 403 from a production key by design.
++  const ownEnvironment = !target.aps_environment || target.aps_environment === apns.environment;
++  const answered = result.status >= 400 && result.status < 500;
++  const ordinary =
++    [410, 413, 429].includes(result.status) || NOT_OUR_FAULT.has(result.reason ?? "");
++  if (result.failure !== "unsigned" && (!answered || ordinary || !ownEnvironment)) return;
++  return yield* Effect.fail(
++    new ApnsRequestRefused({
++      status: result.status,
++      // Apple's reasons are single words. Any other text stays out of the logs.
++      reason:
++        result.failure ??
++        (/^[A-Za-z]{1,64}$/.test(result.reason ?? "") ? result.reason! : "unknown"),
++    }),
++  ).pipe(Effect.withSpan(APNS_REFUSED_SPAN));
++});
++
++const decodeShownCard = Schema.decodeUnknownOption(
++  Schema.fromJsonString(Schema.Struct({ queuedAt: Schema.String })),
++);
++
++/**
++ * Whether the phone already shows a card that was queued after this one. Sending this one would put
++ * the older picture over the newer. Both times are the relay's own, from the moment a card is queued:
++ * the time of delivery would not do, because a newer card can be queued before an older one arrives.
++ */
++export const cardWasReplaced = (
++  job: { readonly queuedAt: string },
++  target: { readonly last_aggregate_json: string | null },
++): boolean =>
++  Option.exists(
++    decodeShownCard(target.last_aggregate_json),
++    (shown) => job.queuedAt < shown.queuedAt,
++  );
++
++/** A job past its ten minutes is over. As a failure it would bring its whole batch back. */
++export const finishExpiredJob = (error: ApnsDeliveryJobExpired): Effect.Effect<null> =>
++  Effect.logWarning(error.message).pipe(Effect.as(null));
++
++export interface ApnsQueueMessage {
++  readonly body: unknown;
++  readonly retry?: (options?: { readonly delaySeconds?: number }) => void;
++}
++
++/** Cloudflare keeps the first decision about a message, so a later failure of the batch is harmless. */
++export const settleMessage =
++  (message: ApnsQueueMessage) =>
++  (job: Effect.Effect<ApnsJobResult, ApnsJobError>): Effect.Effect<void, ApnsDeliveryError> =>
++    job.pipe(
++      Effect.flatMap(({ retryInSeconds }) =>
++        Effect.sync(() => {
++          if (retryInSeconds !== undefined) message.retry?.({ delaySeconds: retryInSeconds });
++        }),
++      ),
++      // The span has failed by now. The queue must not bring the job again: the key stays wrong.
++      Effect.catchTags({ ApnsRequestRefused: (error) => Effect.logError(error.message) }),
++    );
+diff --git a/infra/relay/src/monitoring.ts b/infra/relay/src/monitoring.ts
+index d249125802140667509c324d3cd3d827c732bbfe..1f0605214eb45ccf43d88eafa061422f122ccd66 100644
+--- a/infra/relay/src/monitoring.ts
++++ b/infra/relay/src/monitoring.ts
+@@ -3,10 +3,11 @@ import * as Axiom from "@alchemy.run/axiom";
+ import * as Output from "alchemy/Output";
+ import * as Config from "effect/Config";
+ import * as Effect from "effect/Effect";
+ import * as Option from "effect/Option";
+ 
++import { APNS_REFUSED_SPAN } from "./agentActivity/apnsOutcomes.ts";
+ import { relayResourceNameForStage } from "./deploymentConfig.ts";
+ 
+ const RUNBOOK_URL =
+   "https://github.com/pingdotgg/t3code/blob/main/docs/operations/05_relay-observability.md#alerts";
+ 
+@@ -121,14 +122,15 @@ const relayMonitors: ReadonlyArray<RelayMonitor> = [
+     description:
+       "Share of APNs and FCM delivery jobs failing over 15 min, e.g. an expired APNs key or FCM credential. Healthy: APNs under 0.3%, FCM under 4%.",
+     query: (dataset) =>
+       [
+         `['${dataset}']`,
+-        `| where name in ("relay.apns_deliveries.process_signed_job", "relay.fcm.process")`,
+-        `| summarize total = count(), failed = countif(error == true)`,
++        `| where name in ("relay.apns_deliveries.process_signed_job", "relay.fcm.process", "${APNS_REFUSED_SPAN}")`,
++        // Apple refusing our key concerns every phone, so one refusal is enough, however few the jobs.
++        `| summarize refused = countif(name == "${APNS_REFUSED_SPAN}"), total = countif(name != "${APNS_REFUSED_SPAN}"), failed = countif(error == true and name != "${APNS_REFUSED_SPAN}")`,
+         // Few jobs: one blip is already 10-33%, and one dead provider beside a working one is 50%. Upstream: 100 jobs, 10%.
+-        `| project failure_pct = iff(total >= 3, 100.0 * failed / total, 0.0)`,
++        `| project failure_pct = iff(refused > 0, 100.0, iff(total >= 3, 100.0 * failed / total, 0.0))`,
+       ].join("\n"),
+     operator: "Above",
+     threshold: 40,
+     rangeMinutes: 15,
+     triggerFromNRuns: 2,
+diff --git a/infra/relay/stories/PushRetries.story.ts b/infra/relay/stories/PushRetries.story.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..81a2efd06dc01e355fc136ea3791684de60bda08
+--- /dev/null
++++ b/infra/relay/stories/PushRetries.story.ts
+@@ -0,0 +1,476 @@
++import { describe, expect, it } from "@effect/vitest";
++import * as Deferred from "effect/Deferred";
++import * as Effect from "effect/Effect";
++import * as Exit from "effect/Exit";
++import * as Fiber from "effect/Fiber";
++import * as Stream from "effect/Stream";
++import * as Tracer from "effect/Tracer";
++import * as TestClock from "effect/testing/TestClock";
++
++import * as ApnsDeliveries from "../src/agentActivity/ApnsDeliveries.ts";
++import { APNS_REFUSED_SPAN } from "../src/agentActivity/apnsOutcomes.ts";
++import * as RelaySchema from "../src/persistence/schema.ts";
++import * as Story from "../testkit/story/Story.ts";
++
++const NO_CARDS = { liveActivitiesEnabled: false };
++const refusal = (status: number, reason: string, headers: Record<string, string> = {}) =>
++  new Response(JSON.stringify({ reason }), { status, headers });
++
++/** The queue as Cloudflare runs it: a job marked for a retry comes back at the next delivery. */
++const makeQueue = () => {
++  const pauses: Array<number | undefined> = [];
++  /** With `silent`, Apple took the request and says nothing until the relay stops waiting. */
++  const deliver = (silent?: Deferred.Deferred<void>) =>
++    Story.do("the queue delivers what is due", (state) =>
++      Effect.gen(function* () {
++        const { apnsJobs } = state.ctx.queues;
++        // The kit records the spans of web requests only, and the queue runs outside of them.
++        const tracer = Tracer.make({
++          span: (options) => {
++            const span = new Tracer.NativeSpan(options);
++            state.ctx.spans.push(span);
++            return span;
++          },
++        });
++        const messages = apnsJobs.splice(0).map((body) => ({
++          body,
++          retry: (options?: { readonly delaySeconds?: number }) => {
++            pauses.push(options?.delaySeconds);
++            apnsJobs.push(body);
++          },
++        }));
++        const batch = yield* state.ctx
++          .run(
++            Effect.flatMap(ApnsDeliveries.ApnsDeliveries, (deliveries) =>
++              deliveries.processBatch(Stream.fromIterable(messages)),
++            ).pipe(Effect.withTracer(tracer)),
++          )
++          .pipe(Effect.forkChild({ startImmediately: true }));
++        if (silent) {
++          yield* Deferred.await(silent);
++          yield* TestClock.adjust("11 seconds");
++        }
++        yield* Fiber.join(batch);
++      }),
++    );
++  return { pauses, deliver };
++};
++
++const expectRows = (label: string, expected: ReadonlyArray<number | string | null>) =>
++  Story.expect(label, ({ ctx }) =>
++    Effect.promise(() => ctx.db.select().from(RelaySchema.relayDeliveryAttempts)).pipe(
++      Effect.map((rows) => {
++        expect(rows.map((row) => row.apnsStatus ?? row.transportError ?? row.apnsReason)).toEqual(
++          expected,
++        );
++      }),
++    ),
++  );
++
++const expectRequests = (label: string, count: number) =>
++  Story.expect(label, ({ ctx }) => {
++    expect(ctx.http.apnsRequests).toHaveLength(count);
++  });
++
++/** Apple is down for four tries and takes the fifth, four minutes after the first. */
++const lateSuccess = (queue: ReturnType<typeof makeQueue>) => [
++  Story.External.setApnsResponder(() => refusal(503, "ServiceUnavailable")),
++  queue.deliver(),
++  ...(["30 seconds", "30 seconds", "1 minute"] as const).flatMap((pause) => [
++    Story.advance(pause),
++    queue.deliver(),
++  ]),
++  Story.External.setApnsResponder(undefined),
++  Story.advance("2 minutes"),
++  queue.deliver(),
++];
++
++describe("Spec: a notification Apple did not take", () => {
++  const alice = Story.User.ref("user_retries");
++  const box = Story.Host.ref("env-retries");
++  const phone = Story.Device.ios("phone", { preferences: NO_CARDS });
++  const asked = [
++    Story.User.link(alice, box, { managedTunnelsEnabled: false }),
++    Story.User.registerDevice(alice, phone),
++    Story.ok(),
++    Story.Host.publishActivity(box, "thread-1", { phase: "waiting_for_input" }),
++    Story.ok(),
++  ];
++
++  it.effect("comes again until Apple takes it, and then not once more", () => {
++    const queue = makeQueue();
++    return Story.make({ name: "push-retry" })(
++      ...asked,
++      Story.External.setApnsResponder(() => refusal(503, "ServiceUnavailable")),
++      queue.deliver(),
++      Story.advance("30 seconds"),
++      queue.deliver(),
++      Story.External.setApnsResponder(undefined),
++      Story.advance("30 seconds"),
++      queue.deliver(),
++      Story.expect("the same notification each time, in longer pauses", ({ ctx }) => {
++        expect(queue.pauses).toEqual([30, 30]);
++        expect(ctx.queues.apnsJobs).toEqual([]);
++        const ids = ctx.http.apnsRequests.map((request) => [
++          request.headers["apns-id"],
++          request.headers["apns-collapse-id"],
++        ]);
++        expect(ids).toHaveLength(3);
++        expect(ids[0]?.[0]).toMatch(/^[0-9a-f-]{36}$/);
++        expect(new Set(ids.flat()).size).toBe(1);
++      }),
++      expectRows("Apple's yes is recorded", [200]),
++    );
++  });
++
++  it.effect("is given up before the job runs out, so that nothing is kept as a dead letter", () => {
++    const queue = makeQueue();
++    return Story.make({ name: "push-retry-end" })(
++      ...asked,
++      Story.External.setApnsResponder(() => refusal(500, "InternalServerError")),
++      queue.deliver(),
++      ...(["30 seconds", "30 seconds", "1 minute", "2 minutes", "4 minutes"] as const).flatMap(
++        (pause) => [Story.advance(pause), queue.deliver()],
++      ),
++      Story.expect("five more tries, each after a longer pause", ({ ctx }) => {
++        expect(queue.pauses).toEqual([30, 30, 60, 120, 240]);
++        expect(ctx.http.apnsRequests).toHaveLength(6);
++        expect(ctx.queues.apnsJobs).toEqual([]);
++      }),
++      expectRows("Apple's last answer is recorded", [500]),
++    );
++  });
++
++  it.effect("does not ring for a question that was answered meanwhile", () => {
++    const queue = makeQueue();
++    return Story.make({ name: "push-retry-answered" })(
++      ...asked,
++      Story.External.setApnsResponder(() => refusal(503, "Shutdown")),
++      queue.deliver(),
++      Story.External.setApnsResponder(undefined),
++      Story.advance("10 seconds"),
++      Story.Host.publishActivity(box, "thread-1", { phase: "running" }),
++      Story.ok(),
++      Story.advance("20 seconds"),
++      queue.deliver(),
++      expectRequests("only the first try reached Apple", 1),
++    );
++  });
++
++  it.effect("waits as long as Apple asks, and not longer than the job lives", () => {
++    const queue = makeQueue();
++    let retryAfter = "120";
++    return Story.make({ name: "push-retry-after" })(
++      ...asked,
++      Story.External.setApnsResponder(() =>
++        refusal(429, "TooManyRequests", { "retry-after": retryAfter }),
++      ),
++      queue.deliver(),
++      Story.do("Apple asks for an hour", () => {
++        retryAfter = "3600";
++      }),
++      Story.advance("2 minutes"),
++      queue.deliver(),
++      Story.expect("one pause of two minutes, then none", ({ ctx }) => {
++        expect(queue.pauses).toEqual([120]);
++        expect(ctx.queues.apnsJobs).toEqual([]);
++      }),
++      expectRows("the refusal is recorded", [429]),
++    );
++  });
++
++  it.effect("a result still rings when Apple takes it only after minutes", () => {
++    const queue = makeQueue();
++    return Story.make({ name: "push-retry-result" })(
++      Story.User.link(alice, box, { managedTunnelsEnabled: false }),
++      Story.User.registerDevice(alice, phone),
++      Story.ok(),
++      Story.Host.publishActivity(box, "thread-1"),
++      Story.ok(),
++      queue.deliver(),
++      Story.External.clearRecorded("apns"),
++      Story.Host.publishActivity(box, "thread-1", { phase: "completed" }),
++      Story.ok(),
++      ...lateSuccess(queue),
++      Story.expect("the fifth try, four minutes later, has its sound", ({ ctx }) => {
++        expect(queue.pauses).toEqual([30, 30, 60, 120]);
++        expect(ctx.http.apnsRequests).toHaveLength(5);
++        expect(ctx.http.apnsRequests.at(-1)?.bodyText).toContain('"sound"');
++      }),
++      expectRows("Apple's yes is recorded", [200]),
++    );
++  });
++
++  it.effect("a try that comes after the job's ten minutes ends it, and nothing failed", () => {
++    const queue = makeQueue();
++    return Story.make({ name: "push-expired" })(
++      ...asked,
++      Story.External.setApnsResponder(() => refusal(503, "ServiceUnavailable")),
++      queue.deliver(),
++      Story.External.clearRecorded("spans"),
++      Story.advance("10 minutes"),
++      queue.deliver(),
++      expectRequests("only the first try reached Apple", 1),
++      Story.expect("the queue is empty and the alert sees no failure", ({ ctx }) => {
++        expect(ctx.queues.apnsJobs).toEqual([]);
++        const jobs = ctx.spans.filter(
++          (span) => span.name === "relay.apns_deliveries.process_signed_job",
++        );
++        expect(
++          jobs.map((span) => span.status._tag === "Ended" && Exit.isSuccess(span.status.exit)),
++        ).toEqual([true]);
++      }),
++    );
++  });
++
++  it.effect("is not sent again when Apple may have it: no answer came", () => {
++    const queue = makeQueue();
++    const taken = Deferred.makeUnsafe<void>();
++    return Story.make({ name: "push-timeout" })(
++      ...asked,
++      Story.External.setApnsResponder(() => {
++        Deferred.doneUnsafe(taken, Exit.void);
++        return Effect.never;
++      }),
++      queue.deliver(taken),
++      expectRequests("one request", 1),
++      Story.expect("no second one is planned", ({ ctx }) => {
++        expect(queue.pauses).toEqual([]);
++        expect(ctx.queues.apnsJobs).toEqual([]);
++      }),
++    );
++  });
++
++  const cardPhone = Story.Device.ios("card-phone");
++  const rings = (requests: ReadonlyArray<{ readonly bodyText: string }>) =>
++    requests.map((request) => request.bodyText.includes('"alert"'));
++  const hold = Story.do("hold the queued job back", (state) => {
++    state.lastApnsBatch = state.ctx.queues.apnsJobs.splice(0);
++  });
++  const release = Story.do("the held job is due", (state) => {
++    state.ctx.queues.apnsJobs.push(...state.lastApnsBatch);
++  });
++  /** A card on the lock screen that shows these threads at work. */
++  const cardWith = (queue: ReturnType<typeof makeQueue>, ...threads: ReadonlyArray<string>) => [
++    Story.User.link(alice, box, { managedTunnelsEnabled: false }),
++    Story.User.registerDevice(alice, cardPhone),
++    Story.ok(),
++    ...threads.flatMap((thread) => [Story.Host.publishActivity(box, thread), Story.ok()]),
++    Story.User.registerLiveActivity(alice, cardPhone, "card"),
++    Story.ok(),
++    queue.deliver(),
++    Story.External.clearRecorded("apns"),
++    Story.advance("20 seconds"),
++  ];
++
++  it.effect("an older card stays away when a finished thread has left the newer one", () => {
++    const queue = makeQueue();
++    return Story.make({ name: "push-older-card" })(
++      ...cardWith(queue, "thread-1", "thread-2"),
++      Story.Host.publishActivity(box, "thread-2", { phase: "completed" }),
++      Story.ok(),
++      queue.deliver(),
++      Story.External.clearRecorded("apns"),
++
++      Story.advance("14 minutes"),
++      Story.Host.publishActivity(box, "thread-1", { phase: "waiting_for_input" }),
++      Story.ok(),
++      Story.External.setApnsResponder(() => refusal(503, "ServiceUnavailable")),
++      queue.deliver(),
++      Story.External.setApnsResponder(undefined),
++      hold,
++      Story.advance("2 minutes"),
++      Story.Host.publishActivity(box, "thread-3", { phase: "waiting_for_input" }),
++      Story.ok(),
++      queue.deliver(),
++      release,
++      queue.deliver(),
++      Story.expect("the last card Apple got still has both questions", ({ ctx }) => {
++        expect(rings(ctx.http.apnsRequests)).toEqual([true, true]);
++        expect(ctx.http.apnsRequests[0]?.bodyText).toContain("thread-2");
++        expect(ctx.http.apnsRequests[1]?.bodyText).toContain("thread-3");
++        expect(ctx.http.apnsRequests[1]?.bodyText).not.toContain("thread-2");
++      }),
++    );
++  });
++
++  it.effect("an older silent card that comes back stays away, a newer one never does", () => {
++    const queue = makeQueue();
++    return Story.make({ name: "push-older-silent-card" })(
++      ...cardWith(queue, "thread-1"),
++      Story.Host.publishActivity(box, "thread-2"),
++      Story.ok(),
++      hold,
++      Story.advance("1 second"),
++      Story.Host.publishActivity(box, "thread-3", { phase: "waiting_for_input" }),
++      Story.ok(),
++      queue.deliver(),
++      release,
++      queue.deliver(),
++      Story.expect("only the newer one was sent", ({ ctx }) => {
++        expect(rings(ctx.http.apnsRequests)).toEqual([true]);
++      }),
++      Story.External.clearRecorded("apns"),
++
++      Story.advance("20 seconds"),
++      Story.Host.publishActivity(box, "thread-4"),
++      Story.ok(),
++      Story.advance("1 second"),
++      Story.Host.publishActivity(box, "thread-5"),
++      Story.ok(),
++      Story.advance("5 seconds"),
++      queue.deliver(),
++      Story.expect(
++        "both go out, though the second was queued before the first arrived",
++        ({ ctx }) => {
++          expect(rings(ctx.http.apnsRequests)).toEqual([false, false]);
++          expect(ctx.http.apnsRequests[1]?.bodyText).toContain("thread-5");
++        },
++      ),
++    );
++  });
++
++  it.effect("a card still rings for a result that Apple takes only after minutes", () => {
++    const queue = makeQueue();
++    return Story.make({ name: "push-retry-card-result" })(
++      ...cardWith(queue, "thread-1", "thread-2"),
++      Story.Host.publishActivity(box, "thread-2", { phase: "completed" }),
++      Story.ok(),
++      ...lateSuccess(queue),
++      Story.expect("every try rings, the last one too", ({ ctx }) => {
++        expect(queue.pauses).toEqual([30, 30, 60, 120]);
++        expect(rings(ctx.http.apnsRequests)).toEqual([true, true, true, true, true]);
++      }),
++    );
++  });
++
++  it.effect("a card that should ring comes again, unless a newer card shows the same", () => {
++    const queue = makeQueue();
++    return Story.make({ name: "push-retry-card" })(
++      Story.User.link(alice, box, { managedTunnelsEnabled: false }),
++      Story.User.registerDevice(alice, cardPhone),
++      Story.ok(),
++      Story.Host.publishActivity(box, "thread-1"),
++      Story.ok(),
++      Story.User.registerLiveActivity(alice, cardPhone, "card"),
++      Story.ok(),
++      queue.deliver(),
++      Story.External.clearRecorded("apns"),
++
++      Story.advance("20 seconds"),
++      Story.Host.publishActivity(box, "thread-1", { phase: "waiting_for_input" }),
++      Story.ok(),
++      Story.External.setApnsResponder(() => refusal(503, "ServiceUnavailable")),
++      queue.deliver(),
++      Story.External.setApnsResponder(undefined),
++      Story.advance("30 seconds"),
++      queue.deliver(),
++      Story.expect("the second try rings", ({ ctx }) => {
++        expect(rings(ctx.http.apnsRequests)).toEqual([true, true]);
++      }),
++      Story.External.clearRecorded("apns"),
++
++      Story.Host.publishActivity(box, "thread-2", { phase: "waiting_for_approval" }),
++      Story.ok(),
++      Story.External.setApnsResponder(() => refusal(503, "ServiceUnavailable")),
++      queue.deliver(),
++      Story.External.setApnsResponder(undefined),
++      hold,
++      Story.advance("10 seconds"),
++      Story.Host.publishActivity(box, "thread-3", { phase: "waiting_for_input" }),
++      Story.ok(),
++      queue.deliver(),
++      release,
++      Story.advance("20 seconds"),
++      queue.deliver(),
++      Story.expect("the newer card rang for both, the older one stays away", ({ ctx }) => {
++        expect(rings(ctx.http.apnsRequests)).toEqual([true, true]);
++        expect(ctx.http.apnsRequests.at(-1)?.bodyText).toContain("thread-3");
++      }),
++    );
++  });
++});
++
++describe("Spec: Apple refuses the relay itself", () => {
++  const alice = Story.User.ref("user_refused");
++  const box = Story.Host.ref("env-refused");
++  const outcome = (options: {
++    readonly name: string;
++    readonly answer: () => Response;
++    readonly apsEnvironment?: "production";
++    readonly alarm: boolean;
++  }) => {
++    const queue = makeQueue();
++    const phone = Story.Device.ios("phone", {
++      preferences: NO_CARDS,
++      ...(options.apsEnvironment ? { apsEnvironment: options.apsEnvironment } : {}),
++    });
++    return Story.make({ name: options.name, recordSpans: true })(
++      Story.User.link(alice, box, { managedTunnelsEnabled: false }),
++      Story.User.registerDevice(alice, phone),
++      Story.ok(),
++      Story.External.clearRecorded("spans"),
++      Story.Host.publishActivity(box, "thread-1", {
++        phase: "waiting_for_input",
++        threadTitle: "Private title",
++      }),
++      Story.ok(),
++      Story.External.setApnsResponder(options.answer),
++      queue.deliver(),
++      expectRequests("one request", 1),
++      Story.expect(options.alarm ? "the alert sees it" : "no alarm", ({ ctx }) => {
++        const failed = ctx.spans
++          .filter((span) => span.status._tag === "Ended" && Exit.isFailure(span.status.exit))
++          .map((span) => span.name);
++        // Without this, "no alarm" would also hold when nothing is recorded.
++        expect(ctx.spans.map((span) => span.name)).toContain(
++          "relay.apns_deliveries.process_signed_job",
++        );
++        expect(failed.includes(APNS_REFUSED_SPAN)).toBe(options.alarm);
++        expect(failed.includes("relay.apns_deliveries.process_signed_job")).toBe(options.alarm);
++        expect(queue.pauses).toEqual([]);
++        const recorded = ctx.spans
++          .flatMap((span) => [
++            ...Array.from(span.attributes.values(), String),
++            ...(span.status._tag === "Ended" && Exit.isFailure(span.status.exit)
++              ? [String(span.status.exit.cause)]
++              : []),
++          ])
++          .join("\n");
++        expect(recorded).not.toContain("Private title");
++        expect(recorded).not.toContain("not Apple's word");
++      }),
++    );
++  };
++
++  for (const [status, reason] of [
++    [403, "InvalidProviderToken"],
++    [403, "ExpiredProviderToken"],
++    [400, "TopicDisallowed"],
++    [403, "not Apple's word"],
++  ] as const) {
++    it.effect(`${status} ${reason}: one is enough for the alert`, () =>
++      outcome({ name: "refused", answer: () => refusal(status, reason), alarm: true }),
++    );
++  }
++
++  for (const [status, reason] of [
++    [410, "Unregistered"],
++    [400, "BadDeviceToken"],
++    [400, "DeviceTokenNotForTopic"],
++    [413, "PayloadTooLarge"],
++  ] as const) {
++    it.effect(`${status} ${reason}: the phone's matter, no alarm`, () =>
++      outcome({ name: "ordinary", answer: () => refusal(status, reason), alarm: false }),
++    );
++  }
++
++  it.effect("a phone of the other environment is no alarm either", () =>
++    outcome({
++      name: "other-environment",
++      apsEnvironment: "production",
++      answer: () => refusal(403, "BadEnvironmentKeyIdInToken"),
++      alarm: false,
++    }),
++  );
++});

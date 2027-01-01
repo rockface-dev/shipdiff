@@ -1,0 +1,800 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 18:03:29 +0000
+Subject: [PATCH] A rename, delete or archive whose reply was lost is not
+ called failed
+
+Intent: when the connection dropped after a thread was renamed, deleted or archived, the notice said "Failed to rename thread" or "Could not delete thread" above "The connection dropped before this finished.", though the server may well have done it. The sentence now stands alone, as it does for Git actions and answers: nobody is told that something failed which may have worked. The same in the web app's sidebar, the thread's own menu, its header, a side chat and the list of archived threads, and on phones in the thread list, for one thread or several, and that archive. When several threads are deleted, a refusal is told first, then that a computer is not connected, and a lost reply only when there is nothing else. A command that was refused, or never left, still says that it failed.
+
+Kind: temporary. Goes when upstream's notices tell a lost reply from a failure.
+
+Upstream: none known.
+
+Check: apps/web/src/components/lostThreadReply.browser.test.tsx, apps/web/src/components/lostBulkReply.test.ts, packages/client-runtime/src/state/failureAlert.test.ts, apps/mobile/src/features/home/useThreadListActions.test.ts.
+
+Fork-Patch: lost-reply-not-failed.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/mobile-nitro/src/features/home/threadListActions.ts b/apps/mobile-nitro/src/features/home/threadListActions.ts
+index de31a4cbcbcd4ca164e1c32e092680d6b13ac4af..bc95011ef571a66785e117b9cd6b2a0fbb8c30c6 100644
+--- a/apps/mobile-nitro/src/features/home/threadListActions.ts
++++ b/apps/mobile-nitro/src/features/home/threadListActions.ts
+@@ -1,5 +1,6 @@
+ import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
++import { failureAlert, isLostReply } from "@t3tools/client-runtime/state/failure-alert";
+ import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
+ import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+ import { getThreadListOrderedSection } from "@t3tools/client-runtime/state/thread-list";
+@@ -181,9 +182,10 @@ async function executeAction(
+             target,
+             { reportFailure: false },
+           );
+     if (result._tag === "Failure") {
+-      alert(title, failureText(result.cause, m(ACTION_FAILURES[action])));
++      const text = failureText(result.cause, m(ACTION_FAILURES[action]));
++      alert(...failureAlert(result, title, text));
+       return false;
+     }
+     options.onSucceeded?.(result.value);
+     if (action === "archive" || action === "delete") {
+@@ -702,12 +704,10 @@ export async function renameThread(input: Thread) {
+     { environmentId: thread.environmentId, input: { threadId: thread.id, title } },
+     { reportFailure: false },
+   );
+   if (result._tag === "Failure") {
+-    alert(
+-      m(msg("Could not rename thread")),
+-      failureText(result.cause, m(msg("The thread could not be renamed."))),
+-    );
++    const text = failureText(result.cause, m(msg("The thread could not be renamed.")));
++    alert(...failureAlert(result, m(msg("Could not rename thread")), text));
+   }
+ }
+ 
+ export function markThreadUnread(thread: Thread) {
+@@ -1489,8 +1489,9 @@ export async function archiveThreads(inputThreads: ReadonlyArray<Thread>): Promi
+   if (!(await confirmArchive(inputThreads))) return 0;
+   const threads = deduplicateLiveThreads(inputThreads);
+   if (threads.length === 0) return 0;
+   const failures: string[] = [];
++  const lost: string[] = [];
+   const eligible: Thread[] = [];
+   for (const thread of threads) {
+     if (!hasPermission(thread)) {
+       failures.push(m(msg("This connection cannot change threads.")));
+@@ -1513,9 +1514,11 @@ export async function archiveThreads(inputThreads: ReadonlyArray<Thread>): Promi
+         { environmentId: thread.environmentId, input: { threadId: thread.id } },
+         { reportFailure: false },
+       );
+       if (result._tag === "Failure") {
+-        failures.push(failureText(result.cause, m(ACTION_FAILURES.archive)));
++        (isLostReply(result) ? lost : failures).push(
++          failureText(result.cause, m(ACTION_FAILURES.archive)),
++        );
+         return;
+       }
+       for (const kind of ["settle", "snooze", "pin"]) ThreadUndo.invalidate(kind, key);
+       succeededCount += 1;
+@@ -1536,9 +1539,9 @@ export async function archiveThreads(inputThreads: ReadonlyArray<Thread>): Promi
+             )}`,
+           ),
+       failures[0]!,
+     );
+-  }
++  } else if (lost.length > 0) alert(lost[0]!, "");
+   return succeededCount;
+ }
+ 
+ let bulkDeleteInFlight = false;
+@@ -1589,8 +1592,9 @@ export async function confirmDeleteThreads(
+     });
+     if (!confirmed) return new Set();
+     const liveTargets = deduplicateLiveThreads(targets);
+     const failures: string[] = [];
++    const lost: string[] = [];
+     const permitted: Thread[] = [];
+     for (const thread of liveTargets) {
+       if (!hasPermission(thread)) {
+         failures.push(m(msg("This connection cannot change threads.")));
+@@ -1609,9 +1613,11 @@ export async function confirmDeleteThreads(
+           { environmentId: thread.environmentId, input: { threadId: thread.id } },
+           { reportFailure: false },
+         );
+         if (result._tag === "Failure") {
+-          failures.push(failureText(result.cause, m(ACTION_FAILURES.delete)));
++          (isLostReply(result) ? lost : failures).push(
++            failureText(result.cause, m(ACTION_FAILURES.delete)),
++          );
+           return;
+         }
+         for (const kind of ["settle", "snooze", "pin"]) ThreadUndo.invalidate(kind, key);
+         deletedKeys.add(key);
+@@ -1632,9 +1638,9 @@ export async function confirmDeleteThreads(
+               )}`,
+             ),
+         failures[0]!,
+       );
+-    }
++    } else if (lost.length > 0) alert(lost[0]!, "");
+     return deletedKeys;
+   } finally {
+     bulkDeleteInFlight = false;
+   }
+diff --git a/apps/mobile-nitro/src/features/settings/ArchiveScreen.tsx b/apps/mobile-nitro/src/features/settings/ArchiveScreen.tsx
+index 48f4ba63f3b21f996b61521a607be6c81e2dc602..57faccc65d037174839538965e3dd72dba0fb29e 100644
+--- a/apps/mobile-nitro/src/features/settings/ArchiveScreen.tsx
++++ b/apps/mobile-nitro/src/features/settings/ArchiveScreen.tsx
+@@ -1,7 +1,8 @@
+ import { foldSearchText } from "@t3tools/shared/path";
+ import { useAtomValue } from "@effect/atom-react";
+ import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
++import { failureAlert } from "@t3tools/client-runtime/state/failure-alert";
+ import { createOrchestrationEnvironmentAtoms } from "@t3tools/client-runtime/state/orchestration";
+ import { orderPinnedEnvironmentsFirst } from "@t3tools/client-runtime/state/presentation";
+ import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+ import {
+@@ -167,14 +168,13 @@ async function runThreadAction(
+       ? (errorDisplayMessage(failure, mNow) ?? failure.message)
+       : action === "unarchive"
+         ? mNow(msg("The thread could not be unarchived."))
+         : mNow(msg("The thread could not be deleted."));
+-  void showAlert(
++  const title =
+     action === "unarchive"
+       ? mNow(msg("Could not unarchive thread"))
+-      : mNow(msg("Could not delete thread")),
+-    message,
+-  );
++      : mNow(msg("Could not delete thread"));
++  void showAlert(...failureAlert(result, title, message));
+   return false;
+ }
+ 
+ async function confirmDelete(thread: EnvironmentThreadShell): Promise<boolean> {
+diff --git a/apps/mobile/src/features/home/useThreadListActions.test.ts b/apps/mobile/src/features/home/useThreadListActions.test.ts
+index c36cedc345322170cf41bad78f1e7f9270a8bbda..2b9e80bbf56df8b4110dab1aded2f4d4119cb0a5 100644
+--- a/apps/mobile/src/features/home/useThreadListActions.test.ts
++++ b/apps/mobile/src/features/home/useThreadListActions.test.ts
+@@ -1,5 +1,6 @@
+ import { makeThreadShellFixture } from "../../test-fixtures";
++import { EnvironmentRpcUnavailableError } from "@t3tools/client-runtime/rpc";
+ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+ import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+ import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+ import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+@@ -16,8 +17,9 @@ const state = vi.hoisted(() => ({
+   /** Rows a replay keeps held after the latest rows show. */
+   heldReplay: false,
+   failedAction: null as string | null,
+   failedMessage: "Server rejected action",
++  lostReplies: [] as string[],
+   titleOutcome: null as ThreadTitleRegenerationOutcome | null,
+   archivedRefreshes: [] as string[],
+   onArchivedRefresh: undefined as (() => void) | undefined,
+   scopes: new Map<string, Set<string>>(),
+@@ -192,8 +194,18 @@ vi.mock("../../state/threads", () => ({
+           await state.heldActions.get(action);
+           if (!state.scopes.get(request.environmentId)?.has(AuthOrchestrationOperateScope)) {
+             return AsyncResult.failure(Cause.fail(new Error("Thread operation denied")));
+           }
++          if (state.lostReplies.includes(request.input.threadId))
++            return AsyncResult.failure(
++              Cause.fail(
++                new EnvironmentRpcUnavailableError({
++                  environmentId: primaryEnvironmentId,
++                  message: "The connection dropped.",
++                  outcomeUnknown: true,
++                }),
++              ),
++            );
+           if (action === state.failedAction)
+             return AsyncResult.failure(Cause.fail(new Error(state.failedMessage)));
+           state.afterRequest?.();
+           return AsyncResult.success(
+@@ -242,8 +254,9 @@ const mutationCases = [
+ beforeEach(() => {
+   state.connectedEnvironmentIds = [primaryEnvironmentId, otherEnvironmentId];
+   state.failedAction = null;
+   state.failedMessage = "Server rejected action";
++  state.lostReplies = [];
+   state.titleOutcome = null;
+   state.archivedRefreshes = [];
+   state.onArchivedRefresh = undefined;
+   state.pendingOrder = null;
+@@ -867,4 +880,33 @@ describe("bulk thread actions", () => {
+     actions.confirmDeleteThreads([first]);
+     expect(state.dialogs).toHaveLength(2);
+   });
+ });
++
++describe("several threads whose reply was lost", () => {
++  const threads = ["lost-1", "lost-2"].map((id) => makeThread({ id: ThreadId.make(id) }));
++  const act = {
++    archive: () => useThreadListActions().archiveThreads(threads),
++    delete: async () => {
++      const settled = new Promise((resolve) =>
++        useThreadListActions().confirmDeleteThreads(threads, undefined, resolve),
++      );
++      state.dialogs.at(-1)!.onConfirm();
++      await settled;
++    },
++  };
++
++  it.each(["archive", "delete"] as const)(
++    "%s says so, and tells of a refusal before that",
++    async (action) => {
++      state.lostReplies = ["lost-1", "lost-2"];
++      await act[action]();
++      expect(state.alerts.map(({ title }) => title)).toEqual(["The connection dropped."]);
++
++      state.alerts = [];
++      state.lostReplies = ["lost-1"];
++      state.failedAction = action;
++      await act[action]();
++      expect(state.alerts.map(({ title }) => title)).toEqual([`Could not ${action} thread`]);
++    },
++  );
++});
+diff --git a/apps/mobile/src/features/home/useThreadListActions.ts b/apps/mobile/src/features/home/useThreadListActions.ts
+index ff8505e27580aa03547f901c4740787a778e455d..5d5c676c72759b8b8fe8f3b50e09dbef9eed457d 100644
+--- a/apps/mobile/src/features/home/useThreadListActions.ts
++++ b/apps/mobile/src/features/home/useThreadListActions.ts
+@@ -1,5 +1,6 @@
+ import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
++import { failureAlert, isLostReply } from "@t3tools/client-runtime/state/failure-alert";
+ import { atomCommandFailureMessage } from "@t3tools/client-runtime/state/runtime";
+ import type { ThreadMoveDestination } from "../threads/threadOrder";
+ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+ import { getThreadListOrderedSection } from "@t3tools/client-runtime/state/thread-list";
+@@ -229,9 +230,10 @@ function useThreadActionExecutor(
+               }),
+         (result) => result._tag === "Success",
+       );
+       if (result._tag === "Failure") {
+-        Dialog.alert(actionFailureTitle(m, action), actionFailureMessage(action, result.cause, m));
++        const text = actionFailureMessage(action, result.cause, m);
++        Dialog.alert(...failureAlert(result, actionFailureTitle(m, action), text));
+         return false;
+       }
+       onSucceeded?.(result.value);
+       if (action === "archive" || action === "delete") {
+@@ -802,14 +804,13 @@ export function useThreadListActions(): {
+         input: { threadId: thread.id, title: resolution.title },
+       }).then((result) => {
+         if (result._tag === "Success") return;
+         const error = Cause.squash(result.cause);
+-        Dialog.alert(
+-          m(msg("Could not rename thread")),
++        const text =
+           error instanceof Error && errorDisplayMessage(error, m) !== null
+             ? (errorDisplayMessage(error, m) ?? error.message)
+-            : m(msg("The thread could not be renamed.")),
+-        );
++            : m(msg("The thread could not be renamed."));
++        Dialog.alert(...failureAlert(result, m(msg("Could not rename thread")), text));
+       });
+     };
+ 
+     Dialog.prompt({
+@@ -1564,8 +1565,9 @@ export function useThreadListActions(): {
+     if (!(await confirmArchive(inputThreads, m))) return 0;
+     const threads = deduplicateLiveThreads(inputThreads);
+     if (threads.length === 0) return 0;
+     const failures: string[] = [];
++    const lost: string[] = [];
+     const eligible: EnvironmentThreadShell[] = [];
+     for (const thread of threads) {
+       if (!hasThreadOperationPermission(thread)) {
+         failures.push(m(msg("This connection cannot change threads.")));
+@@ -1587,9 +1589,11 @@ export function useThreadListActions(): {
+           environmentId: thread.environmentId,
+           input: { threadId: thread.id },
+         });
+         if (result._tag === "Failure") {
+-          failures.push(causeErrorText(result.cause, m(ACTION_FAILURES.archive), m));
++          (isLostReply(result) ? lost : failures).push(
++            causeErrorText(result.cause, m(ACTION_FAILURES.archive), m),
++          );
+           return;
+         }
+         for (const kind of ["settle", "snooze", "pin"]) ThreadUndo.invalidate(kind, key);
+         refreshedEnvironments.add(thread.environmentId);
+@@ -1614,9 +1618,9 @@ export function useThreadListActions(): {
+               )}`,
+             ),
+         failures[0]!,
+       );
+-    }
++    } else if (lost.length > 0) Dialog.alert(lost[0]!);
+     return succeededCount;
+   };
+ 
+   const confirmDeleteThreads = (
+@@ -1685,8 +1689,9 @@ export function useThreadListActions(): {
+         const deletedKeys = new Set<string>();
+         void (async () => {
+           const liveTargets = deduplicateLiveThreads(targets);
+           const failures: string[] = [];
++          const lost: string[] = [];
+           const permitted: EnvironmentThreadShell[] = [];
+           for (const thread of liveTargets) {
+             if (!hasThreadOperationPermission(thread)) {
+               failures.push(m(msg("This connection cannot change threads.")));
+@@ -1704,9 +1709,11 @@ export function useThreadListActions(): {
+                   environmentId: thread.environmentId,
+                   input: { threadId: thread.id },
+                 });
+                 if (result._tag === "Failure") {
+-                  failures.push(causeErrorText(result.cause, m(ACTION_FAILURES.delete), m));
++                  (isLostReply(result) ? lost : failures).push(
++                    causeErrorText(result.cause, m(ACTION_FAILURES.delete), m),
++                  );
+                   return;
+                 }
+                 for (const kind of ["settle", "snooze", "pin"]) ThreadUndo.invalidate(kind, key);
+                 clearComposerDraft(key);
+@@ -1733,9 +1740,9 @@ export function useThreadListActions(): {
+                     )}`,
+                   ),
+               failures[0]!,
+             );
+-          }
++          } else if (lost.length > 0) Dialog.alert(lost[0]!);
+           if (deletedKeys.size > 0) onDeleted?.(deletedKeys);
+         })().finally(() => {
+           confirmRunning = false;
+           bulkDeleteInFlight.current = false;
+diff --git a/apps/web/src/components/Sidebar.logic.ts b/apps/web/src/components/Sidebar.logic.ts
+index 181fbf486d90e4321eae52962e5dde40c68408e2..6c2919393a2767bca9531f3e78392d416aaa1604 100644
+--- a/apps/web/src/components/Sidebar.logic.ts
++++ b/apps/web/src/components/Sidebar.logic.ts
+@@ -2,8 +2,9 @@ import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environ
+ import {
+   resolveThreadConnectionStatus,
+   resolveThreadWorkingStartedAt,
+ } from "@t3tools/client-runtime/state/models";
++import { failureToTell } from "@t3tools/client-runtime/state/failure-alert";
+ import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
+ import { type ThreadListSection } from "@t3tools/client-runtime/state/thread-list";
+ import {
+   hasUnseenCompletion,
+@@ -832,9 +833,9 @@ export async function deleteSelectedThreadEntries<
+     const result = await input.delete(entry, deletedThreadKeys);
+     if (result === null) continue;
+     if (result._tag === "Failure") {
+       if (isAtomCommandInterrupted(result)) break;
+-      firstFailure ??= result;
++      firstFailure = failureToTell(firstFailure, result);
+       continue;
+     }
+     deletedThreadKeys.add(entry.threadKey);
+   }
+diff --git a/apps/web/src/components/Sidebar.tsx b/apps/web/src/components/Sidebar.tsx
+index ffe1ff08bc83821a96546a25d352f59d6f240e9e..e04be2ada693b753b1a1e861c88b8cb8e70b90a6 100644
+--- a/apps/web/src/components/Sidebar.tsx
++++ b/apps/web/src/components/Sidebar.tsx
+@@ -259,8 +259,9 @@ import {
+   type SidebarRouteReveal,
+   useActiveRowReveal,
+ } from "./sidebar/routeReveal";
+ import { stackedThreadToast, toastManager } from "./ui/toast";
++import { toastLostReply } from "./toastLostReply";
+ import { titleRegenerationToast } from "./threadTitleRegenerationToast";
+ import { copyThreadReference } from "../lib/copyThreadReference";
+ import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
+ import { blockConfirmationShortcut, isInsideKeybindingCapture } from "../shortcuts/dispatcher";
+@@ -1890,8 +1891,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+       const result = await updateThreadMetadata({
+         environmentId: threadRef.environmentId,
+         input: { threadId: threadRef.threadId, title: trimmed },
+       });
++      if (toastLostReply(result, messages)) return;
+       if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+         const error = squashAtomCommandFailure(result);
+         toastManager.add(
+           stackedThreadToast({
+@@ -3385,18 +3387,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+             deletedThreadKeys,
+           });
+         },
+       });
+-      if (firstFailure !== null) {
++      if (firstFailure !== null && !toastLostReply(firstFailure, messages)) {
+         const firstError = squashAtomCommandFailure(firstFailure);
+         toastManager.add(
+           stackedThreadToast({
+             type: "error",
+             title: gt`Failed to delete threads`,
+             description: thrownErrorMessage(firstError, messages) ?? gt`An error occurred.`,
+           }),
+         );
+-      } else tellStoppedDelete(deletedThreadKeys.size, count, messages);
++      } else if (firstFailure === null) tellStoppedDelete(deletedThreadKeys.size, count, messages);
+       removeFromSelection(
+         getThreadKeysToDeselectAfterDelete(selectedThreadKeys, deletedThreadKeys, (threadKey) => {
+           const threadRef = parseScopedThreadKey(threadKey);
+           return threadRef !== null && readThreadShell(threadRef) !== null;
+@@ -3702,8 +3704,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+               onArchived: () => {
+                 didArchive = true;
+               },
+             });
++            if (toastLostReply(result, messages)) return;
+             if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+               const error = squashAtomCommandFailure(result);
+               toastManager.add(
+                 stackedThreadToast({
+@@ -3732,8 +3735,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+               );
+               if (confirmed._tag === "Failure" || !confirmed.value) return;
+             }
+             const result = await deleteThread(threadRef);
++            if (toastLostReply(result, messages)) return;
+             if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+               const error = squashAtomCommandFailure(result);
+               toastManager.add(
+                 stackedThreadToast({
+diff --git a/apps/web/src/components/chat/ChatHeader.tsx b/apps/web/src/components/chat/ChatHeader.tsx
+index e11599c182ce0e43c78aeed9e45ffef819cca717..70fdca59a078b758be1a387cced752f84ef8bb5a 100644
+--- a/apps/web/src/components/chat/ChatHeader.tsx
++++ b/apps/web/src/components/chat/ChatHeader.tsx
+@@ -28,8 +28,9 @@ import { flushSync } from "react-dom";
+ import { isTrailingDoubleClick } from "../Sidebar.logic";
+ import { Badge } from "../ui/badge";
+ import { MiddleTruncate } from "../ui/middle-truncate";
+ import { toastManager } from "../ui/toast";
++import { toastLostReply } from "../toastLostReply";
+ import { useThreadActionMenu } from "~/hooks/useThreadActionMenu";
+ import { readLocalApi } from "~/localApi";
+ import { useProjects } from "../../state/entities";
+ import { useProjectIconFallbacks } from "../../state/projects";
+@@ -227,8 +228,9 @@ export const ChatHeader = memo(function ChatHeader({
+     void updateThreadMetadata({
+       environmentId: activeThreadEnvironmentId,
+       input: { threadId: activeThreadId, title: resolution.title },
+     }).then((result) => {
++      if (toastLostReply(result, m)) return;
+       if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+         const error = squashAtomCommandFailure(result);
+         toastManager.add({
+           type: "error",
+diff --git a/apps/web/src/components/chat/SideThreadPane.tsx b/apps/web/src/components/chat/SideThreadPane.tsx
+index 5141be915c9b8c84fab5ffee4f7483835bd07930..90c366d4a61fc5b2852083d68c3cd31319ecba56 100644
+--- a/apps/web/src/components/chat/SideThreadPane.tsx
++++ b/apps/web/src/components/chat/SideThreadPane.tsx
+@@ -55,8 +55,9 @@ import ChatView from "../ChatView";
+ import { PoppedOutThreadState } from "../ThreadPopoutHost";
+ import { Button } from "../ui/button";
+ import { Spinner } from "../ui/spinner";
+ import { toastManager } from "../ui/toast";
++import { toastLostReply } from "../toastLostReply";
+ import { AgentElapsed } from "./AgentElapsed";
+ import { BackgroundThreadContext } from "./backgroundThread";
+ import { ThreadRelationshipIcon, threadRelationshipStatusLabel } from "./ThreadRelationshipIcon";
+ import { closeThreadFindIn } from "./threadFindStore";
+@@ -265,9 +266,9 @@ export default function SideThreadPane(props: {
+       releaseComposerDraftUploads(threadRef);
+       useComposerDraftStore.getState().clearDraftThread(threadRef);
+       useRightPanelStore.getState().closeSurface(parentRef, surface.id);
+       useClosedViewStore.getState().forget({ kind: "panel-tab", threadRef: parentRef, surface });
+-    } else if (!isAtomCommandInterrupted(result)) {
++    } else if (!isAtomCommandInterrupted(result) && !toastLostReply(result, m)) {
+       const error = squashAtomCommandFailure(result);
+       toastManager.add({
+         type: "error",
+         title: gt`Could not delete the side chat`,
+diff --git a/apps/web/src/components/lostBulkReply.test.ts b/apps/web/src/components/lostBulkReply.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..385fd8ec31f057540e233b58cbd0fa6f738b62e0
+--- /dev/null
++++ b/apps/web/src/components/lostBulkReply.test.ts
+@@ -0,0 +1,39 @@
++import { EnvironmentRpcUnavailableError } from "@t3tools/client-runtime/rpc";
++import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
++import * as Cause from "effect/Cause";
++import * as AsyncResult from "effect/reactivity/AsyncResult";
++import { expect, it } from "vite-plus/test";
++
++import { deleteSelectedThreadEntries } from "./Sidebar.logic";
++
++const unavailable = (outcome: { readonly outcomeUnknown?: true }) =>
++  AsyncResult.failure(
++    Cause.fail(
++      new EnvironmentRpcUnavailableError({
++        environmentId: EnvironmentId.make("environment"),
++        message: "The computer is not reached.",
++        ...outcome,
++      }),
++    ),
++  );
++const lostReply = () => unavailable({ outcomeUnknown: true });
++const refused = AsyncResult.failure(Cause.fail(new Error("Refused.")));
++
++it("tells of a refusal first, then of a computer that is not connected, then of a lost reply", async () => {
++  const lost = lostReply();
++  const failureOf = async (...results: ReadonlyArray<typeof lost | typeof refused>) => {
++    const outcome = await deleteSelectedThreadEntries({
++      entries: results.map((result, index) => ({ threadKey: String(index), result })),
++      delete: async ({ result }) => result,
++    });
++    return outcome.firstFailure;
++  };
++  expect(await failureOf(lost, refused, lostReply())).toBe(refused);
++  expect(await failureOf(refused, lost)).toBe(refused);
++  expect(await failureOf(lost, lostReply())).toBe(lost);
++  // Three computers: one whose reply was lost, one that is not connected, one that refuses.
++  const notConnected = unavailable({});
++  expect(await failureOf(lost, notConnected, refused)).toBe(refused);
++  expect(await failureOf(notConnected, refused, lost)).toBe(refused);
++  expect(await failureOf(lost, notConnected, unavailable({}))).toBe(notConnected);
++});
+diff --git a/apps/web/src/components/lostThreadReply.browser.test.tsx b/apps/web/src/components/lostThreadReply.browser.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..43543c42a1c07e74a25497a4950065fedd46289f
+--- /dev/null
++++ b/apps/web/src/components/lostThreadReply.browser.test.tsx
+@@ -0,0 +1,105 @@
++import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
++import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
++import type * as Context from "effect/Context";
++import * as Effect from "effect/Effect";
++import { expect, it, vi } from "vite-plus/test";
++import { page, userEvent } from "vite-plus/test/browser";
++
++// Loads the lazy chat route before the test's own time starts.
++import "~/components/ChatView";
++import "~/index.css";
++import {
++  ENVIRONMENT_ID,
++  answerRpc,
++  installFakeEnvironment,
++  threadWithHistory,
++  type FakeDriver,
++  type FakeThread,
++} from "../../test/fakeEnvironment";
++import { openApp } from "../../test/openApp";
++import { act } from "../../test/render";
++import { useRightPanelStore } from "../rightPanelStore";
++
++// The socket is the only fake layer, as in upstream's own tests of the whole app.
++// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- the fake environment is reached only so.
++vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (importOriginal) => {
++  const [actual, { fakeDriver }, Layer] = await Promise.all([
++    importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
++    import("../../test/fakeEnvironment"),
++    import("effect/Layer"),
++  ]);
++  return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
++});
++
++const rowOf = (thread: FakeThread) =>
++  document.querySelector<HTMLElement>(
++    `[data-thread-item="${scopedThreadKey(scopeThreadRef(ENVIRONMENT_ID, thread.id))}"]`,
++  )!;
++
++/** Opens a thread's menu in the sidebar and picks from it. */
++async function pick(thread: FakeThread, item: RegExp) {
++  await vi.waitFor(() => expect(rowOf(thread)).not.toBeNull());
++  await userEvent.click(rowOf(thread), { button: "right" });
++  await userEvent.click(page.getByRole("menuitem", { name: item }));
++}
++
++/** What a delete asks before it is sent, to stop the thread's session. */
++const noSessions = () => Effect.succeed({ providerSessions: [] });
++
++/** A connection that drops interrupts the request, whatever the server made of it. */
++const dropped = vi.fn((_command: { readonly type: string }) => Effect.interrupt);
++
++it.each([
++  {
++    item: "Rename",
++    type: "thread.metadata.update",
++    finish: () => userEvent.keyboard("Another name{Enter}"),
++  },
++  {
++    item: "Delete",
++    type: "thread.delete",
++    finish: () =>
++      userEvent.click(page.getByRole("alertdialog").getByRole("button", { name: "Confirm" })),
++  },
++])(
++  "does not say that $item failed when only its reply was lost",
++  async ({ item, type, finish }) => {
++    const thread = threadWithHistory(`lost-${item.toLowerCase()}`, 1);
++    const open = threadWithHistory(`open-${item.toLowerCase()}`, 1);
++    using _environment = installFakeEnvironment([open, thread], { acceptCommands: true });
++    using _dispatch = answerRpc(ORCHESTRATION_V2_WS_METHODS.dispatchCommand, dropped);
++    using _sessions = answerRpc(ORCHESTRATION_V2_WS_METHODS.getThreadProjection, noSessions);
++    await page.viewport(1400, 900);
++    await using _app = await openApp(`/${ENVIRONMENT_ID}/${open.id}`);
++
++    await pick(thread, new RegExp(`^${item}`));
++    await finish();
++
++    await vi.waitFor(() => expect(dropped.mock.calls.map(([sent]) => sent.type)).toContain(type));
++    await expect
++      .element(page.getByText("The connection dropped before this finished.").first())
++      .toBeVisible();
++    // Asked once: such a notice goes by itself after a while.
++    expect(page.getByText(/^Failed to /).elements()).toEqual([]);
++  },
++);
++
++it("does not say that a side chat was not deleted when only the reply was lost", async () => {
++  const parent = threadWithHistory("lost-side-parent", 1);
++  const side = { ...threadWithHistory("lost-side", 1), sideChatOf: parent.id };
++  using _environment = installFakeEnvironment([parent, side], { acceptCommands: true });
++  using _dispatch = answerRpc(ORCHESTRATION_V2_WS_METHODS.dispatchCommand, dropped);
++  await page.viewport(1400, 900);
++  await using _app = await openApp(`/${ENVIRONMENT_ID}/${parent.id}`);
++  await expect.element(page.getByText(`Answer 0 for ${parent.id}.`)).toBeVisible();
++  const parentRef = scopeThreadRef(ENVIRONMENT_ID, parent.id);
++  act(() => useRightPanelStore.getState().openThread(parentRef, side.id));
++
++  await page.getByRole("button", { name: "Delete side chat" }).click();
++  await page.getByRole("alertdialog").getByRole("button", { name: "Confirm" }).click();
++
++  await expect
++    .element(page.getByText("The connection dropped before this finished.").first())
++    .toBeVisible();
++  expect(page.getByText("Could not delete the side chat").elements()).toEqual([]);
++});
+diff --git a/apps/web/src/components/settings/ArchivedThreadsPanel.tsx b/apps/web/src/components/settings/ArchivedThreadsPanel.tsx
+index 84890b0a6324665bb489244adf0c3dd5fb436d08..a91ec9675761b4ca2a55ab168889afe85ba82a5f 100644
+--- a/apps/web/src/components/settings/ArchivedThreadsPanel.tsx
++++ b/apps/web/src/components/settings/ArchivedThreadsPanel.tsx
+@@ -27,8 +27,9 @@ import { useArchivedThreadSnapshots } from "../../lib/archivedThreadsState";
+ import { RelativeTime } from "../RelativeTime";
+ import { Button } from "../ui/button";
+ import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
+ import { stackedThreadToast, toastManager } from "../ui/toast";
++import { toastLostReply } from "../toastLostReply";
+ import {
+   SettingsPageContainer,
+   SettingsRow,
+   SettingsSearchTarget,
+@@ -269,8 +270,9 @@ export function ArchivedThreadsPanel() {
+   };
+ 
+   const reportFailure = (result: AtomCommandResult<unknown, unknown> | null, title: string) => {
+     if (result?._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
++    if (toastLostReply(result, m)) return;
+     const error = squashAtomCommandFailure(result);
+     toastManager.add(
+       stackedThreadToast({
+         type: "error",
+diff --git a/apps/web/src/components/toastLostReply.ts b/apps/web/src/components/toastLostReply.ts
+index a9db7bd15912c60ff35e47bf5665f26d8e4b2123..4a89c898c217551128e8a318c7ce88259602dd51 100644
+--- a/apps/web/src/components/toastLostReply.ts
++++ b/apps/web/src/components/toastLostReply.ts
+@@ -14,9 +14,9 @@ import { stackedThreadToast, toastManager } from "./ui/toast";
+  */
+ export function toastLostReply(
+   result: AtomCommandResult<unknown, unknown>,
+   resolve: M,
+-  data: Parameters<typeof stackedThreadToast>[0]["data"],
++  data?: Parameters<typeof stackedThreadToast>[0]["data"],
+ ): boolean {
+   if (result._tag !== "Failure") return false;
+   const error = squashAtomCommandFailure(result);
+   if (!isEnvironmentRpcUnavailable(error) || error.outcomeUnknown !== true) return false;
+diff --git a/apps/web/src/hooks/useThreadActionMenu.ts b/apps/web/src/hooks/useThreadActionMenu.ts
+index ca5f77f657e9a700118699e8d983beba036a1dca..805fdf12cfb8311828934bcc570d4b633cf65dde 100644
+--- a/apps/web/src/hooks/useThreadActionMenu.ts
++++ b/apps/web/src/hooks/useThreadActionMenu.ts
+@@ -32,8 +32,9 @@ import {
+   type ThreadActionMenuState,
+ } from "../components/threadActionMenu.logic";
+ import { titleRegenerationToast } from "../components/threadTitleRegenerationToast";
+ import { stackedThreadToast, toastManager } from "../components/ui/toast";
++import { toastLostReply } from "../components/toastLostReply";
+ import { copyThreadReference } from "../lib/copyThreadReference";
+ import { popOutThread } from "../threadPopoutActions";
+ import { closeThreadPopout, isThreadPoppedOut, threadPopoutsSupported } from "../threadPopoutStore";
+ import { buildThreadRouteParams } from "../threadRoutes";
+@@ -429,8 +430,9 @@ export function useThreadActionMenu(input: {
+             onArchived: () => {
+               didArchive = true;
+             },
+           });
++          if (toastLostReply(result, m)) return;
+           if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+             failureToast(
+               didArchive
+                 ? m(msg("Thread archived, but navigation failed"))
+@@ -459,9 +461,10 @@ export function useThreadActionMenu(input: {
+           if (
+             deleted._tag === "Failure" &&
+             !isAtomCommandInterrupted(deleted) &&
+             // A missing thread means cleanup failed after deletion; deleteThread already toasted that failure.
+-            readThreadShell(threadRef) !== null
++            readThreadShell(threadRef) !== null &&
++            !toastLostReply(deleted, m)
+           ) {
+             failureToast(m(msg("Failed to delete thread")), squashAtomCommandFailure(deleted), m);
+           }
+           return;
+diff --git a/packages/client-runtime/package.json b/packages/client-runtime/package.json
+index 9b75fa3c8dc2c97470580fd7e15eb1da67ae724c..35a106e2eda0b03f1a5b88a5cff11353e2512ee7 100644
+--- a/packages/client-runtime/package.json
++++ b/packages/client-runtime/package.json
+@@ -190,8 +190,9 @@
+     "./delayed-status": "./src/delayedStatus.ts",
+     "./state/grouped-updates": "./src/state/groupedUpdates.ts",
+     "./state/connections": "./src/state/connections.ts",
+     "./state/entities": "./src/state/entities.ts",
++    "./state/failure-alert": "./src/state/failureAlert.ts",
+     "./state/filesystem": "./src/state/filesystem.ts",
+     "./state/git": "./src/state/git.ts",
+     "./state/command-output": "./src/state/commandOutput.ts",
+     "./state/guest-share": "./src/state/guestShare.ts",
+diff --git a/packages/client-runtime/src/state/failureAlert.test.ts b/packages/client-runtime/src/state/failureAlert.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..de40dbf09b00e260c9ed050771052c43dd56c338
+--- /dev/null
++++ b/packages/client-runtime/src/state/failureAlert.test.ts
+@@ -0,0 +1,26 @@
++import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
++import * as Cause from "effect/Cause";
++import { expect, it } from "vite-plus/test";
++
++import { EnvironmentRpcUnavailableError } from "../rpc/client.ts";
++import { failureAlert } from "./failureAlert.ts";
++
++const alertOf = (outcome: { readonly outcomeUnknown?: true }) =>
++  failureAlert(
++    {
++      cause: Cause.fail(
++        new EnvironmentRpcUnavailableError({
++          environmentId: EnvironmentId.make("environment"),
++          message: "The connection dropped.",
++          ...outcome,
++        }),
++      ),
++    },
++    "Could not rename thread",
++    "The connection dropped.",
++  );
++
++it("leaves out that a command failed when only its reply was lost", () => {
++  expect(alertOf({ outcomeUnknown: true })).toEqual(["The connection dropped.", ""]);
++  expect(alertOf({})).toEqual(["Could not rename thread", "The connection dropped."]);
++});
+diff --git a/packages/client-runtime/src/state/failureAlert.ts b/packages/client-runtime/src/state/failureAlert.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..de65ceaa84e3e50a4acda98df4dae54036b09620
+--- /dev/null
++++ b/packages/client-runtime/src/state/failureAlert.ts
+@@ -0,0 +1,31 @@
++import type * as Cause from "effect/Cause";
++
++import { isEnvironmentRpcUnavailable, squashAtomCommandFailure } from "./runtime.ts";
++
++type Failed = { readonly cause: Cause.Cause<unknown> };
++
++/** 0 for a refusal, 1 for a command that never left, 2 for a lost reply. */
++function kindOf(result: Failed): number {
++  const error = squashAtomCommandFailure(result);
++  if (!isEnvironmentRpcUnavailable(error)) return 0;
++  return error.outcomeUnknown === true ? 2 : 1;
++}
++
++/** Whether a command may have worked although it failed: its reply was lost. */
++export const isLostReply = (result: Failed): boolean => kindOf(result) === 2;
++
++/** The failure of several to tell about: the first one of the lowest kind. */
++export const failureToTell = <F extends Failed>(first: F | null, next: F): F =>
++  first === null || kindOf(next) < kindOf(first) ? next : first;
++
++/**
++ * The title and text of an alert about a failed command. One whose reply was lost may have worked,
++ * so its text stands alone, without the title that says it failed.
++ */
++export function failureAlert(
++  result: Failed,
++  title: string,
++  text: string,
++): [title: string, text: string] {
++  return isLostReply(result) ? [text, ""] : [title, text];
++}

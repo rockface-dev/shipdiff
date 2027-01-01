@@ -1,0 +1,921 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 01:19:27 -0600
+Subject: [PATCH] A deleted thread's worktree stays for its own .env
+
+Intent: with "Delete worktrees with deleted threads" on, a worktree went with the .env that only it held, while the rule said that worktrees with local changes are kept, and "Remove project" said that no files on disk are removed. Now such a worktree stays when its .env is not the same as the project's, and the web app asks about it when the thread is deleted. The rules and "Remove project" say what happens to ignored files. "Edited tracked files" still deletes .env, as it says.
+
+Limits: an .env in a submodule always keeps the worktree, and the web app does not ask then.
+
+Kind: temporary. Goes when upstream's cleanup keeps such files or asks.
+
+Upstream: none known.
+
+Check: apps/server/src/storageCleanupKeepsEnv.test.ts
+
+Fork-Patch: deleted-thread-keeps-env.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/mobile-nitro/src/features/settings/ProjectsScreen.tsx b/apps/mobile-nitro/src/features/settings/ProjectsScreen.tsx
+index ca863b66c9fc733c7d579fa98f77af67c09a846e..1c25bd456776925039c3e9375d0827e195800af4 100644
+--- a/apps/mobile-nitro/src/features/settings/ProjectsScreen.tsx
++++ b/apps/mobile-nitro/src/features/settings/ProjectsScreen.tsx
+@@ -31,4 +31,5 @@ import { projectEnvironment, projectGroupsAtom } from "../../state/projects.ts";
+ import { appAtomRegistry } from "../../state/registry.ts";
+ import { environmentSession, sessionHasScope } from "../../state/server.ts";
++import { environmentServerConfigsAtom } from "../../state/threadList.ts";
+ import { environmentThreadShells, readUnloadedThreadCount } from "../../state/threads.ts";
+ import { ContextMenu } from "../../ui/ContextMenu.tsx";
+@@ -96,4 +97,5 @@ function planRemoval(
+       }),
+       threads,
++      serverConfigs: appAtomRegistry.get(environmentServerConfigsAtom),
+       unloadedThreadCount: readUnloadedThreadCount(targets, threads),
+       snapshotSequence: (environmentId) =>
+diff --git a/apps/mobile/src/features/settings/SettingsProjectOverviewRouteScreen.tsx b/apps/mobile/src/features/settings/SettingsProjectOverviewRouteScreen.tsx
+index 42172f7898d44d415183441c1ee6b856b95519bc..c5fac7d98ed064130839325d1ee50426df0dfb0f 100644
+--- a/apps/mobile/src/features/settings/SettingsProjectOverviewRouteScreen.tsx
++++ b/apps/mobile/src/features/settings/SettingsProjectOverviewRouteScreen.tsx
+@@ -27,4 +27,5 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
+ import { projectEnvironment } from "../../state/projects";
+ import { appAtomRegistry } from "../../state/atom-registry";
++import { environmentServerConfigsAtom } from "../../state/server";
+ import { environmentShell } from "../../state/shell";
+ import { environmentThreadShells } from "../../state/threads";
+@@ -255,4 +256,5 @@ function ProjectOverviewContent(props: {
+         displayName,
+         threads,
++        serverConfigs: appAtomRegistry.get(environmentServerConfigsAtom),
+         unloadedThreadCount: readUnloadedThreadCount(members, threads),
+         snapshotSequence: (environmentId) =>
+@@ -499,13 +501,13 @@ function ProjectOverviewContent(props: {
+           description={
+             props.hasOtherMembers
+-              ? gt`Deletes the selected machine's checkout entries and their threads. Other machines and files on disk are not touched.`
++              ? gt`Deletes the selected machine's checkout entries and their threads. Other machines are not touched. The project folder stays on disk.`
+               : props.members.length > 1
+                 ? gt`${plural(
+                     { count: props.members.length },
+                     {
+-                      other: part`Deletes all ${{ count: props.members.length }} checkout entries and their threads on every machine. Files on disk are not touched.`,
++                      other: part`Deletes all ${{ count: props.members.length }} checkout entries and their threads on every machine. The project folders stay on disk.`,
+                     },
+                   )}`
+-                : gt`Deletes the project entry and its threads. Files on disk are not touched.`
++                : gt`Deletes the project entry and its threads. The project folder stays on disk.`
+           }
+           tone="danger"
+diff --git a/apps/server/src/environment/ServerEnvironment.test.ts b/apps/server/src/environment/ServerEnvironment.test.ts
+index f9c71c8449b4a456501370af9d6fa22ec40498a8..9a6092f78a6d4aad464655736f9a6054dfebf2ca 100644
+--- a/apps/server/src/environment/ServerEnvironment.test.ts
++++ b/apps/server/src/environment/ServerEnvironment.test.ts
+@@ -122,4 +122,5 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
+           settledWorktreeCleanup: true,
+           storageCleanupRun: true,
++          keepsOwnEnvFiles: true,
+           projectWorktreeCleanup: true,
+           worktreesDirectory: true,
+diff --git a/apps/server/src/environment/ServerEnvironment.ts b/apps/server/src/environment/ServerEnvironment.ts
+index b6c9de6552e4c41afa912a482c78b97da7812010..2cad1b2527f3ed57952a632ecf25b8eaac594697 100644
+--- a/apps/server/src/environment/ServerEnvironment.ts
++++ b/apps/server/src/environment/ServerEnvironment.ts
+@@ -256,4 +256,5 @@ export const make = Effect.gen(function* () {
+       storageCleanup: true,
+       storageCleanupRun: true,
++      keepsOwnEnvFiles: true,
+       deleteOldToolCalls: true,
+       databaseStorage: true,
+diff --git a/apps/server/src/storageCleanup.ts b/apps/server/src/storageCleanup.ts
+index a99d2635280596e5f4eea138e30bf2831c271aae..2a96d5938412476e5adb639d6af90e4798ebf4a2 100644
+--- a/apps/server/src/storageCleanup.ts
++++ b/apps/server/src/storageCleanup.ts
+@@ -82,4 +82,5 @@ import {
+   WORKTREE_REMOVE_TIMEOUT_MS,
+ } from "./vcs/worktreeRemoval.ts";
++import { type CleanupRules, cleanupRulesFor, ownEnvReason } from "./workspace/ownEnvFiles.ts";
+ import * as TaskFolders from "./workspace/TaskFolders.ts";
+ import { withWorkspaceLease } from "./workspace/workspaceLease.ts";
+@@ -1185,5 +1186,5 @@ const make = Effect.gen(function* () {
+   const localChangesReason = Effect.fn("StorageCleanup.localChangesReason")(function* (
+     cwd: string,
+-    rules: WorktreeCleanupRules,
++    rules: CleanupRules,
+     /** Paths of checkouts inspected on their own; a gitlink there may differ only on disk. */
+     nestedCheckouts: ReadonlySet<string> = new Set(),
+@@ -1221,5 +1222,5 @@ const make = Effect.gen(function* () {
+     );
+     if (hidden !== null) return hidden;
+-    if (rules.worktreeKeepWhen !== "any-local-files") return null;
++    if (rules.worktreeKeepWhen !== "any-local-files") return yield* ownEnvReason(cwd, rules, git);
+     const file = yield* Effect.scoped(
+       Effect.gen(function* () {
+@@ -2036,5 +2037,5 @@ const make = Effect.gen(function* () {
+     const dirtyWorktrees = new Map<string, string>();
+     for (const thread of candidates) {
+-      const settings = resolveWorktreeCleanup(serverSettings, thread.projectId);
++      const settings = cleanupRulesFor(serverSettings, thread);
+       if (!worktreeCleanupEnabled(settings) || isWslSharePath(thread.worktreePath!)) continue;
+       const worktreePath = path.resolve(thread.worktreePath!);
+@@ -2288,5 +2289,5 @@ const make = Effect.gen(function* () {
+         const settingsChangedSinceCheck = Effect.gen(function* () {
+           const currentSettings = yield* settingsService.getSettings;
+-          const current = resolveWorktreeCleanup(currentSettings, thread.projectId);
++          const current = cleanupRulesFor(currentSettings, thread);
+           return (
+             currentSettings.autoResumeLimitedThreads !== serverSettings.autoResumeLimitedThreads ||
+diff --git a/apps/server/src/storageCleanupKeepsEnv.test.ts b/apps/server/src/storageCleanupKeepsEnv.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..adeb1e0df4f8f4d7272a9ab86ceb5f016b541de3
+--- /dev/null
++++ b/apps/server/src/storageCleanupKeepsEnv.test.ts
+@@ -0,0 +1,216 @@
++import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
++import * as NodeServices from "@effect/platform-node/NodeServices";
++import { assert, describe, it } from "@effect/vitest";
++import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
++import { DEFAULT_SERVER_SETTINGS, type WorktreeKeepWhen } from "@t3tools/contracts/settings";
++import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
++import * as Clock from "effect/Clock";
++import * as Context from "effect/Context";
++import * as DateTime from "effect/DateTime";
++import * as Effect from "effect/Effect";
++import * as FileSystem from "effect/FileSystem";
++import * as Layer from "effect/Layer";
++import * as SqlClient from "effect/sql/SqlClient";
++import * as Stream from "effect/Stream";
++
++import { makeThread } from "../testkit/PersistenceFixtures.ts";
++import * as ServerConfig from "./config.ts";
++import * as GitManager from "./git/GitManager.ts";
++import * as GitWorkflowService from "./git/GitWorkflowService.ts";
++import * as EventSink from "./orchestration-v2/EventSink.ts";
++import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
++import * as PendingSettleScripts from "./orchestration-v2/PendingSettleScripts.ts";
++import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
++import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
++import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
++import * as ThreadCommandExecutor from "./orchestration-v2/ThreadCommandExecutor.ts";
++import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
++import { ServerActivation } from "./serverActivation.ts";
++import * as Settings from "./serverSettings.ts";
++import * as StorageCleanup from "./storageCleanup.ts";
++import * as TerminalManager from "./terminal/Manager.ts";
++import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
++import * as TaskFolders from "./workspace/TaskFolders.ts";
++
++const layer = GitVcsDriver.layer.pipe(
++  Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "cleanup-keeps-env-" })),
++  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
++);
++
++/** The worktree of a thread that was deleted, and a sweep over it by the rule for those. */
++const withDeletedThread = Effect.fnUntraced(function* (worktreeKeepWhen: WorktreeKeepWhen) {
++  const fs = yield* FileSystem.FileSystem;
++  const { worktreesDir } = yield* ServerConfig.ServerConfig;
++  const git = yield* GitVcsDriver.GitVcsDriver;
++  const command = (cwd: string, ...args: ReadonlyArray<string>) =>
++    git.execute({ operation: "cleanup-keeps-env-test", cwd, args });
++  const repo = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "keeps-env-" }));
++  yield* command(repo, "init", "-b", "main");
++  yield* command(repo, "config", "user.email", "test@example.test");
++  yield* command(repo, "config", "user.name", "Test");
++  yield* fs.writeFileString(`${repo}/.gitignore`, ".env\ndist/\nnode_modules/\nsecrets/\n");
++  yield* fs.writeFileString(`${repo}/.env.example`, "KEY=\n");
++  yield* command(repo, "add", ".");
++  yield* command(repo, "commit", "-m", "initial");
++  yield* fs.makeDirectory(worktreesDir, { recursive: true });
++  const worktree = `${yield* fs.realPath(worktreesDir)}/feature`;
++  yield* command(repo, "worktree", "add", "-b", "feature", worktree);
++
++  const now = yield* DateTime.now;
++  const thread = makeThread(ThreadId.make("deleted-thread"), now, {
++    projectId: ProjectId.make("project"),
++    providerInstanceId: ProviderInstanceId.make("codex"),
++    modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "test" },
++    branch: "feature",
++    worktreePath: worktree,
++    deletedAt: now,
++  });
++  const settings = {
++    ...DEFAULT_SERVER_SETTINGS,
++    storageCleanup: {
++      ...DEFAULT_SERVER_SETTINGS.storageCleanup,
++      worktreeOnDelete: true,
++      worktreeKeepWhen,
++    },
++  };
++  const project = { id: thread.projectId, workspaceRoot: repo };
++  const noThreads = Effect.succeed({ threads: [], archivedThreads: [] });
++  const rows = (strings: TemplateStringsArray) => {
++    const query = strings.join("");
++    return Effect.succeed(
++      query.includes("SELECT t.payload_json, p.workspace_root")
++        ? [{ payload_json: JSON.stringify(thread), workspaceRoot: repo }]
++        : query.includes('AS "worktreePath"') && !query.includes("retained_checkpoint_threads")
++          ? [{ worktreePath: worktree }]
++          : [],
++    );
++  };
++  const context = yield* Layer.build(StorageCleanup.layer).pipe(
++    Effect.provideService(Settings.ServerSettingsService, {
++      getSettings: Effect.succeed(settings),
++      subscribeChanges: Effect.succeed(Stream.empty),
++    } as unknown as Settings.ServerSettingsService["Service"]),
++    Effect.provideService(ProjectStore.ProjectStoreV2, {
++      list: () => Effect.succeed([project]),
++      listShells: () => Effect.succeed([project]),
++    } as unknown as ProjectStore.ProjectStoreV2["Service"]),
++    Effect.provideService(ProjectionStore.ProjectionStoreV2, {
++      getShellSnapshot: () => noThreads,
++      getThreadWorktreePaths: () => Effect.succeed([]),
++      getThreadShell: () => Effect.succeed(null),
++      findThread: () => Effect.succeed(null),
++    } as unknown as ProjectionStore.ProjectionStoreV2["Service"]),
++    Effect.provideService(ThreadManagement.ThreadManagementService, {
++      getShellSnapshot: () => noThreads,
++    } as unknown as ThreadManagement.ThreadManagementService["Service"]),
++    Effect.provideService(GitWorkflowService.GitWorkflowService, {
++      currentBranch: () => Effect.succeed("feature"),
++    } as unknown as GitWorkflowService.GitWorkflowService["Service"]),
++    Effect.provideService(ProviderSessionManager.ProviderSessionManagerV2, {
++      isLive: () => Effect.succeed(false),
++    } as unknown as ProviderSessionManager.ProviderSessionManagerV2["Service"]),
++    Effect.provideService(EventSink.EventSinkV2, {
++      write: () => Effect.succeed([]),
++    } as unknown as EventSink.EventSinkV2["Service"]),
++    Effect.provideService(Orchestrator.OrchestratorV2, {
++      streamReactorEvents: () => Stream.empty,
++    } as unknown as Orchestrator.OrchestratorV2["Service"]),
++    Effect.provideService(GitManager.GitManager, {
++      invalidateStatus: () => Effect.void,
++    } as unknown as GitManager.GitManager["Service"]),
++    Effect.provideService(TerminalManager.TerminalManager, {
++      listMetadata: Effect.succeed([]),
++    } as unknown as TerminalManager.TerminalManager["Service"]),
++    Effect.provideService(PendingSettleScripts.PendingSettleScripts, {
++      has: () => false,
++    } as unknown as PendingSettleScripts.PendingSettleScripts["Service"]),
++    Effect.provideService(TaskFolders.TaskFolders, {
++      find: () => Effect.succeed(null),
++    } as unknown as TaskFolders.TaskFolders["Service"]),
++    Effect.provideService(SqlClient.SqlClient, rows as unknown as SqlClient.SqlClient),
++    Effect.provideService(ServerActivation, Effect.never),
++    Effect.provideServiceEffect(
++      ThreadCommandExecutor.ThreadCommandExecutor,
++      ThreadCommandExecutor.make,
++    ),
++    Effect.provide(IdAllocator.layer),
++  );
++  const cleanup = Context.get(context, StorageCleanup.StorageCleanup);
++  const put = (root: string, file: string, text: string) =>
++    fs
++      .makeDirectory(`${root}/${file}`.replace(/\/[^/]*$/, ""), { recursive: true })
++      .pipe(Effect.andThen(fs.writeFileString(`${root}/${file}`, text)));
++  return {
++    fs,
++    repo,
++    worktree,
++    put,
++    sweep: Effect.gen(function* () {
++      const { entries } = yield* cleanup.runNow;
++      const [entry] = entries.filter(({ kind }) => kind === "worktree");
++      assert.equal(yield* fs.exists(worktree), entry?.outcome !== "removed");
++      return `${entry?.outcome}: ${entry?.reason}`;
++    }),
++  };
++});
++
++const removed = "removed: Thread was deleted";
++
++describe("the worktree of a deleted thread", () => {
++  it.live.each([
++    { name: "an .env that the project has not", files: { ".env": "KEY=1\n" }, kept: ".env" },
++    {
++      name: "an .env that differs from the project's",
++      files: { ".env": "KEY=1\n" },
++      project: "KEY=2\n",
++      kept: ".env",
++    },
++    {
++      name: "one in an ignored folder",
++      files: { "secrets/.env.local": "KEY=1\n" },
++      kept: "secrets/.env.local",
++    },
++    { name: "the project's .env", files: { ".env": "KEY=1\n" }, project: "KEY=1\n" },
++    { name: "only build output", files: { "dist/app.js": "built\n" } },
++    { name: "one that a package brought", files: { "node_modules/a/.env": "KEY=1\n" } },
++  ])("stays only for an env file of its own: $name", ({ files, project, kept }) =>
++    Effect.gen(function* () {
++      const { repo, worktree, fs, put, sweep } = yield* withDeletedThread("uncommitted-changes");
++      if (project !== undefined) yield* put(repo, ".env", project);
++      for (const [file, text] of Object.entries(files)) yield* put(worktree, file, text);
++      if (kept === undefined) return assert.equal(yield* sweep, removed);
++      for (const _ of ["once", "twice"]) assert.include(yield* sweep, `ignored files (${kept})`);
++      assert.equal(yield* fs.readFileString(`${worktree}/${kept}`), "KEY=1\n");
++      // Whoever has saved it elsewhere gets the space back.
++      yield* fs.remove(`${worktree}/${kept}`);
++      assert.equal(yield* sweep, removed);
++    }).pipe(Effect.scoped, Effect.provide(layer)),
++  );
++
++  it.live("goes with its .env by the rule that says so", () =>
++    Effect.gen(function* () {
++      const { worktree, put, sweep } = yield* withDeletedThread("tracked-changes");
++      yield* put(worktree, ".env", "KEY=1\n");
++      assert.equal(yield* sweep, removed);
++    }).pipe(Effect.scoped, Effect.provide(layer)),
++  );
++
++  it.live("stays with thousands of ignored files around its .env", () =>
++    Effect.gen(function* () {
++      const { fs, worktree, put, sweep } = yield* withDeletedThread("uncommitted-changes");
++      yield* put(worktree, "dist/0.js", "");
++      yield* Effect.forEach(
++        Array.from({ length: 8_000 }, (_, index) => `dist/${index}.js`),
++        (file) => put(worktree, file, ""),
++        { concurrency: 32, discard: true },
++      );
++      yield* put(worktree, "dist/.env", "KEY=1\n");
++      const before = yield* Clock.currentTimeMillis;
++      assert.include(yield* sweep, "ignored files (dist/.env)");
++      // What cleanup trims in a worktree that stays is not this.
++      assert.isTrue(yield* fs.exists(`${worktree}/dist/.env`));
++      yield* Effect.logInfo(`8000 ignored: ${(yield* Clock.currentTimeMillis) - before} ms`);
++    }).pipe(Effect.scoped, Effect.provide(layer)),
++  );
++});
+diff --git a/apps/server/src/workspace/WorkspaceEntries.test.ts b/apps/server/src/workspace/WorkspaceEntries.test.ts
+index 902b61dc46fc05bf3d738c54f8f23cfcce19f026..b12e13fac89251a98568e47254f45f3e31f022a4 100644
+--- a/apps/server/src/workspace/WorkspaceEntries.test.ts
++++ b/apps/server/src/workspace/WorkspaceEntries.test.ts
+@@ -268,4 +268,7 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
+           folders: ["data/", "secrets/"],
+         });
++        const { ownEnvFiles } = yield* workspaceEntries.listIgnoredFiles({ cwd, withOwnEnv: true });
++        // The main checkout itself, whose files are nobody's copies.
++        expect(ownEnvFiles).toEqual([".env", "apps/web/.env.local"]);
+       }),
+     );
+diff --git a/apps/server/src/workspace/WorkspaceEntries.ts b/apps/server/src/workspace/WorkspaceEntries.ts
+index d6fcfb3d2c5d5b715463638b8cb38328ff28fbd1..01f597c12ad1fffc4d913955fa8efe2b66a99bac 100644
+--- a/apps/server/src/workspace/WorkspaceEntries.ts
++++ b/apps/server/src/workspace/WorkspaceEntries.ts
+@@ -34,4 +34,5 @@ import * as VcsProcess from "../vcs/VcsProcess.ts";
+ import * as WorkspacePaths from "./WorkspacePaths.ts";
+ import * as WorkspaceSearchIndex from "./WorkspaceSearchIndex.ts";
++import { listedOwnEnv } from "./ownEnvFiles.ts";
+ import { worktreeOnlyCommits } from "./worktreeOnlyCommits.ts";
+ 
+@@ -912,4 +913,5 @@ export const make = Effect.gen(function* () {
+       truncated,
+       ...(commits ? { commits } : {}),
++      ...(input.withOwnEnv ? yield* listedOwnEnv(normalizedCwd, vcsProcess) : {}),
+       // Too many to list counts as not listed.
+       ...(folders.length > IGNORED_FILES_LIMIT ? {} : { folders }),
+diff --git a/apps/server/src/workspace/ownEnvFiles.ts b/apps/server/src/workspace/ownEnvFiles.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..37c42da756508d10315ca1935346ceca4c6eddd3
+--- /dev/null
++++ b/apps/server/src/workspace/ownEnvFiles.ts
+@@ -0,0 +1,101 @@
++// oxlint-disable effecttsgo/node-builtin-import -- one lstat and two short reads for each file
++import * as NodeFSP from "node:fs/promises";
++import * as NodePath from "node:path";
++
++import type { ProjectId } from "@t3tools/contracts/baseSchemas";
++import type { ServerSettings, WorktreeCleanupRules } from "@t3tools/contracts/settings";
++import { resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
++import * as Effect from "effect/Effect";
++
++import type * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
++import type * as VcsProcess from "../vcs/VcsProcess.ts";
++
++/** A longer one is no list of settings, and stays without being compared. */
++const COMPARED_BYTES = 1024 * 1024;
++
++/** `keepsOwnEnv`: a worktree with an env file of its own stays. */
++export type CleanupRules = WorktreeCleanupRules & { readonly keepsOwnEnv?: boolean };
++
++/**
++ * Nothing brings the worktree of a deleted thread back, and on a phone or with a whole project
++ * nobody is asked. Somebody who chose "Edited tracked files" was told that `.env` goes.
++ */
++export const cleanupRulesFor = (
++  settings: ServerSettings,
++  /** Cleanup reads the project's folder with a deleted thread only. */
++  thread:
++    | { readonly projectId: ProjectId }
++    | { readonly projectId: ProjectId; workspaceRoot: string },
++): CleanupRules => {
++  const rules = resolveWorktreeCleanup(settings, thread.projectId);
++  return "workspaceRoot" in thread && rules.worktreeKeepWhen === "uncommitted-changes"
++    ? { ...rules, keepsOwnEnv: true }
++    : rules;
++};
++
++const sameBytes = async (file: string, other: string) => {
++  const [info, otherInfo] = await Promise.all([NodeFSP.lstat(file), NodeFSP.lstat(other)]);
++  if (!otherInfo.isFile() || info.size !== otherInfo.size || info.size > COMPARED_BYTES)
++    return false;
++  const [bytes, otherBytes] = await Promise.all([NodeFSP.readFile(file), NodeFSP.readFile(other)]);
++  return bytes.equals(otherBytes);
++};
++
++/**
++ * The ignored env files that only this worktree holds. One that a setup copied from the
++ * repository's main checkout is not among them, nor a link, nor what a package brought.
++ */
++const ownEnvFiles = Effect.fn("ownEnvFiles")(function* <E>(
++  cwd: string,
++  git: (args: ReadonlyArray<string>) => Effect.Effect<string, E>,
++) {
++  const listed = yield* git([
++    ..."-c core.fsmonitor=false ls-files -z --others --ignored --exclude-standard --".split(" "),
++    ":(glob,icase)**/.env*",
++    ":(exclude,glob)**/node_modules/**",
++  ]);
++  const files = listed.split("\0").filter((file) => /(?:^|\/)\.env[^/]*$/i.test(file));
++  if (files.length === 0) return [];
++  const common = NodePath.resolve(
++    cwd,
++    (yield* git(["rev-parse", "--git-common-dir"])).replace(/\r?\n$/, ""),
++  );
++  const isOwn = async (file: string) => {
++    const path = NodePath.join(cwd, file);
++    const info = await NodeFSP.lstat(path).catch(() => null);
++    if (info !== null && !info.isFile()) return false;
++    // A bare repository has no checkout, and a submodule's lies elsewhere.
++    if (NodePath.basename(common) !== ".git") return true;
++    const main = NodePath.dirname(common);
++    if (main === (await NodeFSP.realpath(cwd).catch(() => cwd))) return true;
++    return !(await sameBytes(path, NodePath.join(main, file)).catch(() => false));
++  };
++  return yield* Effect.filter(files, (file) => Effect.promise(() => isOwn(file)), {
++    concurrency: 8,
++  });
++});
++
++/** Why cleanup keeps this worktree, or null. Without an answer from Git it fails, and that keeps it. */
++export const ownEnvReason = Effect.fnUntraced(function* (
++  cwd: string,
++  rules: CleanupRules,
++  git: Pick<GitVcsDriver.GitVcsDriver["Service"], "execute">,
++) {
++  if (rules.keepsOwnEnv !== true) return null;
++  const [own] = yield* ownEnvFiles(cwd, (args) =>
++    Effect.map(git.execute({ operation: "ownEnvReason", cwd, args }), ({ stdout }) => stdout),
++  );
++  return own === undefined ? null : `has ignored files (${own})`;
++});
++
++/** Without an answer from Git, no list instead of an empty one. */
++export const listedOwnEnv = (cwd: string, git: VcsProcess.VcsProcess["Service"]) =>
++  ownEnvFiles(cwd, (args) =>
++    Effect.map(
++      git.run({ operation: "listedOwnEnv", command: "git", cwd, args }),
++      ({ stdout }) => stdout,
++    ),
++  ).pipe(
++    Effect.map((files) => ({ ownEnvFiles: files })),
++    Effect.orElseSucceed(() => ({})),
++  );
+diff --git a/apps/web/src/components/settings/ProjectSettingsPanel.logic.test.ts b/apps/web/src/components/settings/ProjectSettingsPanel.logic.test.ts
+index c94906b4e8e54b798db3370000e53bb2a70efb4d..2a2998a77ead100ee47f8c40e3cefa157ae193ef 100644
+--- a/apps/web/src/components/settings/ProjectSettingsPanel.logic.test.ts
++++ b/apps/web/src/components/settings/ProjectSettingsPanel.logic.test.ts
+@@ -2,4 +2,6 @@ import { describe, expect, it } from "vite-plus/test";
+ import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+ import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
++import type { ServerConfig } from "@t3tools/contracts/server";
++import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+ import { planProjectRemoval } from "@t3tools/client-runtime/state/projects";
+ 
+@@ -153,4 +155,40 @@ describe("project removal", () => {
+   });
+ 
++  it("says that worktrees go when a machine cleans up after deleted threads", () => {
++    const message = (worktreeOnDelete: boolean, keepsOwnEnvFiles?: boolean) =>
++      planProjectRemoval({
++        members: [local],
++        groupMemberCount: 1,
++        hasOtherMembers: false,
++        checkouts: [local],
++        displayName: "Repo",
++        threads: [],
++        serverConfigs: new Map([
++          [
++            local.environmentId,
++            {
++              settings: {
++                ...DEFAULT_SERVER_SETTINGS,
++                storageCleanup: { ...DEFAULT_SERVER_SETTINGS.storageCleanup, worktreeOnDelete },
++              },
++              environment: { capabilities: { keepsOwnEnvFiles } },
++            } as unknown as ServerConfig,
++          ],
++        ]),
++      }).confirmationMessage.split("\n");
++    const onlyEntries = "This removes only the project entries, not the files on disk.";
++    expect(message(false)).toContain(onlyEntries);
++    expect(message(true)).not.toContain(onlyEntries);
++    expect(message(true, true)).toEqual(
++      expect.arrayContaining([
++        "The project folder stays on disk, but unused worktrees of its threads are deleted.",
++        "Worktrees with local changes, or with an .env file that differs from the project's, are kept. Other ignored files are deleted.",
++      ]),
++    );
++    expect(message(true)).toContain(
++      "Keeps edits and untracked files. Deletes ignored files, including .env.",
++    );
++  });
++
+   it("moves unsent work only to a checkout that is still there, on its own machine first", () => {
+     const clone = { ...remote, id: ProjectId.make("clone") };
+diff --git a/apps/web/src/components/settings/ProjectSettingsPanel.tsx b/apps/web/src/components/settings/ProjectSettingsPanel.tsx
+index f55b5e92b7d7c579c3d4519caa69cb44736389be..464128fa31389d0825e667f4ff875a07f5968116 100644
+--- a/apps/web/src/components/settings/ProjectSettingsPanel.tsx
++++ b/apps/web/src/components/settings/ProjectSettingsPanel.tsx
+@@ -638,13 +638,13 @@ function ProjectDetail({
+             description={
+               hasOtherMembers
+-                ? gt`Deletes the selected machine's checkout entries and their threads. Other machines and files on disk are not touched.`
++                ? gt`Deletes the selected machine's checkout entries and their threads. Other machines are not touched. The project folder stays on disk.`
+                 : group.memberProjects.length > 1
+                   ? gt`${plural(
+                       { count: group.memberProjects.length },
+                       {
+-                        other: part`Deletes all ${{ count: group.memberProjects.length }} checkout entries and their threads on every machine. Files on disk are not touched.`,
++                        other: part`Deletes all ${{ count: group.memberProjects.length }} checkout entries and their threads on every machine. The project folders stay on disk.`,
+                       },
+                     )}`
+-                  : gt`Deletes the project entry and its threads. Files on disk are not touched.`
++                  : gt`Deletes the project entry and its threads. The project folder stays on disk.`
+             }
+             control={
+diff --git a/apps/web/src/components/settings/StorageSettings.tsx b/apps/web/src/components/settings/StorageSettings.tsx
+index 9435fd44a101045ad3e712db742446d0bdccbe43..5e398c3159414372ced2995e5803d02a75e46dcb 100644
+--- a/apps/web/src/components/settings/StorageSettings.tsx
++++ b/apps/web/src/components/settings/StorageSettings.tsx
+@@ -27,4 +27,5 @@ import { buildThreadRouteParams } from "../../threadRoutes";
+ import { useAtomCommand } from "../../state/use-atom-command";
+ import { WORKTREE_KEEP_WHEN } from "@t3tools/client-runtime/worktree-cleanup-settings";
++import { deletedThreadWorktreeNote } from "@t3tools/client-runtime/worktree-deletion-notes";
+ import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
+ import { useNowMinute } from "../../hooks/useNowMinute";
+@@ -697,4 +698,8 @@ export function WorktreeCleanupSection() {
+     ...resolveWorktreeCleanup(scopedSettings, null),
+   };
++  const keepNote = messages(WORKTREE_KEEP_WHEN[settings.worktreeKeepWhen].description);
++  const keepsOwnEnv = connectedEnvironments.every(
++    ({ serverConfig }) => serverConfig?.environment.capabilities.keepsOwnEnvFiles === true,
++  );
+   const projectMode = (entry: ScopedSettingsTarget | null) =>
+     entry?.sources.worktreeCleanup === "project"
+@@ -805,5 +810,5 @@ export function WorktreeCleanupSection() {
+               status={ruleStatus("worktreeOnDelete")}
+               managedPaths={lockablePath("worktreeOnDelete")}
+-              description={gt`Remove unused worktrees when active or archived threads are deleted. Worktrees with local changes are kept.`}
++              description={`${gt`Remove unused worktrees when active or archived threads are deleted.`} ${messages(deletedThreadWorktreeNote(settings.worktreeKeepWhen, keepsOwnEnv))}`}
+               serverScoped={!isProjectScope}
+               control={
+@@ -819,5 +824,5 @@ export function WorktreeCleanupSection() {
+               status={ruleStatus("worktreeOnMerge")}
+               managedPaths={lockablePath("worktreeOnMerge")}
+-              description={gt`Remove worktrees whose pull request is merged and whose commits are included in the default branch.`}
++              description={`${gt`Remove worktrees whose pull request is merged and whose commits are included in the default branch.`} ${keepNote}`}
+               serverScoped={!isProjectScope}
+               control={
+@@ -833,5 +838,5 @@ export function WorktreeCleanupSection() {
+               status={ruleStatus("worktreeAfterDays")}
+               managedPaths={lockablePath("worktreeAfterDays")}
+-              description={gt`Remove worktrees after their threads have been inactive for this many days. Branches and thread history are kept.`}
++              description={`${gt`Remove worktrees after their threads have been inactive for this many days. Branches and thread history are kept.`} ${keepNote}`}
+               serverScoped={!isProjectScope}
+               control={
+@@ -866,5 +871,5 @@ export function WorktreeCleanupSection() {
+                       .filter(Boolean)
+                       .join(". ")}
+-                    description={gt`Remove worktrees this many days after their thread settles. Set 0 days to remove them at the next cleanup. Branches and thread history are kept.`}
++                    description={`${gt`Remove worktrees this many days after their thread settles. Set 0 days to remove them at the next cleanup. Branches and thread history are kept.`} ${keepNote}`}
+                     serverScoped={!isProjectScope}
+                     control={
+diff --git a/apps/web/src/hooks/useRemoveProjectMembers.ts b/apps/web/src/hooks/useRemoveProjectMembers.ts
+index 1a8c15a43206141a89afe6abab7e28c00ab8d7ce..592a4a6c2d781d2879c4911b9b73131f6e4ccb5e 100644
+--- a/apps/web/src/hooks/useRemoveProjectMembers.ts
++++ b/apps/web/src/hooks/useRemoveProjectMembers.ts
+@@ -14,4 +14,5 @@ import { readUnloadedThreadCount } from "../state/olderSettledShelf";
+ import { projectEnvironment } from "../state/projects";
+ import { deletedProjectTaskLines } from "../state/deletedTasks";
++import { environmentServerConfigsAtom } from "../state/server";
+ import { environmentShell } from "../state/shell";
+ import { useOrchestrationCommand } from "../state/use-orchestration-command";
+@@ -53,4 +54,5 @@ export function useRemoveProjectMembers() {
+           displayName: group.displayName,
+           threads,
++          serverConfigs: appAtomRegistry.get(environmentServerConfigsAtom),
+           unloadedThreadCount: readUnloadedThreadCount(members, threads),
+           snapshotSequence: (environmentId) =>
+diff --git a/apps/web/src/hooks/useThreadActions.permissions.test.ts b/apps/web/src/hooks/useThreadActions.permissions.test.ts
+index 5527e04b77ad7b611cdd9e87e25226f3394a0608..08d8c293c1605860762528393595e8d247187620 100644
+--- a/apps/web/src/hooks/useThreadActions.permissions.test.ts
++++ b/apps/web/src/hooks/useThreadActions.permissions.test.ts
+@@ -6,4 +6,9 @@ import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchem
+ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+ import type { LocalApi } from "@t3tools/contracts/ipc";
++import {
++  DEFAULT_SERVER_SETTINGS,
++  type ServerSettings,
++  type WorktreeKeepWhen,
++} from "@t3tools/contracts/settings";
+ import * as Cause from "effect/Cause";
+ import * as AsyncResult from "effect/reactivity/AsyncResult";
+@@ -21,5 +26,8 @@ import {
+ 
+ const state = vi.hoisted(() => ({
+-  serverConfig: { shellThreadFamilies: false },
++  serverConfig: { shellThreadFamilies: false } as {
++    shellThreadFamilies: boolean;
++    settings?: ServerSettings;
++  },
+   familyLookupFails: false,
+   scheduledTasks: [] as { title: string; threadId: string | null }[],
+@@ -64,4 +72,5 @@ const state = vi.hoisted(() => ({
+   uncommittedFiles: [] as { path: string }[],
+   ignoredFiles: [] as { path: string }[],
++  ownEnvFiles: undefined as string[] | undefined,
+   ignoredFolders: [] as string[] | undefined,
+   commits: undefined as object | undefined,
+@@ -141,4 +150,5 @@ vi.mock("../state/use-atom-query-runner", () => ({
+                 ...(state.ignoredFolders === undefined ? {} : { folders: state.ignoredFolders }),
+                 ...(state.commits === undefined ? {} : { commits: state.commits }),
++                ...(state.ownEnvFiles === undefined ? {} : { ownEnvFiles: state.ownEnvFiles }),
+                 taskFolder: state.taskFolder,
+               }),
+@@ -401,4 +411,6 @@ beforeEach(() => {
+   state.uncommittedFiles = [];
+   state.ignoredFiles = [];
++  state.ownEnvFiles = undefined;
++  delete state.serverConfig.settings;
+   state.ignoredFolders = [];
+   state.commits = { onNoBranch: 0, submodules: [] };
+@@ -762,4 +774,30 @@ describe("thread action permissions", () => {
+   });
+ 
++  it.each<[string, WorktreeKeepWhen, string[] | undefined, boolean]>([
++    ["an .env of its own", "uncommitted-changes", [".env"], true],
++    ["none", "uncommitted-changes", [], false],
++    ["an older server", "uncommitted-changes", undefined, false],
++    ["an .env that the chosen rule deletes", "tracked-changes", [".env"], false],
++  ])("with cleanup on, asks about a worktree only for %s", async (_, keepWhen, own, asks) => {
++    seedWorktreeThread();
++    state.serverConfig.settings = {
++      ...DEFAULT_SERVER_SETTINGS,
++      storageCleanup: {
++        ...DEFAULT_SERVER_SETTINGS.storageCleanup,
++        worktreeOnDelete: true,
++        worktreeKeepWhen: keepWhen,
++      },
++    };
++    state.ignoredFiles = [{ path: ".env" }];
++    state.ownEnvFiles = own;
++    await useThreadActions().deleteThread(target);
++    expect(state.confirm).toHaveBeenCalledTimes(asks ? 1 : 0);
++    if (asks)
++      expect(state.confirm.mock.calls[0]?.[0]).toContain(
++        "Ignored files that will be deleted: 1 (.env)",
++      );
++    expect(state.requests.some(({ action }) => action === "removeWorktree")).toBe(asks);
++  });
++
+   it("keeps an archived thread's worktree when another thread or project uses it", async () => {
+     state.scopes
+diff --git a/apps/web/src/hooks/useThreadActions.ts b/apps/web/src/hooks/useThreadActions.ts
+index d39e522003eafa5ea5d13b0d105404a1ee20eb6a..088deb0331b2703fcc8a32f25409167e8158e560 100644
+--- a/apps/web/src/hooks/useThreadActions.ts
++++ b/apps/web/src/hooks/useThreadActions.ts
+@@ -74,5 +74,5 @@ import { quotedTitle } from "../components/sidebar/bulkDelete";
+ import { stackedThreadToast, toastManager } from "../components/ui/toast";
+ import { useClientSettings } from "./useSettings";
+-import { askAboutWorktree, useWorktreeContents } from "./useWorktreeContents";
++import { askAboutWorktree, useCleanupKeeps, useWorktreeContents } from "./useWorktreeContents";
+ import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
+ import { showThreadUndoNotice } from "./showThreadUndoNotice";
+@@ -421,4 +421,5 @@ export function useThreadActions() {
+   });
+   const describeWorktreeContents = useWorktreeContents();
++  const cleanupKeeps = useCleanupKeeps();
+   const loadSessionState = useAtomQueryRunner(environmentSession.sessionStateAtom, {
+     reportFailure: false,
+@@ -752,5 +753,11 @@ export function useThreadActions() {
+       ? resolveWorktreeCleanup(environmentSettings, thread.projectId).worktreeOnDelete
+       : false;
+-    if (canDeleteWorktree && orphanedWorktreePath && localApi && !automaticWorktreeCleanup) {
++    if (
++      canDeleteWorktree &&
++      orphanedWorktreePath &&
++      localApi &&
++      (!automaticWorktreeCleanup ||
++        (await cleanupKeeps(thread, orphanedWorktreePath, environmentSettings)))
++    ) {
+       const contents = await describeWorktreeContents(
+         threadRef.environmentId,
+diff --git a/apps/web/src/hooks/useWorktreeContents.ts b/apps/web/src/hooks/useWorktreeContents.ts
+index 64cd67741744757a43763a5a92552c89e0b615f8..3f8e0cea48de4b75ecf0795aa6fb84301de3eaad 100644
+--- a/apps/web/src/hooks/useWorktreeContents.ts
++++ b/apps/web/src/hooks/useWorktreeContents.ts
+@@ -1,3 +1,3 @@
+-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
++import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+ import type { LocalApi } from "@t3tools/contracts/ipc";
+ import {
+@@ -5,4 +5,7 @@ import {
+   type ProjectWorktreeOnlyCommits,
+ } from "@t3tools/contracts/project";
++import type { ServerSettings } from "@t3tools/contracts/settings";
++import type { TaskFolder } from "@t3tools/contracts/workspaceFolders";
++import { resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
+ import { type M, msg } from "gt-react";
+ 
+@@ -118,4 +121,42 @@ export async function askAboutWorktree(
+ }
+ 
++/** A task folder is deleted whole, with every checkout in it. */
++const checkoutsIn = (worktreePath: string, folder: TaskFolder | null) => {
++  const checkouts = folder ? folder.repositories.map((entry) => entry.worktreePath) : [];
++  if (!folder || folder.projectIsWorktree) checkouts.unshift(worktreePath);
++  return checkouts;
++};
++
++/**
++ * Whether cleanup keeps the worktree of this thread once it is deleted, for an .env that only the
++ * worktree holds. Whoever deletes the thread here is then asked. No answer counts as no.
++ */
++export function useCleanupKeeps(timeoutMs = 3_000) {
++  const quiet = { reportFailure: false, refresh: true };
++  const readIgnored = useAtomQueryRunner(projectEnvironment.listIgnoredFiles, quiet);
++  const readTaskFolder = useAtomQueryRunner(filesystemEnvironment.taskFolder, quiet);
++
++  return async (
++    { environmentId, projectId }: { environmentId: EnvironmentId; projectId: ProjectId },
++    worktreePath: string,
++    settings: ServerSettings | undefined,
++  ) => {
++    const rules = settings && resolveWorktreeCleanup(settings, projectId);
++    if (rules?.worktreeKeepWhen !== "uncommitted-changes") return false;
++    const read = async () => {
++      const result = await readTaskFolder({ environmentId, input: { worktreePath } });
++      if (result._tag === "Failure") return false;
++      const listed = await Promise.all(
++        checkoutsIn(worktreePath, result.value.taskFolder).map((cwd) =>
++          readIgnored({ environmentId, input: { cwd, withOwnEnv: true } }),
++        ),
++      );
++      return listed.some((one) => one._tag === "Success" && !!one.value.ownEnvFiles?.length);
++    };
++    const timeout = new Promise<false>((resolve) => setTimeout(resolve, timeoutMs, false));
++    return Promise.race([read().catch(() => false), timeout]);
++  };
++}
++
+ export function useWorktreeContents() {
+   const quiet = { reportFailure: false, refresh: true };
+@@ -152,8 +193,6 @@ export function useWorktreeContents() {
+       const result = await readTaskFolder({ environmentId, input: { worktreePath } });
+       if (result._tag === "Failure") throw new Error("The task folder could not be read.");
+-      // A task folder is deleted whole, with every checkout in it.
+       const folder = result.value.taskFolder;
+-      const checkouts = folder ? folder.repositories.map((entry) => entry.worktreePath) : [];
+-      if (!folder || folder.projectIsWorktree) checkouts.unshift(worktreePath);
++      const checkouts = checkoutsIn(worktreePath, folder);
+       const [status, listed] = await Promise.all([
+         Promise.all(checkouts.map(uncommitted)),
+diff --git a/packages/client-runtime/package.json b/packages/client-runtime/package.json
+index 7743ed72fff8edb4b3c346db38ddfbcd32ff99be..9b75fa3c8dc2c97470580fd7e15eb1da67ae724c 100644
+--- a/packages/client-runtime/package.json
++++ b/packages/client-runtime/package.json
+@@ -95,4 +95,5 @@
+     "./settings-text-drafts": "./src/settingsTextDrafts.ts",
+     "./worktree-cleanup-settings": "./src/worktreeCleanupSettings.ts",
++    "./worktree-deletion-notes": "./src/worktreeDeletionNotes.ts",
+     "./worktree-setup": "./src/worktreeSetup.ts",
+     "./load-balancing": "./src/load-balancing.ts",
+diff --git a/packages/client-runtime/src/state/projectRemoval.ts b/packages/client-runtime/src/state/projectRemoval.ts
+index 857b1365aac5f059984a96ef9f102d618070e4af..c0d35d3c58716ee99c2ad2dc39f17cbf87c2b30a 100644
+--- a/packages/client-runtime/src/state/projectRemoval.ts
++++ b/packages/client-runtime/src/state/projectRemoval.ts
+@@ -2,4 +2,5 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+ import { isListedThreadLineage } from "@t3tools/contracts/orchestrationV2";
+ 
++import { removedProjectWorktreeLines } from "../worktreeDeletionNotes.ts";
+ import type { EnvironmentProject, EnvironmentThreadShell } from "./models.ts";
+ import { mSource, msg, plural, part } from "gt-i18n";
+@@ -25,4 +26,5 @@ export function planProjectRemoval<
+     /** The shell sequence `threads` were read at, per environment. */
+     readonly snapshotSequence?: (environmentId: EnvironmentId) => number | undefined;
++    readonly serverConfigs?: Parameters<typeof removedProjectWorktreeLines>[1];
+   },
+   resolve: M = mSource,
+@@ -41,4 +43,5 @@ export function planProjectRemoval<
+   const singleMember = members.length === 1 ? members[0]! : null;
+   const targetLabel = singleMember?.title ?? displayName;
++  const worktreeLines = removedProjectWorktreeLines(members, options.serverConfigs, resolve);
+   const confirmationMessage = [
+     threadCount > 0
+@@ -86,7 +89,10 @@ export function planProjectRemoval<
+           ),
+         ]),
+-    isWholeGroup && !hasOtherMembers
+-      ? resolve(msg("This removes only the project entries, not the files on disk."))
+-      : resolve(msg("Other entries in this grouped project are unaffected.")),
++    ...worktreeLines,
++    ...(!isWholeGroup || hasOtherMembers
++      ? [resolve(msg("Other entries in this grouped project are unaffected."))]
++      : worktreeLines.length === 0
++        ? [resolve(msg("This removes only the project entries, not the files on disk."))]
++        : []),
+     resolve(msg("This action cannot be undone.")),
+   ].join("\n");
+diff --git a/packages/client-runtime/src/worktreeDeletionNotes.ts b/packages/client-runtime/src/worktreeDeletionNotes.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..923cfa2ab2a0f366e7a0d0b89b7630ecb276c65e
+--- /dev/null
++++ b/packages/client-runtime/src/worktreeDeletionNotes.ts
+@@ -0,0 +1,48 @@
++import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
++import type { ServerConfig } from "@t3tools/contracts/server";
++import type { WorktreeKeepWhen } from "@t3tools/contracts/settings";
++import { resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
++import { type M, msg } from "gt-i18n";
++
++import { WORKTREE_KEEP_WHEN } from "./worktreeCleanupSettings.ts";
++
++const DELETED_THREAD_NOTES = {
++  "any-local-files": msg("Worktrees with local files, ignored ones too, are kept."),
++  "uncommitted-changes": msg(
++    "Worktrees with local changes, or with an .env file that differs from the project's, are kept. Other ignored files are deleted.",
++  ),
++  "tracked-changes": msg(
++    "Worktrees with edited tracked files are kept. Untracked and ignored files are deleted, including .env.",
++  ),
++};
++
++/** What the rule for deleted threads does with a worktree's own files. */
++export const deletedThreadWorktreeNote = (keepWhen: WorktreeKeepWhen, keepsOwnEnv: boolean) =>
++  keepWhen === "uncommitted-changes" && !keepsOwnEnv
++    ? WORKTREE_KEEP_WHEN[keepWhen].description
++    : DELETED_THREAD_NOTES[keepWhen];
++
++/** What removing these projects deletes from the disk by that rule. Empty when it is off for all. */
++export function removedProjectWorktreeLines(
++  members: ReadonlyArray<{ readonly id: ProjectId; readonly environmentId: EnvironmentId }>,
++  serverConfigs: ReadonlyMap<EnvironmentId, ServerConfig> | undefined,
++  resolve: M,
++): string[] {
++  const notes = members.flatMap((member) => {
++    const config = serverConfigs?.get(member.environmentId);
++    if (config === undefined) return [];
++    const rules = resolveWorktreeCleanup(config.settings, member.id);
++    const { keepsOwnEnvFiles } = config.environment.capabilities;
++    return rules.worktreeOnDelete
++      ? [resolve(deletedThreadWorktreeNote(rules.worktreeKeepWhen, keepsOwnEnvFiles === true))]
++      : [];
++  });
++  return notes.length === 0
++    ? []
++    : [
++        resolve(
++          msg("The project folder stays on disk, but unused worktrees of its threads are deleted."),
++        ),
++        ...new Set(notes),
++      ];
++}
+diff --git a/packages/contracts/src/environment.ts b/packages/contracts/src/environment.ts
+index d4d992e2da00c2d4a5519b75f27bb1eb396dbc40..a5a773bbf700fa4428cd0844648c6c917e5102d2 100644
+--- a/packages/contracts/src/environment.ts
++++ b/packages/contracts/src/environment.ts
+@@ -124,4 +124,6 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
+   storageCleanup: Schema.optionalKey(Schema.Boolean),
+   storageCleanupRun: Schema.optionalKey(Schema.Boolean),
++  /** Cleanup keeps a deleted thread's worktree for an `.env` that only it holds. */
++  keepsOwnEnvFiles: Schema.optionalKey(Schema.Boolean),
+   /** Honors the deleteOldToolCalls setting. */
+   deleteOldToolCalls: Schema.optionalKey(Schema.Boolean),
+diff --git a/packages/contracts/src/project.ts b/packages/contracts/src/project.ts
+index cd82e87ea459e5b3c172877f05568205418b56c3..259b79f9b321127ca95e6b42cc78e4a3ee554839 100644
+--- a/packages/contracts/src/project.ts
++++ b/packages/contracts/src/project.ts
+@@ -359,4 +359,6 @@ export const ProjectListIgnoredFilesInput = Schema.Struct({
+   /** Also answer `commits`. Older servers ignore it. */
+   withCommits: Schema.optionalKey(Schema.Boolean),
++  /** Also answer `ownEnvFiles`. Older servers ignore it. */
++  withOwnEnv: Schema.optionalKey(Schema.Boolean),
+ });
+ export type ProjectListIgnoredFilesInput = typeof ProjectListIgnoredFilesInput.Type;
+@@ -385,4 +387,6 @@ export const ProjectListIgnoredFilesResult = Schema.Struct({
+   /** Absent when not asked for, when Git did not answer in time, and from older servers. */
+   commits: Schema.optionalKey(ProjectWorktreeOnlyCommits),
++  /** For these, cleanup keeps the worktree of a deleted thread. Absent as `commits` is. */
++  ownEnvFiles: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
+ });
+ export type ProjectListIgnoredFilesResult = typeof ProjectListIgnoredFilesResult.Type;

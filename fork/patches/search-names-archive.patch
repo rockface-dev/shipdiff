@@ -1,0 +1,187 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 03:53:22 -0600
+Subject: [PATCH] web: a search that finds nothing leads to the archived
+ threads
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Intent: the command palette leaves archived threads out of its search. A person who looked for one read "No matching commands, projects, or threads." and had to take it for gone, although it lay in Settings → Archive, which has a search of its own. Below that sentence there is now a link, "Search archived threads", that opens the archive. The words are the ones of the archive's own search field, so every language has them. It opens the archive of every project and computer, also from settings that were limited to one. The link shows only where threads were searched, not while a project is added or a folder is chosen, and not after ">".
+
+Kind: temporary. Goes when upstream's palette finds archived threads or names the archive itself (it closed the wish for the first, #39622, as not planned).
+
+Upstream: #39622 (closed).
+
+Check: CommandPaletteArchiveLink.browser.test.tsx (apps/web/src/components). By hand: archive a thread, search for its title with Ctrl+K, press the link.
+Fork-Patch: search-names-archive.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/components/CommandPalette.tsx b/apps/web/src/components/CommandPalette.tsx
+index 13a88cd74896c09795f3a46df3170041dfd37b4d..b34009b9146b88bd68f69e461532c4e780ef6fbd 100644
+--- a/apps/web/src/components/CommandPalette.tsx
++++ b/apps/web/src/components/CommandPalette.tsx
+@@ -3778,3 +3778,5 @@ function OpenCommandPaletteDialog(props: {
+       ) : null}
+-      <CommandPaletteThreadQueryContext value={threadSearchQuery}>
++      <CommandPaletteThreadQueryContext
++        value={isBrowsing || workspaceFolder !== null ? "" : threadSearchQuery}
++      >
+         <CommandPaletteVirtualizedResults
+diff --git a/apps/web/src/components/CommandPaletteArchiveLink.browser.test.tsx b/apps/web/src/components/CommandPaletteArchiveLink.browser.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..f1ec7234825abfe99b075ad731bc186ce14e83d5
+--- /dev/null
++++ b/apps/web/src/components/CommandPaletteArchiveLink.browser.test.tsx
+@@ -0,0 +1,98 @@
++import "~/index.css";
++
++import {
++  createMemoryHistory,
++  createRootRoute,
++  createRoute,
++  createRouter,
++  RouterProvider,
++} from "@tanstack/react-router";
++import { describe, expect, it } from "vite-plus/test";
++import { page } from "vite-plus/test/browser";
++
++import { dispatchCommandPalette, useCommandPaletteStore } from "../commandPaletteStore";
++import { act, render } from "../../test/render";
++import { CommandPaletteContent } from "./CommandPaletteContent";
++import { CommandPaletteResults } from "./CommandPaletteResults";
++import { CommandPaletteThreadQueryContext } from "./CommandPaletteThreadItems";
++import {
++  retainSettingsScope,
++  validateSettingsRouteSearch,
++} from "./settings/settingsScopeNavigation";
++import { CommandDialog, CommandDialogPopup } from "./ui/command";
++
++// The link shares the sentence's element, so an exact text would not match.
++const NOTHING_FOUND = /No matching commands, projects, or threads\./;
++
++const nothingFound = (query: string, isActionsOnly = false) => (
++  <CommandDialog open>
++    <CommandDialogPopup aria-label="Command palette">
++      <CommandPaletteContent items={[]} inputProps={{}}>
++        <CommandPaletteThreadQueryContext value={query}>
++          <CommandPaletteResults
++            groups={[]}
++            isActionsOnly={isActionsOnly}
++            keybindings={[]}
++            onExecuteItem={() => {}}
++          />
++        </CommandPaletteThreadQueryContext>
++      </CommandPaletteContent>
++    </CommandDialogPopup>
++  </CommandDialog>
++);
++const link = () => page.getByRole("button", { name: "Search archived threads" });
++
++const setOpen = (open: boolean) => act(() => dispatchCommandPalette({ _tag: "SetOpen", open }));
++const openedPalette = async () => {
++  await setOpen(true);
++  return { [Symbol.asyncDispose]: () => setOpen(false) };
++};
++
++// Settings routes that keep the scope of the address, as the app's do.
++const scope = { project: "repository:app", machine: "remote-server" };
++const scopedSettings = async () => {
++  const root = createRootRoute({ component: () => nothingFound("login form") });
++  const settings = createRoute({
++    getParentRoute: () => root,
++    path: "settings",
++    validateSearch: validateSettingsRouteSearch,
++    search: { middlewares: [retainSettingsScope] },
++  });
++  const general = createRoute({ getParentRoute: () => settings, path: "general" });
++  const archived = createRoute({ getParentRoute: () => settings, path: "archived" });
++  const router = createRouter({
++    routeTree: root.addChildren([settings.addChildren([general, archived])]),
++    history: createMemoryHistory({
++      initialEntries: [`/settings/general?${new URLSearchParams(scope)}`],
++    }),
++  });
++  await router.load();
++  return router;
++};
++
++describe("a search that finds nothing", () => {
++  it("leads to all archived threads, also from settings scoped to one project", async () => {
++    const router = await scopedSettings();
++    // What a link that says nothing about the scope would do.
++    expect(router.buildLocation({ to: "/settings/archived" }).search).toEqual(scope);
++    await using _palette = await openedPalette();
++    await using _screen = await render(<RouterProvider router={router} />, { router: false });
++
++    await expect.element(page.getByText(NOTHING_FOUND)).toBeVisible();
++    await link().click();
++
++    await expect.poll(() => router.state.location.pathname).toBe("/settings/archived");
++    expect(router.state.location.search).toEqual({});
++    expect(useCommandPaletteStore.getState().open).toBe(false);
++  });
++
++  it("does not name the archive where threads were not searched", async () => {
++    await using screen = await render(nothingFound(""));
++    await expect.element(page.getByText(NOTHING_FOUND)).toBeVisible();
++    expect(link().elements()).toHaveLength(0);
++
++    await screen.rerender(nothingFound("login form", true));
++    await expect.element(page.getByText("No matching actions.")).toBeVisible();
++    expect(link().elements()).toHaveLength(0);
++  });
++});
+diff --git a/apps/web/src/components/CommandPaletteArchiveLink.tsx b/apps/web/src/components/CommandPaletteArchiveLink.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..4e39737c5868ca8552b0bc1392d76e5fafce343f
+--- /dev/null
++++ b/apps/web/src/components/CommandPaletteArchiveLink.tsx
+@@ -0,0 +1,31 @@
++import { useNavigate } from "@tanstack/react-router";
++import { useGT } from "gt-react";
++import { use } from "react";
++
++import { dispatchCommandPalette } from "../commandPaletteStore";
++import { CommandPaletteThreadQueryContext } from "./CommandPaletteThreadItems";
++import { InlineButton } from "./ui/button";
++
++/** Search leaves archived threads out; this says so where nothing was found, and leads to them. */
++export function CommandPaletteArchiveLink() {
++  const gt = useGT();
++  const navigate = useNavigate();
++  // Empty wherever threads are not searched, such as while adding a project or choosing a folder.
++  if (use(CommandPaletteThreadQueryContext).trim() === "") return null;
++  return (
++    <div className="mt-2">
++      <InlineButton
++        onClick={() => {
++          dispatchCommandPalette({ _tag: "SetOpen", open: false });
++          // Settings keep the scope of the address, which would hide threads of other projects.
++          void navigate({
++            to: "/settings/archived",
++            search: { project: undefined, machine: undefined, checkout: undefined },
++          });
++        }}
++      >
++        {gt`Search archived threads`}
++      </InlineButton>
++    </div>
++  );
++}
+diff --git a/apps/web/src/components/CommandPaletteResults.tsx b/apps/web/src/components/CommandPaletteResults.tsx
+index 14ba31562b62b5abe65d521ea7220771169872a4..2c66a229794a5c97671b40cb0ef7e19b6ea3f624 100644
+--- a/apps/web/src/components/CommandPaletteResults.tsx
++++ b/apps/web/src/components/CommandPaletteResults.tsx
+@@ -29,2 +29,3 @@ import {
+ import { getVirtualizedScrollFadeClassName } from "./ui/scroll-area";
++import { CommandPaletteArchiveLink } from "./CommandPaletteArchiveLink";
+ import { ProjectPinButton } from "./ProjectPinButton";
+@@ -56,3 +57,6 @@ function CommandPaletteEmptyState(props: { emptyStateMessage?: string; isActions
+         ) : (
+-          <T>No matching commands, projects, or threads.</T>
++          <>
++            <T>No matching commands, projects, or threads.</T>
++            <CommandPaletteArchiveLink />
++          </>
+         ))}

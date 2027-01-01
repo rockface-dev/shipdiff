@@ -1,0 +1,124 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 14:47:21 -0600
+Subject: [PATCH] "Revert files too" keeps a file saved while Git read the
+ folder
+
+Intent: a checkpoint is taken in the moment after a turn ends, and its time was noted when Git had read all files. What a person saved in between is in the checkpoint with its old text, and is older than the checkpoint's time. When the next message's folder was not kept, "Revert files too" took such a file for one older than the checkpoint and put the old text back. The checkpoint now also notes when Git began to read, and a file saved since then counts as the person's. The same happened while the folder was kept for a message: the turn is noted as started before that, so a file saved meanwhile counted as the turn's. The turn waits for that snapshot, so what is older than the snapshot's end is the person's too.
+
+Limits: checkpoints from before this change restore as they did. When nothing changed since the last turn, a message's snapshot is only a second name for that turn's checkpoint, with its time: a file saved in the moment of that look still counts as the turn's. What the agent's program writes while it starts, before it has the message, stays.
+
+Kind: temporary. Goes with restore-before-message, or when upstream restores the folder as it was when the message was sent.
+
+Upstream: none known.
+
+Check: apps/server/src/orchestration-v2/RestoreBeforeTurn.test.ts
+
+Fork-Patch: revert-keeps-late-save.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/checkpointing/restoreBeforeTurn.ts b/apps/server/src/checkpointing/restoreBeforeTurn.ts
+index 092136963b475da9a2e614d41e9083b5b51661bf..56b3ea994b6855e3ec2662097c1e6821d3806a53 100644
+--- a/apps/server/src/checkpointing/restoreBeforeTurn.ts
++++ b/apps/server/src/checkpointing/restoreBeforeTurn.ts
+@@ -137,3 +137,3 @@ const untouchedByTurn = (
+   stats: ReadonlyMap<string, NodeFS.Stats | null>,
+-  capturedAt: number,
++  readFrom: number,
+   startedAt: number,
+@@ -156,3 +156,3 @@ const untouchedByTurn = (
+     if (changedAt(info) >= startedAt) return false;
+-    if (changedAt(info) > capturedAt) return true;
++    if (changedAt(info) > readFrom) return true;
+     return (
+@@ -174,3 +174,3 @@ const combine = Effect.fn("restoreBeforeTurn.combine")(function* (
+   { cwd, checkpointRef, excludePaths = [] }: Folder,
+-  { startedAt, runOrdinals = [] }: BeforeTurn,
++  { runOrdinals = [], ...beforeTurn }: BeforeTurn,
+   currentCheckpointRef: CheckpointRef,
+@@ -208,2 +208,9 @@ const combine = Effect.fn("restoreBeforeTurn.combine")(function* (
+   );
++  // Git reads the files before that time. What was saved while it did is no older than the checkpoint,
++  // which can still have the text from before.
++  const readFrom = Number(/^T3-Captured-From: (\d+)$/m.exec(checkpoint)?.[1] ?? capturedAt);
++  // The turn waits for the snapshot of its start: what was saved while Git read that is not the turn's.
++  const startedAt = checkpointRef.endsWith("-start")
++    ? Math.max(beforeTurn.startedAt, capturedAt)
++    : beforeTurn.startedAt;
+   const lookAt = (files: Iterable<string>) =>
+@@ -249,3 +256,3 @@ const combine = Effect.fn("restoreBeforeTurn.combine")(function* (
+   const stats = yield* lookAtAll(entries);
+-  let kept = untouchedByTurn(entries, stats, capturedAt, startedAt);
++  let kept = untouchedByTurn(entries, stats, readFrom, startedAt);
+   const head = parents[0];
+@@ -341,3 +348,3 @@ const combine = Effect.fn("restoreBeforeTurn.combine")(function* (
+     entries = entries.concat(unseen);
+-    kept = kept.concat(untouchedByTurn(unseen, unseenStats, capturedAt, startedAt));
++    kept = kept.concat(untouchedByTurn(unseen, unseenStats, readFrom, startedAt));
+   }
+diff --git a/apps/server/src/orchestration-v2/RestoreBeforeTurn.test.ts b/apps/server/src/orchestration-v2/RestoreBeforeTurn.test.ts
+index 581b9e4eeaecfcaf080291f4df4bcbe33f957b75..69f19f6df32667aced07b49ddd5df035915d72fb 100644
+--- a/apps/server/src/orchestration-v2/RestoreBeforeTurn.test.ts
++++ b/apps/server/src/orchestration-v2/RestoreBeforeTurn.test.ts
+@@ -947,2 +947,52 @@ const sendWithoutSnapshot = Effect.fnUntraced(function* (
+ 
++it.live.each([
++  { name: "a checkpoint, with a snapshot of the message's start", at: "its end", found: true },
++  { name: "a checkpoint, without one", at: "its end", found: false },
++  { name: "a message's start", at: "the start", found: true },
++])("a file stays that the user saved while Git read the folder for $name", ({ at, found }) =>
++  withWorktree(({ cwd, repoDir, scope, git, write, files }) =>
++    Effect.gen(function* () {
++      const fs = yield* FileSystem.FileSystem;
++      // Git runs this when it reads the last file, so after it has read the others.
++      const save = `${repoDir}/../save.sh`;
++      yield* fs.writeFileString(
++        save,
++        `cat; [ -e "${save}.now" ] || exit 0; echo x >> "${save}.now"; echo "mine, late $(wc -l < "${save}.now")" > notes.txt; sleep 0.05\n`,
++      );
++      yield* git("config", "filter.save.clean", `sh "${save}"`);
++      /** What is on disk afterwards, which the snapshot does not have although its time is later. */
++      const saved = Effect.fnUntraced(function* (ref: string) {
++        yield* fs.remove(`${save}.now`);
++        const late = yield* fs.readFileString(`${cwd}/notes.txt`);
++        assert.match(late, /^mine, late/);
++        assert.notEqual(yield* git("show", `${ref}:notes.txt`), late);
++        const message = yield* git("log", "-1", "--format=%B", ref);
++        const capturedAt = Number(/^T3-Captured-At: (\d+)$/m.exec(message)?.[1]);
++        assert.isBelow(yield* changedAt(`${cwd}/notes.txt`), capturedAt);
++        return late.trim();
++      });
++      yield* write(".gitattributes", "z.txt filter=save\n");
++      yield* write("notes.txt", "turn 1\n");
++      yield* write("z.txt", "turn 1\n");
++      if (at === "its end") yield* fs.writeFileString(`${save}.now`, "");
++      const checkpoint = yield* capture(scope, 1);
++      let late = at === "its end" ? yield* saved(checkpoint.ref) : "";
++      if (at === "the start") {
++        yield* write("z.txt", "mine\n");
++        yield* fs.writeFileString(`${save}.now`, "");
++      }
++      const turn = yield* found ? send(scope, 2) : sendWithoutSnapshot(git, scope, 2);
++      if (at === "the start") {
++        late = yield* saved(yield* startRef(2));
++        assert.isAbove(yield* changedAt(`${cwd}/notes.txt`), turn.startedAt);
++      }
++      yield* write("two.txt", "turn 2\n");
++      yield* rewindTo(scope, 1, turn);
++      const after = yield* files;
++      assert.equal(after["notes.txt"], late);
++      assert.notProperty(after, "two.txt");
++    }),
++  ),
++);
++
+ /** A folder with the submodules `lib` and `tööl box`. */
+diff --git a/apps/server/src/vcs/GitVcsDriver.ts b/apps/server/src/vcs/GitVcsDriver.ts
+index e24d22f6f31041ff7d4c3bc9f8c11df730803f79..594a6ff0a35fa67ed71e8050ba1d0b99450b5351 100644
+--- a/apps/server/src/vcs/GitVcsDriver.ts
++++ b/apps/server/src/vcs/GitVcsDriver.ts
+@@ -3343,3 +3343,3 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
+ 
+-        const message = `t3 checkpoint ref=${input.checkpointRef}\n\n${CAPTURED_AT_TRAILER}: ${treeWrittenAt}${
++        const message = `t3 checkpoint ref=${input.checkpointRef}\n\n${CAPTURED_AT_TRAILER}: ${treeWrittenAt}\nT3-Captured-From: ${indexCreatedAt}${
+           headMark === undefined ? "" : `\n${HEAD_MARK_TRAILER}: ${headMark}`

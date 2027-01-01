@@ -1,0 +1,426 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 11:32:20 +0000
+Subject: [PATCH] web: a typed answer to an agent's question survives a reload
+
+Intent: what a person answers to an agent's question (typed text and chosen options) lived in memory only, so a reload of the page emptied the field without a word, although the files of the same answer were saved. Answers now also stand in the browser's storage, one entry for each request, from the first letter until the question closes. What happens then is as before: an answered question drops them, one closed by Stop, a time limit or a dismissal moves the words once into the thread's message field, also when it closed while the page was away. Nothing is sent by itself. Other open tabs take over what is typed, so that none hands an older text back; when one of them removes the entry, a tab keeps its copy until it hears itself how the question closed. When storage is full or refused, the answer lives in memory as before. Removing a computer removes its answers. After a reload the page starts at the first of several questions; the answers to the others are filled in. An older version ignores the entries.
+
+Kind: temporary. Goes when upstream saves the answers itself.
+
+Upstream: #63905.
+
+Check: apps/web/src/keptQuestionAnswers.browser.test.tsx, the whole app on a fake server whose agent asks two questions.
+Fork-Patch: answer-survives-reload.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/connection/platform.ts b/apps/web/src/connection/platform.ts
+index 6337a94e471f23034df7ee565ad8cdcf40400764..0288bb47497306214c0d56c24cdad10e8785466f 100644
+--- a/apps/web/src/connection/platform.ts
++++ b/apps/web/src/connection/platform.ts
+@@ -65,2 +65,3 @@ import { clearComposerDraftsEnvironment } from "../composerDraftStore";
+ import { isHostedStaticApp } from "../hostedPairing";
++import { clearKeptAnswersEnvironment } from "../keptQuestionAnswers";
+ import { isLocalEnvironmentDisabled } from "../localEnvironment";
+@@ -931,2 +932,3 @@ const layerEnvironmentOwnedDataCleanup = Layer.succeed(
+         clearComposerDraftsEnvironment(environmentId);
++        clearKeptAnswersEnvironment(environmentId);
+         clearIssueCommentDraftsEnvironment(appAtomRegistry, environmentId);
+diff --git a/apps/web/src/keptQuestionAnswers.browser.test.tsx b/apps/web/src/keptQuestionAnswers.browser.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..b08e5e38d24ec45d9342a4284dda8a1b35f6cf46
+--- /dev/null
++++ b/apps/web/src/keptQuestionAnswers.browser.test.tsx
+@@ -0,0 +1,255 @@
++import { scopeThreadRef } from "@t3tools/client-runtime/environment";
++import {
++  makeThreadRequestsResolvedAnnouncer,
++  userInputDraftKey,
++} from "@t3tools/client-runtime/state/thread-requests";
++import {
++  EnvironmentId,
++  NodeId,
++  RuntimeRequestId,
++  TurnItemId,
++} from "@t3tools/contracts/baseSchemas";
++import type * as Context from "effect/Context";
++import { expect, it, vi } from "vite-plus/test";
++import { cdp, page, userEvent } from "vite-plus/test/browser";
++
++// Loads the lazy chat route before the test's own time starts.
++import "~/components/ChatView";
++import {
++  ENVIRONMENT_ID,
++  dispatchedCommands,
++  installFakeEnvironment,
++  threadWithHistory,
++  type FakeDriver,
++  type FakeThread,
++} from "../test/fakeEnvironment";
++import { openApp } from "../test/openApp";
++import { useComposerDraftStore } from "./composerDraftStore";
++import { clearKeptAnswersEnvironment, keepAnswersOverReload } from "./keptQuestionAnswers";
++import {
++  questionAttachmentDraftId,
++  usePendingUserInputAnswers,
++  usePendingUserInputQuestionIndex,
++} from "./questionAttachments";
++
++// The socket is the only fake layer, as in upstream's own tests of the whole app.
++// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- the fake environment is reached only so.
++vi.mock("../../../packages/client-runtime/src/connection/driver.ts", async (importOriginal) => {
++  const [actual, { fakeDriver }, Layer] = await Promise.all([
++    importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
++    import("../test/fakeEnvironment"),
++    import("effect/Layer"),
++  ]);
++  return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
++});
++
++const editor = page.getByTestId("composer-editor");
++const requestId = RuntimeRequestId.make("ask");
++type Status = "pending" | "resolved" | "cancelled";
++
++/** A thread whose agent asks two questions at once: one with options, one for an own text. */
++function askingThread(name: string, status: Status = "pending"): FakeThread {
++  const thread = threadWithHistory(name, 1);
++  const last = thread.items.at(-1)!;
++  const nodeId = NodeId.make("ask");
++  const question = { header: "Plan", multiSelect: false };
++  return {
++    ...thread,
++    runtimeRequests: [
++      {
++        id: requestId,
++        nodeId,
++        providerTurnId: null,
++        nativeRequestRef: null,
++        kind: "user_input",
++        status,
++        responseCapability: { type: "message" },
++        createdAt: last.updatedAt,
++        resolvedAt: status === "pending" ? null : last.updatedAt,
++        ...(status === "resolved" ? { answers: { how: "Slowly", why: "Sent elsewhere" } } : {}),
++      },
++    ],
++    items: [
++      ...thread.items,
++      {
++        ...last,
++        id: TurnItemId.make(`${name}-ask`),
++        nodeId,
++        ordinal: last.ordinal + 1,
++        type: "user_input_request",
++        requestId,
++        questions: [
++          {
++            ...question,
++            id: "how",
++            question: "How shall it go?",
++            options: [
++              { label: "Slowly", description: "One step at a time" },
++              { label: "At once", description: "All of it" },
++            ],
++          },
++          { ...question, id: "why", question: "Why do you want it?", options: [] },
++        ],
++      } as unknown as FakeThread["items"][number],
++    ],
++  };
++}
++
++const draftKey = ({ id }: FakeThread) => userInputDraftKey(ENVIRONMENT_ID, id, requestId);
++const answersOf = (thread: FakeThread) => usePendingUserInputAnswers.getState()[draftKey(thread)];
++const storedKeys = () =>
++  Object.keys(localStorage).filter((key) => key.startsWith("t3code:question-answers:"));
++const open = ({ id }: FakeThread) => openApp(`/${ENVIRONMENT_ID}/${id}`);
++const messageOf = ({ id }: FakeThread) =>
++  useComposerDraftStore.getState().getComposerDraft(scopeThreadRef(ENVIRONMENT_ID, id))?.prompt ??
++  "";
++
++/** Chooses "Slowly" for the first question and types into the second, without sending. */
++async function answerHalf(thread: FakeThread, text: string) {
++  await using _app = await open(thread);
++  await expect.element(page.getByText("How shall it go?").first()).toBeVisible();
++  await page.getByRole("button", { name: /Slowly/ }).click();
++  await expect.element(page.getByText("Why do you want it?").first()).toBeVisible();
++  await userEvent.click(editor);
++  await cdp().send("Input.insertText", { text });
++  await expect.element(editor).toHaveTextContent(text);
++}
++
++/** A new page knows only what the browser stored. */
++async function reloadPage() {
++  window.dispatchEvent(new Event("beforeunload"));
++  const stored = Object.entries(localStorage);
++  usePendingUserInputAnswers.setState({}, true);
++  usePendingUserInputQuestionIndex.setState({}, true);
++  for (const [key, value] of stored) localStorage.setItem(key, value);
++  await useComposerDraftStore.persist.rehydrate();
++  keepAnswersOverReload(usePendingUserInputAnswers);
++}
++
++/** Leaves no answer to the next test. */
++const cleanAnswers = (): Disposable => ({
++  [Symbol.dispose]: () => {
++    usePendingUserInputAnswers.setState({}, true);
++    usePendingUserInputQuestionIndex.setState({}, true);
++  },
++});
++
++it("shows a half-typed answer, the chosen option and the file again after a reload, unsent", async () => {
++  using _answers = cleanAnswers();
++  const thread = askingThread("ask-reload");
++  using _environment = installFakeEnvironment([thread], { acceptCommands: true });
++  await answerHalf(thread, "Because the tests are slow");
++  useComposerDraftStore
++    .getState()
++    .addFiles(questionAttachmentDraftId(ENVIRONMENT_ID, thread.id, requestId, "why"), [
++      {
++        type: "file",
++        id: "file",
++        name: "timings.txt",
++        mimeType: "text/plain",
++        sizeBytes: 4,
++        file: new File(["slow"], "timings.txt", { type: "text/plain" }),
++      },
++    ]);
++
++  await reloadPage();
++  await using _app = await open(thread);
++  await expect.element(page.getByText("How shall it go?").first()).toBeVisible();
++  expect(answersOf(thread)).toEqual({
++    how: { customAnswer: "", selectedOptionValues: ["Slowly"] },
++    why: { customAnswer: "Because the tests are slow" },
++  });
++  await userEvent.click(editor);
++  await userEvent.keyboard("{Enter}");
++  await expect.element(editor).toHaveTextContent("Because the tests are slow");
++  await expect.element(page.getByText("timings.txt").first()).toBeVisible();
++  expect(dispatchedCommands().filter(({ type }) => type !== "thread.visit")).toEqual([]);
++});
++
++it.each([
++  { closed: "cancelled", returned: "Half an answer" },
++  { closed: "resolved", returned: "" },
++] as const)(
++  "lets go of an answer whose question was $closed while the page was closed",
++  async ({ closed, returned }) => {
++    using _answers = cleanAnswers();
++    const thread = askingThread(`ask-${closed}`);
++    {
++      using _environment = installFakeEnvironment([thread]);
++      await answerHalf(thread, "Half an answer");
++    }
++    using _environment = installFakeEnvironment([askingThread(`ask-${closed}`, closed)]);
++    await reloadPage();
++    await using _app = await open(thread);
++    await vi.waitFor(() => expect(storedKeys()).toEqual([]));
++    expect(messageOf(thread)).toBe(returned);
++    await expect.element(editor).toHaveTextContent(returned);
++  },
++);
++
++it("follows another tab, but not over words that storage refused", () => {
++  using _answers = cleanAnswers();
++  const thread = threadWithHistory("ask-tabs", 1);
++  const key = draftKey(thread);
++  const type = (customAnswer: string) =>
++    usePendingUserInputAnswers.setState({ [key]: { why: { customAnswer } } });
++  const otherTab = (customAnswer: string) => {
++    const name = storedKeys()[0] ?? "";
++    localStorage.setItem(name, JSON.stringify({ why: { customAnswer } }));
++    window.dispatchEvent(new StorageEvent("storage", { key: name }));
++  };
++  type("first");
++  otherTab("first and more");
++  expect(answersOf(thread)).toEqual({ why: { customAnswer: "first and more" } });
++  {
++    using _full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
++      throw new DOMException("full", "QuotaExceededError");
++    });
++    type("first and more, typed here");
++  }
++  otherTab("older");
++  expect(answersOf(thread)).toEqual({ why: { customAnswer: "first and more, typed here" } });
++});
++
++it.each([
++  { closed: "cancelled", returned: "Half an answer" },
++  { closed: "resolved", returned: "" },
++] as const)(
++  "decides by its own news of a $closed question, after another tab removed the answer",
++  ({ closed, returned }) => {
++    using _answers = cleanAnswers();
++    const thread = askingThread(`ask-other-tab-${closed}`);
++    const holds = (customAnswer: string) =>
++      usePendingUserInputAnswers.setState({ [draftKey(thread)]: { why: { customAnswer } } });
++    holds("Half");
++    const name = storedKeys()[0]!;
++    const answers = { why: { customAnswer: "Half an answer" } };
++    // This tab slept: it hears of the last words only after their entry is gone.
++    localStorage.removeItem(name);
++    for (const newValue of [JSON.stringify(answers), null]) {
++      window.dispatchEvent(new StorageEvent("storage", { key: name, newValue }));
++    }
++    expect(answersOf(thread)).toEqual(answers);
++    // The caret moves in the words that stayed.
++    holds("Half an answer");
++    expect(storedKeys()).toEqual([]);
++
++    makeThreadRequestsResolvedAnnouncer(
++      ENVIRONMENT_ID,
++      thread.id,
++    )(askingThread(thread.id, closed).runtimeRequests!);
++    expect(messageOf(thread)).toBe(returned);
++    expect(answersOf(thread)).toBeUndefined();
++  },
++);
++
++it("removes the answers of a removed computer alone", () => {
++  using _answers = cleanAnswers();
++  const keyOn = (environment: string) =>
++    userInputDraftKey(EnvironmentId.make(environment), "thread", requestId);
++  const answers = { why: { customAnswer: "Private words" } };
++  usePendingUserInputAnswers.setState({ [keyOn("gone")]: answers, [keyOn("gone-not")]: answers });
++  clearKeptAnswersEnvironment(EnvironmentId.make("gone"));
++  expect(Object.keys(usePendingUserInputAnswers.getState())).toEqual([keyOn("gone-not")]);
++  expect(storedKeys()).toHaveLength(1);
++});
+diff --git a/apps/web/src/keptQuestionAnswers.ts b/apps/web/src/keptQuestionAnswers.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..5684784c236afadf943fa387bbbc052e30893d62
+--- /dev/null
++++ b/apps/web/src/keptQuestionAnswers.ts
+@@ -0,0 +1,120 @@
++import type { PendingUserInputDraftAnswer } from "@t3tools/client-runtime/state/pending-user-input";
++import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
++import { Debouncer } from "@tanstack/react-pacer";
++import * as Option from "effect/Option";
++import * as Schema from "effect/Schema";
++import type { StoreApi } from "zustand";
++
++type Answers = Record<string, PendingUserInputDraftAnswer>;
++type AnswersStore = Pick<StoreApi<Record<string, Answers>>, "getState" | "setState" | "subscribe">;
++
++/** Followed by the request's `userInputDraftKey`: one entry holds the answers to one request. */
++const KEY_PREFIX = "t3code:question-answers:v1:";
++
++const decodeAnswers = Schema.decodeUnknownOption(
++  Schema.fromJsonString(
++    Schema.Record(
++      Schema.String,
++      Schema.Struct({
++        customAnswer: Schema.optionalKey(Schema.String),
++        selectedOptionValues: Schema.optionalKey(Schema.Array(Schema.String)),
++      }),
++    ),
++  ),
++);
++
++let keptStore: AnswersStore | null = null;
++/** Requests whose answers storage refused: what this page holds is newer than what is stored. */
++const unsaved = new Set<string>();
++/** Answers read from storage are not written back: that could overwrite a newer one there. */
++let reading = false;
++
++// Chromium writes local storage to disk late, so an app that is killed would lose the last words.
++const desktopFlush = new Debouncer(
++  () => void window.desktopBridge?.flushLocalStorage?.().catch(() => undefined),
++  { wait: 300 },
++);
++
++function storedRequestKeys(): string[] {
++  try {
++    return Object.keys(localStorage)
++      .filter((key) => key.startsWith(KEY_PREFIX))
++      .map((key) => key.slice(KEY_PREFIX.length));
++  } catch {
++    return [];
++  }
++}
++
++function save(requestKey: string, answers: Answers | undefined): void {
++  try {
++    if (answers) localStorage.setItem(KEY_PREFIX + requestKey, JSON.stringify(answers));
++    else localStorage.removeItem(KEY_PREFIX + requestKey);
++    unsaved.delete(requestKey);
++    desktopFlush.maybeExecute();
++  } catch {
++    if (answers) unsaved.add(requestKey);
++  }
++}
++
++/**
++ * Takes over what is stored for these requests, or `lastStored` if that is gone by now. A copy whose entry is gone stays: another tab saw
++ * the question close, and only this page's own news of that says whether its words were sent.
++ */
++function readInto(
++  store: AnswersStore,
++  requestKeys: ReadonlyArray<string>,
++  lastStored: string | null = null,
++): void {
++  const answers = { ...store.getState() };
++  try {
++    for (const requestKey of requestKeys) {
++      const stored = decodeAnswers(localStorage.getItem(KEY_PREFIX + requestKey) ?? lastStored);
++      if (Option.isSome(stored)) answers[requestKey] = stored.value;
++    }
++  } catch {
++    return;
++  }
++  reading = true;
++  try {
++    store.setState(answers, true);
++  } finally {
++    reading = false;
++  }
++}
++
++/**
++ * Keeps answers that were not sent yet in the browser's storage until the store drops them, which
++ * it does when their question closes. Other tabs take over what is typed here, so none of them
++ * hands an older text back when the question closes unanswered.
++ */
++export function keepAnswersOverReload(store: AnswersStore): void {
++  keptStore = store;
++  readInto(store, storedRequestKeys());
++  store.subscribe((answers, previous) => {
++    if (reading) return;
++    for (const requestKey of new Set([...Object.keys(answers), ...Object.keys(previous)])) {
++      // A moved caret makes a new copy of the same words. Saving it could bring back an entry
++      // that another tab removed.
++      if (JSON.stringify(answers[requestKey]) === JSON.stringify(previous[requestKey])) continue;
++      save(requestKey, answers[requestKey]);
++    }
++  });
++  if (typeof window === "undefined" || typeof window.addEventListener !== "function") return;
++  // Storage events fire only for other tabs' writes.
++  window.addEventListener("storage", ({ key, newValue }) => {
++    if (!key?.startsWith(KEY_PREFIX)) return;
++    const requestKey = key.slice(KEY_PREFIX.length);
++    if (!unsaved.has(requestKey)) readInto(store, [requestKey], newValue);
++  });
++}
++
++/** Removing a computer removes the answers to its agents, as it does its message drafts. */
++export function clearKeptAnswersEnvironment(environmentId: EnvironmentId): void {
++  const prefix = `${JSON.stringify([environmentId]).slice(0, -1)},`;
++  const stays = (requestKey: string) => !requestKey.startsWith(prefix);
++  keptStore?.setState(
++    (answers) => Object.fromEntries(Object.entries(answers).filter(([key]) => stays(key))),
++    true,
++  );
++  for (const key of storedRequestKeys()) if (!stays(key)) save(key, undefined);
++}
+diff --git a/apps/web/src/questionAttachments.ts b/apps/web/src/questionAttachments.ts
+index 670b8369a8e22c52bff13384e495c367f08443d5..b638d00013df11ffa4c2ae067ee623fa0b1673b7 100644
+--- a/apps/web/src/questionAttachments.ts
++++ b/apps/web/src/questionAttachments.ts
+@@ -32,2 +32,3 @@ import {
+ import { restoreDraftAttachments } from "./components/chat/restoreDraftAttachments";
++import { keepAnswersOverReload } from "./keptQuestionAnswers";
+ import { releaseDraftAttachments } from "./lib/attachmentUploadQueue";
+@@ -43,2 +44,3 @@ export const usePendingUserInputAnswers = create<
+ >(() => ({}));
++keepAnswersOverReload(usePendingUserInputAnswers);
+ export const usePendingUserInputQuestionIndex = create<Record<string, number>>(() => ({}));

@@ -1,0 +1,100 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 05:30:39 -0600
+Subject: [PATCH] fix: find the icon of a file name with thousands of dots at
+ once
+
+Intent: A file name with thousands of dots, in a message or a comment, held up the window or the phone for seconds to minutes. Now its icon is found at once, the same as before.
+
+Kind: temporary. Goes when upstream or @pierre/trees looks only at as many parts of a name as an extension can have.
+
+Upstream: none known.
+
+Check: packages/shared/src/markdownFileIcon.manyDots.test.ts, apps/web/src/pierre-icons.manyDots.test.ts
+
+Fork-Patch: slow-file-icon-dots.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/pierre-icons.manyDots.test.ts b/apps/web/src/pierre-icons.manyDots.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..ca14689cf265a09419323de5b9a764f83fb74c54
+--- /dev/null
++++ b/apps/web/src/pierre-icons.manyDots.test.ts
+@@ -0,0 +1,14 @@
++import { expect, it } from "vite-plus/test";
++
++import { documentChipKindForFileName, resolvePierreIconForEntry } from "./pierre-icons";
++
++// A comment can name such a file. Long enough that joining the rest of the name at each dot would not
++// finish.
++it("finds the icon of a name with very many dots", () => {
++  const dots = "a.".repeat(500_000);
++  expect(resolvePierreIconForEntry(`${dots}test.ts`, "file")).toEqual(
++    resolvePierreIconForEntry("a.test.ts", "file"),
++  );
++  expect(documentChipKindForFileName(`${dots}pdf`)).toBe("doc-pdf");
++  expect(resolvePierreIconForEntry(`${dots}unknown`, "file")?.token).toBe("default");
++});
+diff --git a/apps/web/src/pierre-icons.ts b/apps/web/src/pierre-icons.ts
+index 23078bd0389ca8b3878115cdde5b2d0491a1204d..a660d74a16c319cc8ecd5a9f5eab44517ecbeb89 100644
+--- a/apps/web/src/pierre-icons.ts
++++ b/apps/web/src/pierre-icons.ts
+@@ -75,2 +75,15 @@ export function resolvePierreIconForEntry(
+ 
++// @pierre/trees joins the rest of the name again at each dot, which is quadratic for a name with
++// thousands. No name or extension it knows has this many, so only the end of such a name counts.
++const KNOWN_NAME_DOTS = 8;
++
++function withoutExtraDots(name: string): string {
++  let at = name.length;
++  for (let dots = 0; dots < KNOWN_NAME_DOTS; dots += 1) {
++    at = name.lastIndexOf(".", at - 1);
++    if (at <= 0) return name;
++  }
++  return `file${name.slice(at)}`;
++}
++
+ function resolveFileIcon(pathValue: string) {
+@@ -78,3 +91,6 @@ function resolveFileIcon(pathValue: string) {
+   // (so `.constructor` resolves to Object.prototype).
+-  const icon = completeIconResolver.resolveIcon("file-tree-icon-file", fileBasename(pathValue));
++  const icon = completeIconResolver.resolveIcon(
++    "file-tree-icon-file",
++    withoutExtraDots(fileBasename(pathValue)),
++  );
+   const token: unknown = icon?.token;
+diff --git a/packages/shared/src/markdownFileIcon.manyDots.test.ts b/packages/shared/src/markdownFileIcon.manyDots.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..cf4c8c9bbf9e65a9bc6570922634a0f6878ff18d
+--- /dev/null
++++ b/packages/shared/src/markdownFileIcon.manyDots.test.ts
+@@ -0,0 +1,11 @@
++import { expect, it } from "vite-plus/test";
++
++import { resolveMarkdownFileIcon } from "./markdownFileIcon.ts";
++
++// A comment can name such a file. Long enough that joining the rest of the name at each dot would not
++// finish.
++it("finds the icon of a name with very many dots", () => {
++  const dots = "a.".repeat(500_000);
++  expect(resolveMarkdownFileIcon(`${dots}ts`)).toBe("typescript");
++  expect(resolveMarkdownFileIcon(`${dots}unknown`)).toBe("default");
++});
+diff --git a/packages/shared/src/markdownFileIcon.ts b/packages/shared/src/markdownFileIcon.ts
+index b2bf4d7a4f10616cbf40fdc1e003177c46008c21..70c637c4bc7fd67515eb7671a631d156d32adf7f 100644
+--- a/packages/shared/src/markdownFileIcon.ts
++++ b/packages/shared/src/markdownFileIcon.ts
+@@ -323,2 +323,7 @@ const FILE_ICON_BY_EXTENSION: Readonly<Record<string, MarkdownFileIcon>> = {
+ 
++// No extension above has more parts, so a name with thousands of dots is not joined again at each.
++const EXTENSION_PARTS = Math.max(
++  ...Object.keys(FILE_ICON_BY_EXTENSION).map((extension) => extension.split(".").length),
++);
++
+ /** The icon of a file link or path, by its name and then its longest known extension. */
+@@ -332,3 +337,4 @@ export function resolveMarkdownFileIcon(value: string): MarkdownFileIcon {
+   const segments = basename.split(".");
+-  for (let index = 1; index < segments.length; index += 1) {
++  const first = Math.max(1, segments.length - EXTENSION_PARTS);
++  for (let index = first; index < segments.length; index += 1) {
+     const extension = segments.slice(index).join(".");

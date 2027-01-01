@@ -1,0 +1,132 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 14:43:22 +0000
+Subject: [PATCH] server: a scheduled task whose gate script cannot run says so
+
+Intent: a gate script with a mistyped command, or a file that is not there or not executable, counted as a gate that said "no": every due time was left out, the task never ran, and no page said a word. The shell answers 127 for a command it cannot find and 126 for one it may not execute. Such a check is now a failed run, as one that takes too long already was, and the task's row shows "Gate script could not run:" with the shell's own line, or with the exit code when the script had written too much to keep it all. The task stays switched on. A gate that says "no" stays silent as before.
+
+Not covered: Windows, where the shell answers 1 for a command it cannot find; and a script that hides the failure of a command inside it. After the script is repaired the message stays until the next run that starts, as it does for a gate that took too long.
+
+Kind: temporary. Goes when upstream tells a gate script that cannot run from one that says no.
+
+Upstream: #67862 (open) says it for a one-time task that a gate skipped, not for this.
+
+Check: apps/server/src/scheduledTasks/gateAnswer.test.ts, with the real shell.
+
+Fork-Patch: broken-gate-says-so.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/scheduledTasks/ScheduledTaskService.ts b/apps/server/src/scheduledTasks/ScheduledTaskService.ts
+index aa6de884ece08a8a9d6caa26051efc34bb9ddd42..671d25ff96080f89da4d743194b6c351ea261c4e 100644
+--- a/apps/server/src/scheduledTasks/ScheduledTaskService.ts
++++ b/apps/server/src/scheduledTasks/ScheduledTaskService.ts
+@@ -90,2 +90,3 @@ import {
+ import { MAX_OVERDUE_ARM_MS } from "../orchestration-v2/usageLimitRecovery.ts";
++import { gateAnswer } from "./gateAnswer.ts";
+ import { projectWasRemoved } from "./removedProject.ts";
+@@ -1555,3 +1556,3 @@ export const layer = Layer.effect(
+ 
+-    // Passed: exit 0. Skipped: any other exit. A string: the command could not finish.
++    // Passed: exit 0. Skipped: any other exit. A string: the command could not run or finish.
+     const checkGate = Effect.fn("ScheduledTaskService.checkGate")(function* (
+@@ -1611,3 +1612,3 @@ export const layer = Layer.effect(
+       if (result.success.timedOut) return `Gate script timed out after ${GATE_TIMEOUT}.`;
+-      return result.success.code === 0 ? "passed" : "skipped";
++      return gateAnswer(result.success);
+     });
+diff --git a/apps/server/src/scheduledTasks/gateAnswer.test.ts b/apps/server/src/scheduledTasks/gateAnswer.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..65535dd9429191e12651fa00d6644312ca0662aa
+--- /dev/null
++++ b/apps/server/src/scheduledTasks/gateAnswer.test.ts
+@@ -0,0 +1,67 @@
++import * as NodeServices from "@effect/platform-node/NodeServices";
++import { expect, it } from "@effect/vitest";
++import { ScheduledTaskUpsertInput } from "@t3tools/contracts/scheduledTask";
++import * as Effect from "effect/Effect";
++import * as FileSystem from "effect/FileSystem";
++import * as Layer from "effect/Layer";
++import * as Schema from "effect/Schema";
++import * as Stream from "effect/Stream";
++import * as TestClock from "effect/testing/TestClock";
++
++import { makeScheduledTaskServiceLayer } from "../../testkit/ScheduledTaskHarness.ts";
++import * as ProcessRunner from "../processRunner.ts";
++import * as ScheduledTaskService from "./ScheduledTaskService.ts";
++
++const decodeInput = Schema.decodeUnknownEffect(ScheduledTaskUpsertInput);
++
++// The real shell decides, in a real folder.
++it.effect.each([
++  ["nosuchcmd --x", /^Gate script could not run: .*nosuchcmd.*not found/],
++  ["./not-there.sh", /^Gate script could not run: .*not-there\.sh/],
++  ["./not-executable.sh", /^Gate script could not run: .*[Pp]ermission denied/],
++  [`printf '%05000d' 0 >&2; nosuchcmd`, /^Gate script could not run: exit code 127$/],
++  ["exit 1", null],
++] as const)("a due task whose gate script is %j", ([gateScript, error]) =>
++  Effect.gen(function* () {
++    const fs = yield* FileSystem.FileSystem;
++    const folder = yield* fs.makeTempDirectoryScoped({ prefix: "t3-gate-answer-" });
++    yield* fs.writeFileString(`${folder}/not-executable.sh`, "exit 0\n");
++    const processRunner = yield* ProcessRunner.ProcessRunner;
++    yield* TestClock.setTime(Date.parse("2026-11-01T08:00:00.000Z"));
++    yield* Effect.gen(function* () {
++      const service = yield* ScheduledTaskService.ScheduledTaskService;
++      const { task } = yield* service.upsert(
++        yield* decodeInput({
++          commandId: "gate-answer",
++          title: "Gate answer",
++          prompt: "Review the open pull requests.",
++          enabled: true,
++          projectId: "project-gate-answer",
++          modelSelection: { instanceId: "codex", model: "gpt-5.4" },
++          runtimeMode: "full-access",
++          interactionMode: "default",
++          gateScript,
++          workspaceStrategy: { type: "existing_worktree", worktreePath: folder },
++          schedule: { type: "interval", everyMs: 60_000 },
++        }),
++      );
++      yield* TestClock.adjust("66 seconds");
++      yield* service.subscribeList().pipe(
++        Stream.filter(({ tasks }) => tasks[0]?.nextRunAt !== task.nextRunAt),
++        Stream.runHead,
++      );
++      const checked = (yield* service.list()).tasks[0];
++      if (error === null) {
++        expect(checked).toMatchObject({ lastRunStatus: "never", lastRunError: null });
++      } else {
++        expect(checked?.lastRunStatus).toBe("failed");
++        expect(checked?.lastRunError).toMatch(error);
++      }
++      // It stays switched on, so a repaired script needs no second step.
++      expect(checked).toMatchObject({ enabled: true });
++    }).pipe(Effect.provide(makeScheduledTaskServiceLayer({ processRunner })));
++  }).pipe(
++    Effect.scoped,
++    Effect.provide(ProcessRunner.layer.pipe(Layer.provideMerge(NodeServices.layer))),
++  ),
++);
+diff --git a/apps/server/src/scheduledTasks/gateAnswer.ts b/apps/server/src/scheduledTasks/gateAnswer.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..bbcf4ce5102f6bd8b1533810cba423ca162fc05d
+--- /dev/null
++++ b/apps/server/src/scheduledTasks/gateAnswer.ts
+@@ -0,0 +1,17 @@
++import type * as ProcessRunner from "../processRunner.ts";
++
++/**
++ * What a finished gate script says: "passed" for exit 0, "skipped" for any other, or why it could
++ * not run. A shell answers 126 for a file it may not execute and 127 for a command it cannot find.
++ */
++export function gateAnswer({
++  code,
++  stderr,
++  stderrTruncated,
++}: Pick<ProcessRunner.ProcessRunOutput, "code" | "stderr" | "stderrTruncated">): string {
++  if (code === 0) return "passed";
++  if (code !== 126 && code !== 127) return "skipped";
++  // The end of a long output is cut off, and with it the shell's own line.
++  const said = stderrTruncated ? "" : stderr.trim().split(/\r?\n/).at(-1)?.slice(0, 300);
++  return `Gate script could not run: ${said || `exit code ${code}`}`;
++}

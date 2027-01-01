@@ -1,0 +1,683 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 09:43:25 +0000
+Subject: [PATCH] relay: the command line's account token reaches only its own
+ computer
+
+Intent: the account token that `connect login` keeps in a file was accepted on every account route of the relay, so a copy of that file could connect to, approve devices for, or remove every computer of the account. It may now link a computer, and unlink or release only the computer that also sends its own relay credential. Every other account route refuses it, one that upstream adds later too. Without that credential an unlink only finishes the removal of a computer that has no link any more, and it leaves a link that appears while it is answered. The computer sends its credential along, and keeps a copy from before the unlink until the relay has confirmed it, for the next try; an unlink from the app, or by a policy that turns T3 Connect off, keeps that copy too. A span that lists the headers of these requests shows the credential as redacted; by default none lists them. The apps are not affected: they sign in with a session, not with this token. A computer that does not send its credential yet still links; its unlink and its release at shutdown are refused, and the app's device list removes it.
+
+Kind: fork-only
+
+Check: infra/relay/stories/CliTokenReach.story.ts, infra/relay/stories/AuthAndLinking.story.ts, apps/server/src/cloud/OwnComputerProof.test.ts, apps/server/src/cloud/CloudLink.lifecycle.test.ts. Drop it when upstream's relay limits what the command line's token may do.
+Fork-Patch: relay-cli-token-reach.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/cli/connect.ts b/apps/server/src/cli/connect.ts
+index 2b29ea1fe467ff2d48cdb930961021c26658c62a..f0ea1ca1c7ed42f924d0da6ef0467b65a8ce2474 100644
+--- a/apps/server/src/cli/connect.ts
++++ b/apps/server/src/cli/connect.ts
+@@ -46,4 +46,5 @@ import * as CliTokenManager from "../cloud/CliTokenManager.ts";
+ import * as EnvironmentKeys from "../cloud/environmentKeys.ts";
+ import * as HostEnrollment from "../cloud/HostEnrollment.ts";
++import * as OwnComputerProof from "../cloud/OwnComputerProof.ts";
+ import { formatReachabilityFailure, PUBLICATION_WAIT } from "../cloud/ConnectReachability.ts";
+ import { filterRelayResponse } from "../cloud/relayResponse.ts";
+@@ -423,5 +424,7 @@ const logCloudDisconnectFailure = (
+   );
+ 
+-const unlinkRelayEnvironment = Effect.fn("cloud.cli.unlink_relay_environment")(function* () {
++const unlinkRelayEnvironment = Effect.fn("cloud.cli.unlink_relay_environment")(function* (
++  credential: Option.Option<Uint8Array>,
++) {
+   const tokens = yield* CliTokenManager.CloudCliTokenManager;
+   const token = yield* tokens.getExisting;
+@@ -438,5 +441,5 @@ const unlinkRelayEnvironment = Effect.fn("cloud.cli.unlink_relay_environment")(f
+   ).pipe(
+     HttpClientRequest.bearerToken(token.value.accessToken),
+-    httpClient.execute,
++    OwnComputerProof.execute(httpClient, credential),
+     Effect.flatMap(filterRelayResponse),
+     Effect.flatMap(HttpClientResponse.schemaBodyJson(RelayOkResponse)),
+@@ -517,7 +520,12 @@ export const disconnectCloud = Effect.fn("cloud.cli.disconnect")(function* (opti
+     );
+   }
++  // The live unlink deletes the credential that proves to the relay which computer this is.
++  const credential = yield* OwnComputerProof.readForUnlink;
+   const liveResult = yield* runLiveCloudUnlink();
+-  const relayResult = yield* Effect.exit(unlinkRelayEnvironment());
++  const relayResult = yield* Effect.exit(unlinkRelayEnvironment(credential));
+   yield* CliState.clearPersistedCloudLink;
++  if (Exit.isSuccess(relayResult) && relayResult.value.status !== "not-authenticated") {
++    yield* OwnComputerProof.settle;
++  }
+ 
+   if (options.clearAuthorization) {
+diff --git a/apps/server/src/cloud/CloudLink.lifecycle.test.ts b/apps/server/src/cloud/CloudLink.lifecycle.test.ts
+index a9943fc135d99802eed5bf56db9823d9826da9dd..6b691b873946a812432051eb7d3fa25831db6853 100644
+--- a/apps/server/src/cloud/CloudLink.lifecycle.test.ts
++++ b/apps/server/src/cloud/CloudLink.lifecycle.test.ts
+@@ -58,4 +58,5 @@ import { consumeCloudReplayGuards } from "./CloudLink.ts";
+ import { managedTunnelStartupAction } from "./managedTunnelStartup.ts";
+ import * as ManagedEndpointRuntime from "./ManagedEndpointRuntime.ts";
++import * as OwnComputerProof from "./OwnComputerProof.ts";
+ import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+ import * as ServerSettings from "../serverSettings.ts";
+@@ -381,5 +382,8 @@ describe("releaseManagedTunnelOnShutdown", () => {
+ 
+   it.effect("stops the connector, releases the relay tunnel, and drops the dead token", () => {
+-    const { values, applyConfigCalls, requests, run } = makeReleaseHarness(managedLinkSecrets);
++    const { values, applyConfigCalls, requests, run } = makeReleaseHarness([
++      ...managedLinkSecrets,
++      ...linkSecrets,
++    ]);
+ 
+     return Effect.gen(function* () {
+@@ -396,4 +400,5 @@ describe("releaseManagedTunnelOnShutdown", () => {
+       );
+       expect(request.headers.authorization).toBe("Bearer cli-access-token");
++      expect(request.headers["x-environment-token"]).toBe("environment-credential");
+       expect(values.has(CLOUD_ENDPOINT_RUNTIME_CONFIG)).toBe(false);
+       expect(values.has(CLOUD_ENDPOINT_CONFIRMED_ORIGIN)).toBe(false);
+@@ -401,4 +406,34 @@ describe("releaseManagedTunnelOnShutdown", () => {
+   });
+ 
++  it.effect("an unlink first keeps a copy of what proves this computer to the relay", () => {
++    const heldAtRemoval: Array<boolean> = [];
++    const { store, values, run } = makeReleaseHarness(linkSecrets, {
++      wrapStore: (inner) => ({
++        ...inner,
++        remove: (name) =>
++          name === RELAY_ENVIRONMENT_CREDENTIAL_SECRET
++            ? inner.get("cloud-relay-unsettled-credential").pipe(
++                Effect.map((copy) => heldAtRemoval.push(Option.isSome(copy))),
++                Effect.andThen(inner.remove(name)),
++              )
++            : inner.remove(name),
++      }),
++    });
++
++    return Effect.gen(function* () {
++      const link = yield* CloudLink.CloudLink;
++      yield* link.unlink();
++      // A policy that turns T3 Connect off unlinks at every start.
++      yield* link.unlink();
++      expect(heldAtRemoval).toEqual([true, true]);
++      expect(values.has(RELAY_ENVIRONMENT_CREDENTIAL_SECRET)).toBe(false);
++      // What `connect unlink` then sends.
++      const proof = yield* OwnComputerProof.readForUnlink.pipe(
++        Effect.provideService(ServerSecretStore.ServerSecretStore, store),
++      );
++      expect(new TextDecoder().decode(Option.getOrThrow(proof))).toBe("environment-credential");
++    }).pipe(run);
++  });
++
+   it.effect("leaves the tunnel of a web/mobile-installed link untouched", () => {
+     const { values, applyConfigCalls, requests, run } = makeReleaseHarness([
+diff --git a/apps/server/src/cloud/CloudLink.ts b/apps/server/src/cloud/CloudLink.ts
+index 37acec4cca70ce0f8fdb8b2b948b54d25fff4b45..01c5fb057f907a1e886358e0596e6845fee640f9 100644
+--- a/apps/server/src/cloud/CloudLink.ts
++++ b/apps/server/src/cloud/CloudLink.ts
+@@ -101,4 +101,5 @@ import * as HostEnrollment from "./HostEnrollment.ts";
+ import * as ConnectReachability from "./ConnectReachability.ts";
+ import * as ManagedEndpointRuntime from "./ManagedEndpointRuntime.ts";
++import * as OwnComputerProof from "./OwnComputerProof.ts";
+ import * as ManagedLimits from "../policy/managedLimits.ts";
+ import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+@@ -1464,5 +1465,5 @@ const make = Effect.fn("CloudLink.make")(function* (options?: {
+     ).pipe(
+       HttpClientRequest.bearerToken(token.value.accessToken),
+-      httpClient.execute,
++      OwnComputerProof.execute(httpClient, yield* secrets.get(RELAY_ENVIRONMENT_CREDENTIAL_SECRET)),
+       Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+       Effect.flatMap(filterRelayResponse),
+@@ -1548,4 +1549,6 @@ const make = Effect.fn("CloudLink.make")(function* (options?: {
+           ).pipe(withSecrets);
+           const endpointRuntimeStatus = yield* endpointRuntime.applyConfig(null);
++          // Keeps a copy for `connect unlink`: the relay may still list this computer.
++          yield* OwnComputerProof.readForUnlink.pipe(withSecrets);
+           yield* Effect.all(
+             [
+diff --git a/apps/server/src/cloud/OwnComputerProof.test.ts b/apps/server/src/cloud/OwnComputerProof.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..7956db19e458ee9cccf29e662d2852e54b32db14
+--- /dev/null
++++ b/apps/server/src/cloud/OwnComputerProof.test.ts
+@@ -0,0 +1,162 @@
++import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
++import * as NodeServices from "@effect/platform-node/NodeServices";
++import { assert, it } from "@effect/vitest";
++import * as NetService from "@t3tools/shared/Net";
++import * as Cause from "effect/Cause";
++import * as ConfigProvider from "effect/ConfigProvider";
++import * as Console from "effect/Console";
++import * as Effect from "effect/Effect";
++import * as FileSystem from "effect/FileSystem";
++import * as Layer from "effect/Layer";
++import * as Option from "effect/Option";
++import * as Tracer from "effect/Tracer";
++import * as FetchHttpClient from "effect/http/FetchHttpClient";
++import * as HttpClient from "effect/http/HttpClient";
++import * as HttpClientError from "effect/http/HttpClientError";
++import * as HttpClientRequest from "effect/http/HttpClientRequest";
++import * as HttpClientResponse from "effect/http/HttpClientResponse";
++import * as TestConsole from "effect/testing/TestConsole";
++
++import { runCliWith } from "../binCli.ts";
++import {
++  makePersistedServerRuntimeState,
++  persistServerRuntimeState,
++} from "../serverRuntimeState.ts";
++import { RELAY_ENVIRONMENT_CREDENTIAL_SECRET } from "./config.ts";
++import * as OwnComputerProof from "./OwnComputerProof.ts";
++
++const RELAY = "https://relay.example.test";
++
++it.effect("the credential is sent, but is in no span that lists headers, and in no error", () =>
++  Effect.gen(function* () {
++    const spans: Array<Tracer.Span> = [];
++    const tracer = Tracer.make({
++      span: (options) => {
++        const span = new Tracer.NativeSpan(options);
++        spans.push(span);
++        return span;
++      },
++    });
++    const sent: Array<string | undefined> = [];
++    const httpClient = HttpClient.make((request) => {
++      sent.push(request.headers["x-environment-token"]);
++      const cause = new Error("offline");
++      return Effect.fail(
++        new HttpClientError.HttpClientError({
++          reason: new HttpClientError.TransportError({ request, cause }),
++        }),
++      );
++    });
++    const credential = Option.some(new TextEncoder().encode("the-credential"));
++    const cause = yield* HttpClientRequest.delete(`${RELAY}/v1/client/environment-links/env`).pipe(
++      OwnComputerProof.execute(httpClient, credential),
++      Effect.provideService(HttpClient.TracerHeaderFilter, () => true),
++      Effect.withTracer(tracer),
++      Effect.sandbox,
++      Effect.flip,
++    );
++    assert.deepEqual(sent, ["the-credential"]);
++    const attributes = spans.flatMap((span) => [...span.attributes]);
++    assert.notInclude(attributes.flat().join("\n"), "the-credential");
++    // The header is in the span, so the credential's absence says something.
++    assert.deepInclude(attributes, ["http.request.header.x-environment-token", "<redacted>"]);
++    assert.notInclude(Cause.pretty(cause), "the-credential");
++  }),
++);
++
++it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))(
++  "t3 connect unlink proves which computer asks",
++  (it) => {
++    it.effect("also after the running server deleted the credential, until the relay agrees", () =>
++      Effect.gen(function* () {
++        const fs = yield* FileSystem.FileSystem;
++        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-own-computer-proof-" });
++        const secrets = `${baseDir}/userdata/secrets`;
++        const credential = `${secrets}/${RELAY_ENVIRONMENT_CREDENTIAL_SECRET}.bin`;
++        const copy = `${secrets}/cloud-relay-unsettled-credential.bin`;
++        yield* fs.makeDirectory(secrets, { recursive: true });
++        yield* fs.writeFileString(credential, "the-credential");
++        yield* fs.writeFileString(
++          `${secrets}/cloud-cli-oauth-token.bin`,
++          '{"accessToken":"cli-token","refreshToken":"r","expiresAtEpochMs":9000000000000000}',
++        );
++        yield* persistServerRuntimeState({
++          path: `${baseDir}/userdata/server-runtime.json`,
++          state: {
++            ...(yield* makePersistedServerRuntimeState({
++              config: { host: "127.0.0.1", devUrl: undefined },
++              port: 3773,
++            })),
++            pid: process.pid,
++          },
++        });
++
++        const relayAnswers = [503, 200, 200];
++        const seen: Array<Record<string, unknown>> = [];
++        const layerHttp = Layer.succeed(
++          HttpClient.HttpClient,
++          HttpClient.make(
++            Effect.fnUntraced(function* (request) {
++              const reply = (body: unknown, status = 200) =>
++                HttpClientResponse.fromWeb(request, Response.json(body, { status }));
++              const files = {
++                original: yield* Effect.orDie(fs.exists(credential)),
++                copy: yield* Effect.orDie(fs.exists(copy)),
++              };
++              if (!request.url.startsWith(RELAY)) {
++                seen.push({ asked: "running server", ...files });
++                yield* Effect.orDie(fs.remove(credential, { force: true }));
++                return reply({ ok: true, endpointRuntimeStatus: null });
++              }
++              assert.equal(request.headers["authorization"], "Bearer cli-token");
++              const init = yield* Effect.serviceOption(FetchHttpClient.RequestInit);
++              assert.equal(Option.getOrUndefined(init)?.redirect, "error");
++              const proof = request.headers["x-environment-token"];
++              seen.push({ asked: "relay", proof, ...files });
++              const status = relayAnswers.shift()!;
++              return reply({ ok: status === 200 }, status);
++            }),
++          ),
++        );
++        const warnings: Array<string> = [];
++        const unlink = runCliWith(["connect", "unlink", "--base-dir", baseDir], {
++          version: "0.0.0",
++          cloudEnabled: true,
++        }).pipe(
++          Effect.updateService(Console.Console, (console) => ({
++            ...console,
++            warn: (...args: ReadonlyArray<unknown>) => {
++              warnings.push(args.join(" "));
++            },
++          })),
++          Effect.provide(
++            Layer.mergeAll(
++              ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_RELAY_URL: RELAY } })),
++              Layer.fresh(TestConsole.layer),
++              layerHttp,
++            ),
++          ),
++        );
++
++        yield* unlink;
++        // The copy is there before the running server deletes the original: a crash loses nothing.
++        assert.deepEqual(seen.splice(0), [
++          { asked: "running server", original: true, copy: true },
++          { asked: "relay", proof: "the-credential", original: false, copy: true },
++        ]);
++        assert.include(warnings.join("\n"), "again when the relay is reachable");
++        yield* unlink;
++        assert.deepEqual(seen.splice(0), [
++          { asked: "running server", original: false, copy: true },
++          { asked: "relay", proof: "the-credential", original: false, copy: true },
++        ]);
++        // The relay removed this computer, so nothing is left to prove.
++        yield* unlink;
++        assert.deepEqual(seen, [
++          { asked: "running server", original: false, copy: false },
++          { asked: "relay", proof: undefined, original: false, copy: false },
++        ]);
++      }),
++    );
++  },
++);
+diff --git a/apps/server/src/cloud/OwnComputerProof.ts b/apps/server/src/cloud/OwnComputerProof.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..4aff7704d9f5ecfea2e995fdfe83f22ba9adbcb7
+--- /dev/null
++++ b/apps/server/src/cloud/OwnComputerProof.ts
+@@ -0,0 +1,54 @@
++import * as Effect from "effect/Effect";
++import * as Option from "effect/Option";
++import * as FetchHttpClient from "effect/http/FetchHttpClient";
++import * as Headers from "effect/http/Headers";
++import type * as HttpClient from "effect/http/HttpClient";
++import * as HttpClientRequest from "effect/http/HttpClientRequest";
++
++import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
++import { RELAY_ENVIRONMENT_CREDENTIAL_SECRET } from "./config.ts";
++
++const HEADER = "x-environment-token";
++/** The credential of a link that is gone here but that the relay may still list. */
++const UNSETTLED_CREDENTIAL_SECRET = "cloud-relay-unsettled-credential";
++
++/**
++ * Sends a request made with the account token, with the relay credential beside it: the relay lets
++ * that token take away only the computer the credential belongs to.
++ */
++export const execute =
++  (httpClient: HttpClient.HttpClient, credential: Option.Option<Uint8Array>) =>
++  (request: HttpClientRequest.HttpClientRequest) =>
++    httpClient
++      .execute(
++        Option.match(credential, {
++          onNone: () => request,
++          onSome: (bytes) =>
++            HttpClientRequest.setHeader(request, HEADER, new TextDecoder().decode(bytes)),
++        }),
++      )
++      .pipe(
++        // fetch drops Authorization when a redirect leaves the origin, but not this header.
++        Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
++        // Spans list no headers unless a TracerHeaderFilter says so; then this one stays hidden.
++        Effect.updateService(Headers.CurrentRedactedNames, (names) => [...names, HEADER]),
++      );
++
++/**
++ * The credential to unlink with: the link's own, or the one an earlier unlink could not use. The
++ * copy is written first, so an unlink that is cut off after the original is gone can be retried.
++ */
++export const readForUnlink = Effect.gen(function* () {
++  const secrets = yield* ServerSecretStore.ServerSecretStore;
++  const current = yield* secrets.get(RELAY_ENVIRONMENT_CREDENTIAL_SECRET);
++  if (Option.isNone(current)) return yield* secrets.get(UNSETTLED_CREDENTIAL_SECRET);
++  yield* Effect.ignore(secrets.set(UNSETTLED_CREDENTIAL_SECRET, current.value));
++  return current;
++  // Without a proof the relay refuses, but this computer still disconnects.
++}).pipe(Effect.orElseSucceed(() => Option.none<Uint8Array>()));
++
++/** The relay no longer lists this computer, so the copy has nothing left to prove. */
++export const settle = Effect.gen(function* () {
++  const secrets = yield* ServerSecretStore.ServerSecretStore;
++  yield* secrets.remove(UNSETTLED_CREDENTIAL_SECRET);
++}).pipe(Effect.ignore);
+diff --git a/infra/relay/src/auth/CliTokenReach.ts b/infra/relay/src/auth/CliTokenReach.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..ff73f53f657722861ada7257ab6594760d41f4bf
+--- /dev/null
++++ b/infra/relay/src/auth/CliTokenReach.ts
+@@ -0,0 +1,54 @@
++import { RelayEnvironmentUnlinkParams } from "@t3tools/contracts/relay";
++import * as Context from "effect/Context";
++import * as Effect from "effect/Effect";
++import * as Option from "effect/Option";
++import * as Schema from "effect/Schema";
++import * as HttpRouter from "effect/http/HttpRouter";
++import * as HttpServerRequest from "effect/http/HttpServerRequest";
++
++import * as EnvironmentCredentials from "../environments/EnvironmentCredentials.ts";
++import * as EnvironmentLinks from "../environments/EnvironmentLinks.ts";
++
++const LINKING: ReadonlySet<string> = new Set(["createEnvironmentLinkChallenge", "linkEnvironment"]);
++const OWN_COMPUTER: ReadonlySet<string> = new Set([
++  "unlinkEnvironment",
++  "releaseEnvironmentTunnel",
++]);
++
++// The same schema as the routes: it trims, and an untrimmed ID would name no link here.
++const decodeParams = Schema.decodeUnknownEffect(RelayEnvironmentUnlinkParams);
++
++/**
++ * True for an unlink let through without a proof, because this computer had no link then. The
++ * handler reads the link again, and must not remove one that appeared in between.
++ */
++export const WithoutProof = Context.Reference<boolean>("t3code-relay/auth/CliTokenWithoutProof", {
++  defaultValue: () => false,
++});
++
++/**
++ * What the command line's account token may call: linking, and taking away the computer that asks.
++ * That computer proves itself with its relay credential. Every other account route needs a browser
++ * or app session, also a route added later.
++ */
++export const make = Effect.gen(function* () {
++  const links = yield* EnvironmentLinks.EnvironmentLinks;
++  const credentials = yield* EnvironmentCredentials.EnvironmentCredentials;
++  return Effect.fn("relay.auth.cli_token_reach")(
++    function* (userId: string, endpoint: string) {
++      if (LINKING.has(endpoint)) return "allowed";
++      if (!OWN_COMPUTER.has(endpoint)) return "refused";
++      const { environmentId } = yield* decodeParams(yield* HttpRouter.params);
++      const link = yield* links.getForUser({ userId, environmentId });
++      // Without a link, unlinking only finishes a removal whose tunnel could not be deleted.
++      if (link === null) return endpoint === "unlinkEnvironment" ? "without-proof" : "refused";
++      const request = yield* HttpServerRequest.HttpServerRequest;
++      const own = yield* credentials.authenticate(request.headers["x-environment-token"] ?? "");
++      // Compare keys, not IDs: another account can link the same public ID with its own key.
++      return Option.isSome(own) && own.value.environmentPublicKey === link.environmentPublicKey
++        ? "allowed"
++        : "refused";
++    },
++    Effect.orElseSucceed(() => "refused" as const),
++  );
++});
+diff --git a/infra/relay/src/http/Api.ts b/infra/relay/src/http/Api.ts
+index 40199aec30dc9235da16759520f51e332565331b..41951e8d5b972cc5c83af2b2c182daa1b7287ef7 100644
+--- a/infra/relay/src/http/Api.ts
++++ b/infra/relay/src/http/Api.ts
+@@ -68,4 +68,5 @@ import * as DeliveryAttempts from "../agentActivity/DeliveryAttempts.ts";
+ import * as AgentActivityRows from "../agentActivity/AgentActivityRows.ts";
+ import * as Devices from "../agentActivity/Devices.ts";
++import * as CliTokenReach from "../auth/CliTokenReach.ts";
+ import * as IdentityProvider from "../auth/IdentityProvider.ts";
+ import * as DpopProofs from "../auth/DpopProofs.ts";
+@@ -350,6 +351,10 @@ export const layerClientAuth = Layer.effect(
+     const config = yield* RelayConfiguration.RelayConfiguration;
+     const identityProvider = yield* IdentityProvider.IdentityProvider;
++    const cliTokenReach = yield* CliTokenReach.make;
+     return {
+-      clientBearer: Effect.fn("relay.auth.client.bearer")(function* (httpEffect, { credential }) {
++      clientBearer: Effect.fn("relay.auth.client.bearer")(function* (
++        httpEffect,
++        { credential, endpoint },
++      ) {
+         const token = readHttpAuthorizationCredential(credential);
+         const verified = yield* verifyRelayClientBearerToken(config, identityProvider, token).pipe(
+@@ -372,4 +377,11 @@ export const layerClientAuth = Layer.effect(
+           "relay.auth.subject": verified.sub,
+         });
++        const reach =
++          verified.mode === "clerk_oauth_bearer"
++            ? yield* cliTokenReach(verified.sub, endpoint.identifier)
++            : "allowed";
++        if (reach === "refused") {
++          return yield* relayAuthInvalidError("not_authorized");
++        }
+ 
+         return yield* httpEffect.pipe(
+@@ -379,4 +391,5 @@ export const layerClientAuth = Layer.effect(
+             token,
+           }),
++          Effect.provideService(CliTokenReach.WithoutProof, reach === "without-proof"),
+         );
+       }),
+@@ -562,4 +575,5 @@ export const unlinkEnvironmentRecord = Effect.fn("relay.api.client.unlinkEnviron
+     let deprovisionTarget = yield* managedEndpointProvider.prepareDeprovision(key);
+     const link = yield* links.getForUser(key);
++    if (link !== null && (yield* CliTokenReach.WithoutProof)) return false;
+     // Also with no link: one being made right now already has its tunnel.
+     if (input.linkedAt !== undefined && link?.linkedAt !== input.linkedAt) return false;
+diff --git a/infra/relay/stories/AuthAndLinking.story.ts b/infra/relay/stories/AuthAndLinking.story.ts
+index 88b13c5b88709fa6a2aab2398eb40151f2cc73db..5cd1baf0f4ce97fe3fc67aa2e1292aac5702517a 100644
+--- a/infra/relay/stories/AuthAndLinking.story.ts
++++ b/infra/relay/stories/AuthAndLinking.story.ts
+@@ -38,6 +38,7 @@ describe("Spec: Auth, Linking, DPoP, and Headless Host Enrollment", () => {
+         Story.ok({ environments: [] }),
+ 
++        // The command line's token is known, but may not list: CliTokenReach.story.ts.
+         Story.User.listEnvironments(alice, { auth: "oauth" }),
+-        Story.ok({ environments: [] }),
++        Story.status(401, { reason: "not_authorized" }),
+ 
+         Story.Cloudflare.pauseFor("45 seconds"),
+diff --git a/infra/relay/stories/CliTokenReach.story.ts b/infra/relay/stories/CliTokenReach.story.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..13e6a176b0073603a6b31cccbc992b84758e443a
+--- /dev/null
++++ b/infra/relay/stories/CliTokenReach.story.ts
+@@ -0,0 +1,191 @@
++import { describe, expect, it } from "@effect/vitest";
++import { RelayApi } from "@t3tools/contracts/relay";
++import * as Effect from "effect/Effect";
++
++import * as Story from "../testkit/story/Story.ts";
++
++/** What the command line's account token may call. The computer's part is OwnComputerProof.test.ts. */
++const MAY_CALL = [
++  "createEnvironmentLinkChallenge",
++  "linkEnvironment",
++  "releaseEnvironmentTunnel",
++  "unlinkEnvironment",
++];
++const REFUSED = Story.status(401, { reason: "not_authorized" });
++
++/** The same steps with the command line's token, and with `credential` as the computer's proof. */
++const asCli = (steps: Story.Steps, credential?: () => string): ReadonlyArray<Story.StoryStep> =>
++  [steps].flat().map((step) => ({
++    ...step,
++    summary: `${step.summary} (command line${credential === undefined ? "" : ", with a proof"})`,
++    run: (state) =>
++      step.run(
++        new Proxy(state, {
++          get: (target, key: keyof Story.StoryState) => {
++            if (key === "ensureUser") {
++              return (ref: Story.UserRef) => {
++                const user = target.ensureUser(ref);
++                return { ...user, sessionToken: user.oauthToken };
++              };
++            }
++            if (key === "http" && credential !== undefined) {
++              return (method: string, path: string, init?: RequestInit) =>
++                target.http(method, path, {
++                  ...init,
++                  headers: { ...init?.headers, "x-environment-token": credential() },
++                });
++            }
++            return target[key];
++          },
++        }),
++      ),
++  }));
++
++describe("Spec: what the command line's account token reaches", () => {
++  const story = Story.make({ name: "cli-token-reach", startTime: "2026-12-28T12:00:00.000Z" });
++
++  it.effect("refuses every account route but linking and taking away a computer", () => {
++    const alice = Story.User.ref("user_reach_routes");
++    const endpoints = Object.values(RelayApi.groups.client.endpoints);
++    const refused = endpoints.filter(({ identifier }) => !MAY_CALL.includes(identifier));
++    expect(endpoints).toHaveLength(refused.length + MAY_CALL.length);
++
++    return story(
++      refused.flatMap((endpoint) => [
++        Story.do(`${endpoint.identifier} with the command line's token`, (state) =>
++          Effect.asVoid(
++            state.http(endpoint.method, endpoint.path.replaceAll(/:\w+/g, "any"), {
++              headers: { authorization: `Bearer ${state.ensureUser(alice).oauthToken}` },
++            }),
++          ),
++        ),
++        REFUSED,
++      ]),
++      Story.User.listEnvironments(alice),
++      Story.ok({ environments: [] }),
++    );
++  });
++
++  it.effect("links, and takes away only the computer whose credential it brings", () => {
++    const alice = Story.User.ref("user_reach");
++    const mallory = Story.User.ref("user_reach_other");
++    const own = Story.Host.ref("env-own");
++    const other = Story.Host.ref("env-other");
++    const padded = Story.Host.ref("%20env-other%20");
++    const credentials = { own: "", other: "", sameId: "" };
++    const keep = (name: keyof typeof credentials, host: Story.HostRef) =>
++      Story.do(`keep the credential of ${name}`, (state) =>
++        Effect.sync(() => {
++          credentials[name] = state.getLinkedHost(host).environmentCredential;
++        }),
++      );
++    const takesNeither = (host: Story.HostRef, credential?: () => string) => [
++      ...asCli(Story.User.unlink(alice, host), credential),
++      REFUSED,
++      ...asCli(Story.User.releaseTunnel(alice, host), credential),
++      REFUSED,
++    ];
++    const listed = (...environmentIds: ReadonlyArray<string>) => [
++      Story.User.listEnvironments(alice),
++      Story.response(`lists ${environmentIds.join(", ") || "none"}`, (res) => {
++        const { environments } = res.body as {
++          readonly environments: ReadonlyArray<{ readonly environmentId: string }>;
++        };
++        expect(environments.map((entry) => entry.environmentId).toSorted()).toEqual(environmentIds);
++      }),
++    ];
++
++    const standing = (summary: string, count: number) =>
++      Story.expect(summary, ({ ctx }) => {
++        const tunnels = [...ctx.cloudflare.tunnels.values()];
++        expect(tunnels.filter(({ deletedAt }) => deletedAt === null)).toHaveLength(count);
++      });
++
++    return story(
++      asCli(Story.User.link(alice, own)),
++      keep("own", own),
++      asCli(Story.User.link(alice, other)),
++      keep("other", other),
++      // Another account may link the same public ID with its own key, and gets a valid credential.
++      Story.User.link(mallory, Story.Host.impostorOf(other)),
++      keep("sameId", other),
++
++      takesNeither(own),
++      takesNeither(other),
++      takesNeither(other, () => credentials.own),
++      takesNeither(other, () => credentials.sameId),
++      // The routes trim the ID.
++      takesNeither(padded),
++      takesNeither(padded, () => credentials.own),
++      listed("env-other", "env-own"),
++      standing("no tunnel was deleted", 3),
++
++      asCli(Story.User.releaseTunnel(alice, own), () => credentials.own),
++      Story.ok({ ok: true }),
++      asCli(Story.User.link(alice, own)),
++      keep("own", own),
++
++      // A removal whose tunnel stayed behind is finished without a proof: the link is gone by then.
++      Story.Cloudflare.failTunnelOp("tunnel.delete", { once: true }),
++      asCli(Story.User.unlink(alice, own), () => credentials.own),
++      Story.status(500),
++      standing("the tunnel stayed behind", 3),
++      asCli(Story.User.unlink(alice, own)),
++      Story.ok({ ok: false }),
++      standing("the retry deleted it", 2),
++      listed("env-other"),
++    );
++  });
++
++  it.effect("an unlink without a proof leaves a link that appears while it is answered", () => {
++    const alice = Story.User.ref("user_reach_race");
++    const host = Story.Host.ref("env-race");
++
++    return story(
++      Story.User.link(alice, host),
++      Story.User.unlink(alice, host),
++      Story.ok({ ok: true }),
++      Story.do("link it again right after the token's check finds no link", ({ ctx }) =>
++        Effect.sync(() => {
++          const query = ctx.pg.query.bind(ctx.pg);
++          ctx.pg.query = async (text, ...rest) => {
++            const result = await query<never>(text, ...rest);
++            if (text.startsWith("select") && text.includes('from "relay_environment_links"')) {
++              ctx.pg.query = query;
++              expect(result.rows).toHaveLength(0);
++              await query("update relay_environment_links set revoked_at = null");
++            }
++            return result;
++          };
++        }),
++      ),
++      asCli(Story.User.unlink(alice, host)),
++      Story.ok({ ok: false }),
++      Story.User.listEnvironments(alice),
++      Story.ok({ environments: [{ environmentId: "env-race" }] }),
++    );
++  });
++
++  it.effect("a credential the relay still remembers does not take away the next computer", () => {
++    const alice = Story.User.ref("user_reach_replaced");
++    const first = Story.Host.ref("env-replaced");
++    const next = Story.Host.impostorOf(first);
++    let old = "";
++
++    return story(
++      Story.User.link(alice, first),
++      Story.Host.wakeHooks(first),
++      Story.do("keep its credential, which the relay now remembers", (state) =>
++        Effect.sync(() => {
++          old = state.getLinkedHost(first).environmentCredential;
++        }),
++      ),
++      // Within the 30 seconds for which an accepted credential is remembered.
++      Story.User.unlink(alice, first),
++      Story.ok({ ok: true }),
++      Story.User.link(alice, next),
++      asCli(Story.User.unlink(alice, next), () => old),
++      REFUSED,
++    );
++  });
++});

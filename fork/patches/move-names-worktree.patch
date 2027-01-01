@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 14:45:45 +0000
+Subject: [PATCH] web: "Move to project" says when a thread leaves its worktree
+
+Intent: a thread that works in a worktree goes on in the main folder of the project it is moved to, with the same access, and its worktree stays behind with what was not committed. The window said only "Files don't move". For such a thread it now adds "The thread leaves its worktree." A plain folder of a thread's own has no branch, and nothing is added.
+
+Not covered: moved back, the thread does not return to its worktree.
+
+Kind: temporary. Goes when upstream says so, or takes the worktree along.
+
+Upstream: none known.
+
+Check: apps/web/src/components/chat/ThreadProjectPicker.browser.test.tsx, in the whole app.
+
+Fork-Patch: move-names-worktree.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/components/chat/ThreadProjectPicker.browser.test.tsx b/apps/web/src/components/chat/ThreadProjectPicker.browser.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..ac2fd1a565ec09511f352f165983fe45948a6449
+--- /dev/null
++++ b/apps/web/src/components/chat/ThreadProjectPicker.browser.test.tsx
+@@ -0,0 +1,48 @@
++import { scopeThreadRef } from "@t3tools/client-runtime/environment";
++import type * as Context from "effect/Context";
++import { expect, it, vi } from "vite-plus/test";
++import { page } from "vite-plus/test/browser";
++
++// Loads the lazy chat route before the test's own time starts.
++import "~/components/ChatView";
++import "~/index.css";
++import { openThreadWorkspaceDialog } from "~/state/threadWorkspace";
++import {
++  ENVIRONMENT_ID,
++  installFakeEnvironment,
++  threadWithHistory,
++  type FakeDriver,
++} from "../../../test/fakeEnvironment";
++import { openApp } from "../../../test/openApp";
++
++// The socket is the only fake layer, as in upstream's own tests of the whole app.
++// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- the fake environment is reached only so.
++vi.mock("../../../../../packages/client-runtime/src/connection/driver.ts", async (original) => {
++  const [actual, { fakeDriver }, Layer] = await Promise.all([
++    original<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
++    import("../../../test/fakeEnvironment"),
++    import("effect/Layer"),
++  ]);
++  return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
++});
++
++it.each([
++  [
++    "a worktree",
++    { worktreePath: "/worktrees/project/feature" },
++    "Files don't move. The thread leaves its worktree.",
++  ],
++  ["a plain folder", { worktreePath: "/scratch/moved", branch: null }, "Files don't move"],
++  ["the project folder", {}, "Files don't move"],
++] as const)(
++  "moving a thread that works in %s says what stays behind",
++  async (_name, place, text) => {
++    const thread = { ...threadWithHistory("moved", 1), ...place };
++    await page.viewport(1400, 900);
++    using _environment = installFakeEnvironment([thread]);
++    await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
++    await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
++    openThreadWorkspaceDialog(scopeThreadRef(ENVIRONMENT_ID, thread.id), "project");
++    await expect.element(page.getByText(text, { exact: true })).toBeVisible();
++  },
++);
+diff --git a/apps/web/src/components/chat/ThreadProjectPicker.tsx b/apps/web/src/components/chat/ThreadProjectPicker.tsx
+index 544becb0f686e9da489f3c089a97fd8af08ae4fb..82f0da911ed9b2af198a2950019097c9ad493096 100644
+--- a/apps/web/src/components/chat/ThreadProjectPicker.tsx
++++ b/apps/web/src/components/chat/ThreadProjectPicker.tsx
+@@ -13,3 +13,3 @@ import { useOrderWhileOpen } from "../../hooks/useOrderWhileOpen";
+ import { reportProjectFailure, useProjectPin } from "../../hooks/useProjectGroupUpdate";
+-import { readProject, useProject } from "../../state/entities";
++import { readProject, readThreadShell, useProject } from "../../state/entities";
+ import { projectEnvironment } from "../../state/projects";
+@@ -141,3 +141,8 @@ export function ThreadProjectPicker(props: {
+             <span className="text-muted-foreground text-xs">
+-              <T>Files don't move</T>
++              {/* A folder without a branch is a plain one of its own, not a worktree. */}
++              {shell?.worktreePath && readThreadShell(thread)?.branch ? (
++                <T>Files don't move. The thread leaves its worktree.</T>
++              ) : (
++                <T>Files don't move</T>
++              )}
+             </span>
+diff --git a/apps/web/test/fakeEnvironment.ts b/apps/web/test/fakeEnvironment.ts
+index 540d198704fb69ff4e1dfa9898db0137c0d16e07..093b4f92ee24205b0cf4e0e9a8da162aadfebc12 100644
+--- a/apps/web/test/fakeEnvironment.ts
++++ b/apps/web/test/fakeEnvironment.ts
+@@ -251,2 +251,5 @@ export interface FakeThread {
+   readonly title: string;
++  readonly worktreePath?: string;
++  /** Defaults to main. Null is a plain folder's. */
++  readonly branch?: null;
+   /** The request of `runtimeRequests` that the sidebar and a parent thread hear about. */
+@@ -312,4 +315,4 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
+     interactionMode: "default",
+-    branch: "main",
+-    worktreePath: null,
++    branch: thread.branch === undefined ? "main" : null,
++    worktreePath: thread.worktreePath ?? null,
+     activeProviderThreadId: thread.providerThreads?.[0]?.id ?? null,

@@ -1,0 +1,252 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 19:41:13 +0000
+Subject: [PATCH] web: "Restore device defaults" says what it resets for all
+ devices
+
+Intent: The button speaks of this device, but 18 of the settings it resets are kept by the connected computers, for every device that uses them, and the text of "Thread title instructions" is deleted for good. The question listed the names only. It now says which of them are reset on the computers too, and that the text will be deleted. It looks at every connected computer the restore writes to, not only at the one whose settings the page shows. What the button resets is unchanged, and a restore of this device's own settings gets upstream's question.
+
+Kind: temporary. Goes when upstream's question says it, or its button leaves the computers' settings alone.
+
+Upstream: #41824, #69785, #64854 (closed).
+
+Check: apps/web/src/components/settings/restoreReach.browser.test.tsx, in the whole app; its first two tests fail with upstream's question.
+Fork-Patch: restore-says-reach.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/components/settings/SettingsPanels.tsx b/apps/web/src/components/settings/SettingsPanels.tsx
+index c9b4afbb1085f3fdb0f91d9392bb53c9309c1bfc..9e9ea8a5184373c82d8d6b1a157ae2628fd56c31 100644
+--- a/apps/web/src/components/settings/SettingsPanels.tsx
++++ b/apps/web/src/components/settings/SettingsPanels.tsx
+@@ -75,4 +75,5 @@ import { useOptionalSettingsScope, useSettingsScope } from "./SettingsScopeConte
+ import { localSidebarRowLayoutSetAt } from "../../hooks/useDefaultTheme";
+ import { ProjectDefaultsSettings } from "./ProjectDefaultsSettings";
++import { restoreReachLines } from "./restoreReach";
+ import { ThreadTitleInstructionsSettings } from "./ThreadTitleInstructionsSettings";
+ import { SnoozePresetsRow, sameSnoozePresets } from "./SnoozePresetsSettings";
+@@ -483,4 +484,5 @@ export function useSettingsRestore(onRestored?: () => void) {
+   } = useTheme();
+   const settings = useScopedSettings();
++  const { scope, targets } = useSettingsScope();
+   const updateSettings = useUpdateScopedSettings();
+ 
+@@ -687,4 +689,5 @@ export function useSettingsRestore(onRestored?: () => void) {
+         gt`Restore default settings?`,
+         gt`This will reset: ${{ settings: changedSettingLabels.join(", ") }}.`,
++        ...restoreReachLines(targets, scope, messages),
+       ].join("\n"),
+       { variant: "destructive" },
+diff --git a/apps/web/src/components/settings/restoreReach.browser.test.tsx b/apps/web/src/components/settings/restoreReach.browser.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..d4b1781238a571eba35419b6bcfcefcbbdd52bd1
+--- /dev/null
++++ b/apps/web/src/components/settings/restoreReach.browser.test.tsx
+@@ -0,0 +1,137 @@
++import {
++  BearerConnectionCredential,
++  BearerConnectionProfile,
++  BearerConnectionRegistration,
++  BearerConnectionTarget,
++} from "@t3tools/client-runtime/connection";
++import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
++import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
++import type * as Context from "effect/Context";
++import * as Effect from "effect/Effect";
++import * as Stream from "effect/Stream";
++import { expect, it, vi } from "vite-plus/test";
++import { page, userEvent } from "vite-plus/test/browser";
++
++// Loads the lazy settings page before the test's own time starts.
++import "~/components/settings/SettingsPanels";
++import "~/index.css";
++import { environmentCatalog } from "~/connection/catalog";
++import { __setClientSettingsForTests, getClientSettings } from "~/hooks/useSettings";
++import { appAtomRegistry } from "~/rpc/atomRegistry";
++import { readEnvironment } from "~/state/environments";
++import { installFakeEnvironment, type FakeDriver } from "../../../test/fakeEnvironment";
++import { openApp } from "../../../test/openApp";
++
++// The socket is the only fake layer, as in upstream's own tests of the whole app.
++// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- the fake environment is reached only so.
++vi.mock("../../../../../packages/client-runtime/src/connection/driver.ts", async (original) => {
++  const [actual, { fakeDriver }, Layer] = await Promise.all([
++    original<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
++    import("../../../test/fakeEnvironment"),
++    import("effect/Layer"),
++  ]);
++  // The second computer has a text of its own.
++  const connect: FakeDriver["connect"] = (entry) =>
++    fakeDriver.connect(entry).pipe(
++      Effect.map((lease) => {
++        if (entry.target.environmentId !== "environment-laptop") return lease;
++        const { initialConfig } = lease.session;
++        const own = initialConfig.pipe(
++          Effect.map((config) => ({
++            ...config,
++            settings: { ...config.settings, threadTitleInstructions: "Start with the ticket." },
++          })),
++        );
++        const subscribeServerConfig = () =>
++          Stream.fromEffect(Effect.orDie(own)).pipe(
++            Stream.map((config) => ({ version: 1 as const, type: "snapshot" as const, config })),
++            Stream.concat(Stream.never),
++          );
++        return {
++          ...lease,
++          session: { ...lease.session, initialConfig: own, subscribeServerConfig },
++        };
++      }),
++    );
++  return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, { ...fakeDriver, connect }) };
++});
++
++async function addLaptop() {
++  const environmentId = EnvironmentId.make("environment-laptop");
++  const named = { environmentId, label: "laptop", connectionId: "bearer:laptop" };
++  await runAtomCommand(
++    appAtomRegistry,
++    environmentCatalog.register,
++    new BearerConnectionRegistration({
++      target: new BearerConnectionTarget(named),
++      profile: new BearerConnectionProfile({
++        ...named,
++        httpBaseUrl: "http://laptop.test",
++        wsBaseUrl: "ws://laptop.test",
++      }),
++      credential: new BearerConnectionCredential({ token: "token" }),
++    }),
++  );
++  await vi.waitFor(() =>
++    expect(
++      readEnvironment(environmentId)?.serverConfig?.settings.threadTitleInstructions,
++    ).toBeTruthy(),
++  );
++  return async () => {
++    await runAtomCommand(appAtomRegistry, environmentCatalog.remove, environmentId);
++  };
++}
++
++async function askToRestore(settings: Record<string, unknown>, laptop = false) {
++  const cleanup = new AsyncDisposableStack();
++  cleanup.use(installFakeEnvironment([], { settings }));
++  cleanup.use(
++    await openApp("/settings/general", () => {
++      const device = getClientSettings();
++      __setClientSettingsForTests({ ...device, wordWrap: !device.wordWrap });
++    }),
++  );
++  if (laptop) cleanup.defer(await addLaptop());
++  await userEvent.click(page.getByRole("button", { name: "Restore device defaults" }));
++  const question = page.getByRole("alertdialog");
++  await expect.element(question).toBeVisible();
++  // An open question would lie over the page of the next test.
++  cleanup.defer(async () => {
++    await userEvent.click(question.getByRole("button", { name: "Cancel" }));
++    await expect.element(question).not.toBeInTheDocument();
++  });
++  return { cleanup, question };
++}
++
++it("says what a restore resets for all devices, and that a text goes", async () => {
++  const { cleanup, question } = await askToRestore({
++    defaultThreadEnvMode: "worktree",
++    threadTitleInstructions: "Start with the ticket.",
++  });
++  await using _cleanup = cleanup;
++  await expect.element(question).toMatchTextContent(/Word wrap/);
++  await expect
++    .element(question)
++    .toMatchTextContent(
++      /Reset on the connected computers too, for all your devices: New thread mode, Thread title instructions/,
++    );
++  await expect
++    .element(question)
++    .toMatchTextContent(/Your text in “Thread title instructions” will be deleted\./);
++});
++
++it("names what another connected computer loses, which the page does not show", async () => {
++  const { cleanup, question } = await askToRestore({ defaultThreadEnvMode: "worktree" }, true);
++  await using _cleanup = cleanup;
++  await expect
++    .element(question)
++    .toMatchTextContent(/for all your devices: New thread mode, Thread title instructions/);
++  await expect.element(question).toMatchTextContent(/will be deleted\./);
++});
++
++it("says nothing more when only this device's settings change", async () => {
++  const { cleanup, question } = await askToRestore({});
++  await using _cleanup = cleanup;
++  await expect.element(question).toMatchTextContent(/Word wrap/);
++  await expect.element(question).not.toMatchTextContent(/connected computers/);
++});
+diff --git a/apps/web/src/components/settings/restoreReach.ts b/apps/web/src/components/settings/restoreReach.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..77057035524fca62aa32be10199c02eab653a56d
+--- /dev/null
++++ b/apps/web/src/components/settings/restoreReach.ts
+@@ -0,0 +1,65 @@
++import { DEFAULT_UNIFIED_SETTINGS, type ServerSettings } from "@t3tools/contracts/settings";
++import * as Equal from "effect/Equal";
++import { type M, msg } from "gt-react";
++
++import type { ScopedSettingsTarget } from "./scopedSettings";
++import { hasChangedBackgroundActivitySettings } from "./SettingsPanels.logic";
++import type { ResolvedSettingsScope } from "./settingsScope";
++import { sameSnoozePresets } from "./SnoozePresetsSettings";
++
++type IsChanged = (settings: ServerSettings) => boolean;
++
++const changed =
++  (key: keyof ServerSettings): IsChanged =>
++  (settings) =>
++    !Equal.equals(settings[key] ?? null, DEFAULT_UNIFIED_SETTINGS[key] ?? null);
++
++/** The settings among the restored ones that a computer keeps, for every device that uses it. */
++const KEPT_BY_COMPUTER: ReadonlyArray<readonly [label: string, isChanged: IsChanged]> = [
++  [msg("Auto-settle inactive threads"), changed("sidebarAutoSettleAfterDays")],
++  [msg("Keep threads with a PR"), changed("sidebarAutoSettleKeepPullRequests")],
++  [msg("Auto-settle merged threads"), changed("sidebarAutoSettleOnMerge")],
++  [msg("Resume after usage limits"), changed("autoResumeLimitedThreads")],
++  [msg("Snooze until limits reset"), changed("snoozeLimitedThreads")],
++  [
++    msg("Snooze options"),
++    ({ snoozePresets }) =>
++      !sameSnoozePresets(snoozePresets, DEFAULT_UNIFIED_SETTINGS.snoozePresets),
++  ],
++  [msg("Response streaming"), changed("responseStreamingMode")],
++  [msg("Provider update checks"), changed("enableProviderUpdateChecks")],
++  [msg("Continue threads after restarts"), changed("continueThreadsAfterServerUpdate")],
++  [msg("Background activity"), hasChangedBackgroundActivitySettings],
++  [msg("Keep awake while agents work"), changed("keepAwakeWhileAgentsWork")],
++  [msg("New thread mode"), changed("defaultThreadEnvMode")],
++  [msg("New worktrees start from remote"), changed("newWorktreesStartFromOrigin")],
++  [msg("Add project base directory"), changed("addProjectBaseDirectory")],
++  [msg("Clone into host folders"), changed("ghqCloneLayout")],
++  [msg("Text generation model"), changed("textGenerationModelSelection")],
++  [msg("Thread title instructions"), changed("threadTitleInstructions")],
++  [msg("Agent browser access"), changed("enableAgentBrowserAccess")],
++];
++
++/**
++ * What "Restore device defaults" does beyond this device, as lines for its question. The page shows
++ * one computer's settings, and the restore writes to every one in `targets`.
++ */
++export function restoreReachLines(
++  targets: ReadonlyArray<Pick<ScopedSettingsTarget, "settings">>,
++  scope: Pick<ResolvedSettingsScope, "kind">,
++  m: M,
++): string[] {
++  // A project has no such settings of its own, and the restore leaves the computer's alone there.
++  if (scope.kind !== "all" && scope.kind !== "environment") return [];
++  const reset = KEPT_BY_COMPUTER.filter(([, isChanged]) =>
++    targets.some(({ settings }) => isChanged(settings)),
++  );
++  if (reset.length === 0) return [];
++  const labels = reset.map(([label]) => m(label)).join(", ");
++  return [
++    `${m(msg("Reset on the connected computers too, for all your devices:"))} ${labels}`,
++    ...(targets.some(({ settings }) => settings.threadTitleInstructions !== "")
++      ? [m(msg("Your text in “Thread title instructions” will be deleted."))]
++      : []),
++  ];
++}

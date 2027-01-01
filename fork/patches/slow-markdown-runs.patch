@@ -1,0 +1,2367 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 05:30:39 -0600
+Subject: [PATCH] fix(mobile): draw long runs of signs in a comment at once
+
+Intent: A pull request comment, or a message, with an address and thousands of dots or brackets after it, with thousands of `.`, `+`, `-`, `_`, `>` or `- `, or with thousands of `<!--` that never close, held up the phone for seconds to minutes, and some ended in an error. Now it is drawn at once, the same as before. Quotes and lists are drawn up to a hundred inside each other; the signs of further ones are shown as text.
+
+Emphasis and pictures are drawn up to a hundred inside each other; further signs are shown as text.
+
+Kind: temporary. Goes when upstream or the Markdown packages read such runs once, and the phone's native reader limits how deep quotes and lists go.
+
+Upstream: none known.
+
+Check: apps/mobile/src/lib/nativeMarkdown.longRuns.test.ts
+
+Fork-Patch: slow-markdown-runs.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/mobile/src/lib/markdownNesting.ts b/apps/mobile/src/lib/markdownNesting.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..08e2a729c9029abb464a456b3928f3d8ba5de1e3
+--- /dev/null
++++ b/apps/mobile/src/lib/markdownNesting.ts
+@@ -0,0 +1,174 @@
++import remarkGfm from "remark-gfm";
++import remarkParse from "remark-parse";
++import { unified } from "unified";
++
++import type { MarkdownNode } from "./markdownDocument";
++
++// As many quotes and lists inside each other as our own reader of Markdown opens
++// (`maxContainers` in patches/micromark@4.0.2.patch).
++const MAX_CONTAINERS = 100;
++const CONTAINERS = new Set(["blockquote", "listItem", "footnoteDefinition"]);
++// What may go on over several lines in which a reader without a limit would find a further quote or list.
++const TEXT_BLOCKS = new Set(["paragraph", "heading", "table", "definition"]);
++const MARKER = String.raw`(?:>|(?:[-+*]|\d{1,9}[.)])(?=[ \t]))`;
++// The innermost of a hundred has all others before it on its line, as a marker or as its indent,
++// where a tab stands for two lists at most.
++const MAY_BE_TOO_DEEP = new RegExp(
++  String.raw`^(?=[ \t]*${MARKER})[ \t>*+\-.)\d]{${MAX_CONTAINERS / 2},}`,
++  "m",
++);
++// Up to where the backslash goes: before the sign, which in a numbered marker follows the number.
++const TO_SIGN = /(?=>|[-+*](?:\s|$))|\d{1,9}(?=[.)](?:\s|$))/y;
++const LINE_END = /\r\n?|\n/g;
++// Emphasis, strong and strikethrough inside each other, of which as many are kept.
++const MARKS = new Set(["emphasis", "strong", "delete"]);
++const MAX_MARKS = 100;
++// Past what our own reader pairs in one paragraph (`maxPairs`, and `maxLabels` for pictures, in
++// patches/micromark-core-commonmark@2.0.3.patch) signs stay text, which one without a limit pairs.
++const MAX_LOOSE_SIGNS = 200;
++const PROSE = new Set(["paragraph", "heading", "tableCell"]);
++// Words between two equal runs of signs, with nothing that could keep the two apart, hold nothing deeper.
++const PAIR = String.raw`(?<![^ \t\r\n])(\*{1,3}|_{1,3}|~~?)(?!\s)(?:(?!\/\/|www\.)[^*_~\x60[\]<>|\\\r\n])+(?<!\s)\1(?=[ \t\r\n\p{P}\p{S}]|$)(?![*_~])`;
++const PAIR_SIGNS_OR_BLANK_LINE = new RegExp(
++  String.raw`${PAIR}|([*_~])\2*|!\[|\]|(\r\n|\r(?!\n)|\n)[ \t]*(?=[\r\n])`,
++  "gu",
++);
++const SIGNS_OR_ESCAPE = /([*_~])\1*|!\[|\]|\\[\s\S]/g;
++// What neither these nor the letters hold may be either for another reader, which counts as well.
++const SPACE = /[ \t\r\n]/;
++const PUNCTUATION = /[\p{P}\p{S}]/u;
++const LETTER = /[\p{L}\p{N}]/u;
++const parser = unified().use(remarkParse).use(remarkGfm);
++
++/**
++ * Counts the signs that may open and that may close emphasis, by the characters beside each run of
++ * them, and the brackets that may open and close a picture.
++ */
++function signCounter(markdown: string) {
++  let open = 0;
++  let close = 0;
++  let pictures = 0;
++  let brackets = 0;
++  return {
++    add: (start: number, end: number) => {
++      if (markdown[start] === "!") pictures++;
++      else if (markdown[start] === "]") brackets++;
++      if (!/[*_~]/.test(markdown[start]!)) return;
++      const pair = markdown.codePointAt(start - 2) ?? 0;
++      const before = pair > 0xffff ? String.fromCodePoint(pair) : (markdown[start - 1] ?? " ");
++      const after = String.fromCodePoint(markdown.codePointAt(end) ?? 32);
++      const opens = !SPACE.test(after) && (!PUNCTUATION.test(after) || !LETTER.test(before));
++      const closes = !SPACE.test(before) && (!PUNCTUATION.test(before) || !LETTER.test(after));
++      // Not the `_` inside a word.
++      const isUnderscore = markdown[start] === "_";
++      if (opens && !(isUnderscore && closes && LETTER.test(before))) open += end - start;
++      if (closes && !(isUnderscore && opens && LETTER.test(after))) close += end - start;
++    },
++    areTooMany: () =>
++      Math.min(open, close) > MAX_LOOSE_SIGNS || Math.min(pictures, brackets) > MAX_LOOSE_SIGNS,
++  };
++}
++
++/** Whether a paragraph, which ends at a blank line at the latest, has signs enough to go too deep. */
++function mayHoldTooManyMarks(markdown: string): boolean {
++  let signs = signCounter(markdown);
++  for (const match of markdown.matchAll(PAIR_SIGNS_OR_BLANK_LINE)) {
++    if (match[1]) continue;
++    if (match[3]) signs = signCounter(markdown);
++    else {
++      signs.add(match.index, match.index + match[0].length);
++      if (signs.areTooMany()) return true;
++    }
++  }
++  return false;
++}
++
++/**
++ * Escapes the first marker past the deepest quote or list, on each line in there, and the signs of
++ * emphasis and pictures past the deepest. The native renderer sets no limit of its own, and draws what is inside
++ * by calling itself: a comment of thousands of `>` or `*` would take all of its stack.
++ */
++export function markdownWithBoundedNesting(markdown: string): string {
++  if (!MAY_BE_TOO_DEEP.test(markdown) && !mayHoldTooManyMarks(markdown)) return markdown;
++  const base = markdown.startsWith("\uFEFF") ? 1 : 0;
++  const escapes = new Set<number>();
++  const escapeAt = (at: number) => {
++    TO_SIGN.lastIndex = at;
++    if (TO_SIGN.test(markdown)) escapes.add(TO_SIGN.lastIndex);
++  };
++  const escapeLines = (node: MarkdownNode, quotes: number) => {
++    let at = base + node.position!.start.offset!;
++    let end = base + node.position!.end.offset!;
++    // Not the line under a heading, which may be a `-`.
++    if (node.type === "heading") while (end > at && !/[\r\n]/.test(markdown[end - 1]!)) end--;
++    escapeAt(at);
++    // Of a later line only the signs of the quotes around it are not text.
++    const prefix = new RegExp(String.raw`[ \t]*(?:>[ \t]*){0,${quotes}}`, "y");
++    for (LINE_END.lastIndex = at; LINE_END.test(markdown); LINE_END.lastIndex = at) {
++      at = LINE_END.lastIndex;
++      if (at >= end) break;
++      prefix.lastIndex = at;
++      prefix.test(markdown);
++      escapeAt(prefix.lastIndex);
++    }
++  };
++  const escapeMarks = (block: MarkdownNode) => {
++    const found: number[] = [];
++    const signs = signCounter(markdown);
++    let isTooDeep = false;
++    const collect = (start: number, end: number, isPicture = false) => {
++      for (const match of markdown.slice(start, end).matchAll(SIGNS_OR_ESCAPE)) {
++        const at = start + match.index;
++        if (match[0].startsWith("\\") || (isPicture && !match[1])) continue;
++        signs.add(at, at + match[0].length);
++        // Before the bracket: a backslash before the `!` would leave a link.
++        if (match[0] === "![") found.push(at + 1);
++        if (!match[1]) continue;
++        for (let index = 0; index < match[0].length; index++) found.push(at + index);
++      }
++    };
++    const visit = (node: MarkdownNode, depth: number) => {
++      if (node.type === "inlineCode" || !node.position) return;
++      const start = base + node.position.start.offset!;
++      const end = base + node.position.end.offset!;
++      if (!("children" in node)) {
++        collect(start, end, node.type === "image" || node.type === "imageReference");
++        return;
++      }
++      // An address in `<…>`, where no sign is one and a backslash would be a part of it.
++      if (node.type === "link" && markdown[start] === "<") return;
++      const inside = MARKS.has(node.type) ? depth + 1 : depth;
++      const first = node.children[0]?.position;
++      const last = node.children.at(-1)?.position;
++      if (inside > depth && inside > MAX_MARKS && first && last) {
++        isTooDeep = true;
++        collect(start, base + first.start.offset!);
++        collect(base + last.end.offset!, end);
++      }
++      for (const child of node.children) visit(child, inside);
++    };
++    visit(block, 0);
++    if (isTooDeep || signs.areTooMany()) for (const at of found) escapes.add(at);
++  };
++  const visit = (node: MarkdownNode, depth: number, quotes: number) => {
++    if (depth >= MAX_CONTAINERS && TEXT_BLOCKS.has(node.type) && node.position) {
++      escapeLines(node, quotes);
++    }
++    if (PROSE.has(node.type)) {
++      escapeMarks(node);
++      return;
++    }
++    if (!("children" in node)) return;
++    const inside = CONTAINERS.has(node.type) ? depth + 1 : depth;
++    const around = node.type === "blockquote" ? quotes + 1 : quotes;
++    for (const child of node.children) visit(child, inside, around);
++  };
++  visit(parser.parse(markdown), 0, 0);
++  let bounded = "";
++  let from = 0;
++  for (const at of [...escapes].sort((left, right) => left - right)) {
++    bounded += `${markdown.slice(from, at)}\\`;
++    from = at;
++  }
++  return bounded + markdown.slice(from);
++}
+diff --git a/apps/mobile/src/lib/nativeMarkdown.longRuns.test.ts b/apps/mobile/src/lib/nativeMarkdown.longRuns.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..20853049833ea7fb61a1c8a096b3dfc41c3db318
+--- /dev/null
++++ b/apps/mobile/src/lib/nativeMarkdown.longRuns.test.ts
+@@ -0,0 +1,199 @@
++import { describe, expect, it } from "vite-plus/test";
++
++import { nativePullRequestMarkdown } from "../features/pull-requests/pullRequestAutolinks";
++import { parseMarkdownDocument, type MarkdownNode } from "./markdownDocument";
++import { nativeMarkdown } from "./nativeMarkdownStream";
++
++/** What a comment on a pull request goes through before the native renderer draws it. */
++const drawn = (comment: string) =>
++  nativeMarkdown(nativePullRequestMarkdown(comment, () => [], true).markdown, {
++    fileLink: undefined,
++    math: false,
++  }).markdown;
++
++const urls = (node: MarkdownNode): string[] =>
++  node.type === "link" ? [node.url] : "children" in node ? node.children.flatMap(urls) : [];
++const linked = (comment: string) => urls(parseMarkdownDocument(comment));
++
++const run = (piece: string, length = 200_000) => piece.repeat(length / piece.length);
++
++describe("addresses", () => {
++  it("ends an address before its last signs only", () => {
++    expect(linked("https://a.com/b..c). x")).toEqual(["https://a.com/b..c"]);
++    expect(linked("https://a.com/(b)_c&amp;. www.a_b.c.de..")).toEqual([
++      "https://a.com/(b)_c",
++      "http://www.a_b.c.de",
++    ]);
++    expect(linked("www.a._b.c www.x_.y.z /a.b@c.de a@b.c1@d.ef")).toEqual([
++      "http://www.x_.y.z",
++      "mailto:b@c.de",
++      "mailto:b.c1@d.ef",
++    ]);
++    expect(linked("[www.a.b] www.c.d")).toEqual(["http://www.a.b", "http://www.c.d"]);
++  });
++
++  // Anyone who may comment can write these. Long enough that reading the run again from each of its
++  // signs would not finish.
++  it.each([".", ")", "_", "*", "]", "~", ":", "&a;"])(
++    "draws an address and a long run of %s",
++    (sign) => {
++      const comment = `https://a.com/a${run(sign)}x`;
++      expect(drawn(comment)).toBe(`<${comment}>`);
++    },
++  );
++
++  it("draws dots in the name of an address", () => {
++    const comment = `https://a${run(".")}x`;
++    expect(drawn(comment)).toBe(`<${comment}>`);
++  });
++
++  it.each([
++    ["names with an underscore", run("www._")],
++    ["dots in a bracket", `[https://a.com/${run(".")}x`],
++    ["dots before an @", `/${run("a.", 800_000)}@b.c1`],
++  ])("draws %s", (_name, comment) => {
++    expect(drawn(comment)).toBe(comment);
++  });
++});
++
++describe("long runs of one sign", () => {
++  it.each([".", "+", "-", "_", "a."])("draws %s", (sign) => {
++    const comment = `${run(sign, 600_000)}x`;
++    expect(drawn(comment)).toBe(comment);
++  });
++
++  it.each(["<!--", "<?", "<!a", "<![CDATA["])("draws %s inside a line, never closed", (opening) => {
++    const comment = `a${run(opening)}`;
++    expect(drawn(comment)).toBe(comment);
++    expect(drawn(`a <?b?> <!c> ${opening}`)).toBe(`a <?b?> <!c> ${opening}`);
++  });
++
++  it("draws a code span of many short lines", () => {
++    const code = run(" x\n", 900_000);
++    const paragraph = parseMarkdownDocument(`\`${code}z\``).children[0]!;
++    expect("children" in paragraph && paragraph.children).toMatchObject([
++      { type: "inlineCode", value: `${code}z` },
++    ]);
++  });
++
++  it("draws many short lines after a list item", () => {
++    const lines = `- a\n${run("a\n", 130_000)}b`;
++    const list = parseMarkdownDocument(lines).children;
++    expect(list).toMatchObject([{ type: "list", position: { end: { offset: lines.length } } }]);
++  });
++});
++
++describe("emphasis inside emphasis", () => {
++  it("keeps a hundred", () => {
++    const comment = "*a ".repeat(100) + "a*".repeat(100);
++    expect(drawn(comment)).toBe(comment);
++  });
++
++  // Our own reader pairs 500 in a paragraph, from the inside. Of these the outer hundred are kept.
++  it.each(["*", "_"])("draws two long runs of %s, and the signs past a hundred as text", (sign) => {
++    const text = (count: number) => `\\${sign}`.repeat(count);
++    const kept = sign.repeat(200);
++    const long = sign.repeat(100_000);
++    expect(drawn(`${long}x${long}`)).toBe(
++      `${text(99_000)}${kept}${text(800)}x${text(800)}${kept}${text(99_000)}`,
++    );
++  });
++
++  it.each([
++    ["in a line", "", ""],
++    ["in a link", "[", "](b)"],
++    ["in a picture", "![", "](b)"],
++  ])("draws tens of thousands %s as text", (_name, before, after) => {
++    for (const [open, close] of [
++      ["*a ", "a*"],
++      ["~~a ", "a~~"],
++    ] as const) {
++      const comment = open.repeat(30_000) + close.repeat(30_000);
++      const text = comment.replaceAll(/[*~]/g, "\\$&");
++      expect(drawn(before + comment + after)).toBe(before + text + after);
++    }
++  });
++
++  // Outside the basic plane a character is two units long, of which one alone is no punctuation.
++  it.each(["😀", "\u{10100}"])("counts the signs beside %s", (character) => {
++    const comment = `${character}_a `.repeat(10_000) + `b_${character} `.repeat(10_000);
++    expect(drawn(`${comment}c`)).toBe(`${comment.replaceAll("_", "\\_")}c`);
++  });
++});
++
++describe("pictures inside pictures", () => {
++  it("keeps a hundred", () => {
++    const comment = `${"![".repeat(100)}x${"](b)".repeat(100)}`;
++    expect(drawn(comment)).toBe(comment);
++  });
++
++  it("shows what is around these as text", () => {
++    const ends = `x${"](b)".repeat(20_000)}`;
++    expect(drawn("![".repeat(20_000) + ends)).toBe("!\\[".repeat(19_900) + "![".repeat(100) + ends);
++  });
++
++  // With and without a definition and a footnote, for which each label around another is read.
++  it.each(["", "\n\n[q]: c\n\n[^q]: d"])(
++    "shows those without an address as text, before %j",
++    (after) => {
++      const ends = `x${"]".repeat(66_000)}${after}`;
++      expect(drawn("![".repeat(66_000) + ends)).toBe("!\\[".repeat(66_000) + ends);
++    },
++  );
++});
++
++describe("links inside links", () => {
++  it("draws the innermost, and the others as text", () => {
++    const comment = `${"[".repeat(40_000)}x${"](b)".repeat(40_000)}`;
++    expect(linked(comment)).toEqual(["b"]);
++    expect(drawn(comment)).toBe(comment);
++  });
++});
++
++describe("quotes and lists inside each other", () => {
++  it("keeps a hundred", () => {
++    const comment = `${"> ".repeat(100)}*x*`;
++    expect(drawn(comment)).toBe(comment);
++    expect(drawn(`\`\`\`\n${">".repeat(200)}\n\`\`\``)).toBe(`\`\`\`\n${">".repeat(200)}\n\`\`\``);
++  });
++
++  it.each([
++    [">", ">"],
++    ["> ", ">"],
++    ["- ", "-"],
++    ["+ ", "+"],
++    ["> - ", ">"],
++  ])("shows the markers of %j after that as text", (piece, sign) => {
++    const comment = `${run(piece)}x`;
++    const kept = piece.repeat(100 / (piece.length > 2 ? 2 : 1)).length;
++    expect(comment.slice(kept)).toMatch(new RegExp(`^[${sign}]`));
++    expect(drawn(comment)).toBe(`${comment.slice(0, kept)}\\${comment.slice(kept)}`);
++  });
++
++  it("escapes a number's own sign, and each line of the paragraph", () => {
++    expect(drawn(`${"1. ".repeat(101)}x`)).toBe(`${"1. ".repeat(100)}1\\. x`);
++    const line = ">".repeat(101);
++    expect(drawn(`${line}a\n${line}b`)).toBe(`${">".repeat(100)}\\>a\n${">".repeat(100)}\\>b`);
++  });
++
++  it.each(["\n", "\r", "\r\n"])("finds the lines of a paragraph that end with %j", (end) => {
++    const quotes = ">".repeat(100);
++    expect(drawn(`${quotes}a${end}${quotes}> b`)).toBe(`${quotes}a${end}${quotes}\\> b`);
++    expect(drawn(`${quotes}a${end}${quotes}-`)).toBe(`${quotes}a${end}${quotes}-`);
++  });
++
++  it("escapes a sign at the end of a line, and in the title of a link's address", () => {
++    const quotes = "> ".repeat(100);
++    expect(drawn(`${quotes}-`)).toBe(`${quotes}\\-`);
++    expect(drawn(`${quotes}[a]: b "c\n${quotes}> d"`)).toBe(`${quotes}[a]: b "c\n${quotes}\\> d"`);
++  });
++
++  it("escapes what goes deeper by its indent on later lines", () => {
++    const first = `${"- ".repeat(90)}a`;
++    const second = `${" ".repeat(180)}${"- ".repeat(10)}`;
++    const third = " ".repeat(200);
++    expect(drawn(`${first}\n\n${second}- b\n${third}- c`)).toBe(
++      `${first}\n\n${second}\\- b\n${third}\\- c`,
++    );
++  });
++});
+diff --git a/apps/mobile/src/lib/nativeMarkdownStream.ts b/apps/mobile/src/lib/nativeMarkdownStream.ts
+index 3f653388314302d6207d51a19fea17b4f1a93416..f5eeb6bdb0fd3f19bdc8448e6fed01d7412be98b 100644
+--- a/apps/mobile/src/lib/nativeMarkdownStream.ts
++++ b/apps/mobile/src/lib/nativeMarkdownStream.ts
+@@ -14,2 +14,3 @@ import {
+ } from "./markdownDocument";
++import { markdownWithBoundedNesting } from "./markdownNesting";
+ 
+@@ -40,3 +41,6 @@ export function wholeNativeMarkdown(
+     const rendered = markdownForNativeRendering(markdown, fileLink, documentChecks);
+-    return { markdown: markdownWithTextDirection(rendered, math), fileHrefs: NO_FILE_HREFS };
++    return {
++      markdown: markdownWithBoundedNesting(markdownWithTextDirection(rendered, math)),
++      fileHrefs: NO_FILE_HREFS,
++    };
+   }
+@@ -49,3 +53,5 @@ export function wholeNativeMarkdown(
+   return {
+-    markdown: markdownWithTextDirection(markdownWithTableBreaks(files.markdown), math),
++    markdown: markdownWithBoundedNesting(
++      markdownWithTextDirection(markdownWithTableBreaks(files.markdown), math),
++    ),
+     fileHrefs: files.fileHrefs,
+diff --git a/packages/shared/src/markdownChunks.test.ts b/packages/shared/src/markdownChunks.test.ts
+index 0a86d70f2f0044dfaf6b9b8246d250b2f5f1aec8..51ae84e58e99e4adc36385d6f16813ddfd36989d 100644
+--- a/packages/shared/src/markdownChunks.test.ts
++++ b/packages/shared/src/markdownChunks.test.ts
+@@ -99,3 +99,3 @@ describe("splitMarkdown", () => {
+     expect(() => splitMarkdown(deep)).not.toThrow();
+-    expect(markdownFlowLineLookup(deep)(1)).toBeUndefined();
++    expect(markdownFlowLineLookup(deep)(1)).toBe("paragraph");
+   });
+diff --git a/patches/mdast-util-gfm-autolink-literal@2.0.1.patch b/patches/mdast-util-gfm-autolink-literal@2.0.1.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..5224571b37b43c8bb0ac891b345b9405b6224646
+--- /dev/null
++++ b/patches/mdast-util-gfm-autolink-literal@2.0.1.patch
+@@ -0,0 +1,108 @@
++diff --git a/lib/index.js b/lib/index.js
++index c5ca771..c145e14 100644
++--- a/lib/index.js
+++++ b/lib/index.js
++@@ -131,13 +131,92 @@ function transformGfmAutolinkLiterals(tree) {
++   findAndReplace(
++     tree,
++     [
++-      [/(https?:\/\/|www(?=\.))([-.\w]+)([^ \t\r\n]*)/gi, findUrl],
++-      [/(?<=^|\s|\p{P}|\p{S})([-.\w+]+)@([-\w]+(?:\.[-\w]+)+)/gu, findEmail]
+++      [urls(), findUrl],
+++      [emails(), findEmail]
++     ],
++     {ignore: ['link', 'linkReference']}
++   )
++ }
++ 
+++/**
+++ * Finds what `/(https?:\/\/|www(?=\.))([-.\w]+)([^ \t\r\n]*)/gi` finds and `findUrl` takes. Where it takes
+++ * none, the pattern alone reads the rest of the word again from every `www.` and `http://` in it.
+++ *
+++ * @returns {RegExp}
+++ */
+++function urls() {
+++  const begin = /https?:\/\/|www(?=\.)/gi
+++  const domain = /[-.\w]+/y
+++  const url = /(https?:\/\/|www(?=\.))([-.\w]+)([^ \t\r\n]*)/iy
+++  const find = {
+++    global: true,
+++    lastIndex: 0,
+++    /** @param {string} value */
+++    exec(value) {
+++      begin.lastIndex = find.lastIndex
+++      let start = begin.exec(value)
+++      for (; start; start = begin.exec(value)) {
+++        if (!previous(start)) {
+++          begin.lastIndex = start.index + 1
+++          continue
+++        }
+++        domain.lastIndex = /^w/i.test(start[0]) ? start.index : begin.lastIndex
+++        const name = domain.exec(value)
+++        if (!name || !isCorrectDomain(name[0])) {
+++          // The last two parts decide, so no `www.` before them does better.
+++          const end = name ? name[0].lastIndexOf('.', name[0].lastIndexOf('.') - 1) : -1
+++          begin.lastIndex = Math.max(start.index + 1, name ? name.index + end : 0)
+++          continue
+++        }
+++        url.lastIndex = start.index
+++        const match = url.exec(value)
+++        find.lastIndex = url.lastIndex
+++        return match
+++      }
+++      find.lastIndex = 0
+++      return null
+++    }
+++  }
+++  return /** @type {RegExp} */ (/** @type {unknown} */ (find))
+++}
+++
+++/**
+++ * Finds what `/(?<=^|\s|\p{P}|\p{S})([-.\w+]+)@([-\w]+(?:\.[-\w]+)+)/gu` finds, but goes from `@` to `@`:
+++ * the pattern alone reads a run of dots, dashes or underscores again from each of them.
+++ *
+++ * @returns {RegExp}
+++ */
+++function emails() {
+++  const email = /(?<=^|\s|\p{P}|\p{S})([-.\w+]+)@([-\w]+(?:\.[-\w]+)+)/uy
+++  const label = /[-\w]+(?:\.[-\w]+)+/y
+++  const find = {
+++    global: true,
+++    lastIndex: 0,
+++    /** @param {string} value */
+++    exec(value) {
+++      let at = value.indexOf('@', find.lastIndex)
+++      for (; at !== -1; at = value.indexOf('@', at + 1)) {
+++        label.lastIndex = at + 1
+++        const found = label.exec(value)
+++        // `findEmail` refuses such an ending, from wherever the address starts.
+++        if (!found || /[-\d_]$/.test(found[0])) continue
+++        let start = at
+++        while (start > find.lastIndex && /[-.\w+]/.test(value[start - 1])) start--
+++        for (; start < at; start++) {
+++          email.lastIndex = start
+++          const match = email.exec(value)
+++          if (!match) continue
+++          find.lastIndex = email.lastIndex
+++          return match
+++        }
+++      }
+++      find.lastIndex = 0
+++      return null
+++    }
+++  }
+++  return /** @type {RegExp} */ (/** @type {unknown} */ (find))
+++}
+++
++ /**
++  * @type {ReplaceFunction}
++  * @param {string} _
++@@ -239,7 +318,7 @@ function isCorrectDomain(domain) {
++  * @returns {[string, string | undefined]}
++  */
++ function splitUrl(url) {
++-  const trailExec = /[!"&'),.:;<>?\]}]+$/.exec(url)
+++  const trailExec = /(?<![!"&'),.:;<>?\]}])[!"&'),.:;<>?\]}]+$/.exec(url)
++ 
++   if (!trailExec) {
++     return [url, undefined]
+diff --git a/patches/micromark-core-commonmark@2.0.3.patch b/patches/micromark-core-commonmark@2.0.3.patch
+index 779b0c919e890aaf7a04537925527c55c6cf4034..3ffd85ea4ed8751b49412d118dab144ef836fc4f 100644
+--- a/patches/micromark-core-commonmark@2.0.3.patch
++++ b/patches/micromark-core-commonmark@2.0.3.patch
+@@ -1,6 +1,88 @@
+ diff --git a/dev/lib/label-end.js b/dev/lib/label-end.js
+-index 492756f04eb7e5f0b77d0c4283692ef7457e6d7c..73b6be803ef55d5fba2c1758b74d4c0dd58011eb 100644
++index 492756f..c646408 100644
+ --- a/dev/lib/label-end.js
+ +++ b/dev/lib/label-end.js
+-@@ -180,6 +180,12 @@ function resolveToLabelEnd(events, context) {
++@@ -21,6 +21,20 @@ import {normalizeIdentifier} from 'micromark-util-normalize-identifier'
++ import {resolveAll} from 'micromark-util-resolve-all'
++ import {codes, constants, types} from 'micromark-util-symbol'
++ 
+++// `maxMarks` of `micromark` (initialize/text) for all links and images of one paragraph: the marks in
+++// their labels are paired when the label closes, before the others are counted.
+++const maxMarks = 1000
+++
+++/** @type {WeakMap<object, number>} */
+++const marksInLabels = new WeakMap()
+++
+++// Links and images inside each other's labels. Closing one reads all inside it again, so thousands take
+++// minutes: what is around these stays text.
+++const maxLabels = 100
+++
+++/** @type {WeakMap<object, Array<{start: number, depth: number}>>} */
+++const closedLabels = new WeakMap()
+++
++ /** @type {Construct} */
++ export const labelEnd = {
++   name: 'labelEnd',
++@@ -65,6 +79,42 @@ function resolveAllLabelEnd(events) {
++   return events
++ }
++ 
+++/**
+++ * How deep the closed labels after `start` go, which count as one from then on.
+++ *
+++ * @param {object} context
+++ * @param {number} start
+++ * @returns {number}
+++ */
+++function depthInside(context, start) {
+++  const labels = closedLabels.get(context) || []
+++  let depth = 0
+++  while (labels.length > 0 && labels[labels.length - 1].start >= start) {
+++    depth = Math.max(depth, labels.pop().depth)
+++  }
+++  if (depth > 0) labels.push({start, depth})
+++  closedLabels.set(context, labels)
+++  return depth
+++}
+++
+++/** @type {Resolver} */
+++function limitMarks(events, context) {
+++  let marks = marksInLabels.get(context) || 0
+++  for (const [kind, token] of events) {
+++    if (
+++      kind === 'enter' &&
+++      (token.type === 'attentionSequence' ||
+++        token.type === 'strikethroughSequenceTemporary') &&
+++      (token._open || token._close) &&
+++      ++marks > maxMarks
+++    ) {
+++      token.type = types.data
+++    }
+++  }
+++  marksInLabels.set(context, marks)
+++  return events
+++}
+++
++ /** @type {Resolver} */
++ function resolveToLabelEnd(events, context) {
++   let index = events.length
++@@ -135,6 +185,8 @@ function resolveToLabelEnd(events, context) {
++     end: {...events[close - 2][1].start}
++   }
++ 
+++  const depth = depthInside(context, group.start.offset) + 1
+++  closedLabels.get(context).push({start: group.start.offset, depth})
++   media = [
++     ['enter', group, context],
++     ['enter', label, context]
++@@ -156,7 +208,7 @@ function resolveToLabelEnd(events, context) {
++     media,
++     resolveAll(
++       context.parser.constructs.insideSpan.null,
++-      events.slice(open + offset + 4, close - 3),
+++      limitMarks(events.slice(open + offset + 4, close - 3), context),
++       context
++     )
++   )
++@@ -180,6 +232,41 @@ function resolveToLabelEnd(events, context) {
+    return events
+@@ -9,6 +91,35 @@ index 492756f04eb7e5f0b77d0c4283692ef7457e6d7c..73b6be803ef55d5fba2c1758b74d4c0d
+ +// Each `]` walks back over the events for an opening, which is quadratic on a long run of `]`.
+-+// A walk that finds none records where it started; later walks stop there while the event at
+-+// that point is unchanged (an attempt that rewinds and refills the events replaces it).
+-+/** @type {WeakMap<Array<Event>, {length: number, last: Event}>} */
+++// Where a walk ended is recorded: later walks go on from there, as nothing after it is open, while
+++// the event the walk started at is unchanged (an attempt that rewinds and refills the events
+++// replaces it).
+++/** @type {WeakMap<Array<Event>, {length: number, last: Event, index: number}>} */
+ +const searched = new WeakMap()
+++
+++// The same for the events before which nothing at all is open.
+++/** @type {WeakMap<Array<Event>, {length: number, last: Event}>} */
+++const closed = new WeakMap()
+++
+++// No definition has more characters in its label than 999, of which none gets longer than three in
+++// upper case.
+++const maxIdentifier = 3 * 999
+++
+++// The last label that was longer: all labels around it are too, and need no reading.
+++/** @type {WeakMap<object, {start: number, end: number}>} */
+++const tooLong = new WeakMap()
+++
+++/**
+++ * The identifier of the label from `start` to here, or `undefined` if no definition can have it.
+++ *
+++ * @param {TokenizeContext} context
+++ * @param {Token['start']} start
+++ * @returns {string | undefined}
+++ */
+++function identifierFrom(context, start) {
+++  const end = context.now()
+++  const known = tooLong.get(context)
+++  if (known && start.offset <= known.start && end.offset >= known.end) return
+++  const identifier = normalizeIdentifier(context.sliceSerialize({start, end}))
+++  if (identifier.length <= maxIdentifier) return identifier
+++  tooLong.set(context, {start: start.offset, end: end.offset})
+++}
+ +
+@@ -17,3 +128,3 @@ index 492756f04eb7e5f0b77d0c4283692ef7457e6d7c..73b6be803ef55d5fba2c1758b74d4c0d
+   *   Context.
+-@@ -193,8 +199,11 @@ function tokenizeLabelEnd(effects, ok, nok) {
++@@ -193,20 +280,45 @@ function tokenizeLabelEnd(effects, ok, nok) {
+    /** @type {boolean} */
+@@ -21,3 +132,5 @@ index 492756f04eb7e5f0b77d0c4283692ef7457e6d7c..73b6be803ef55d5fba2c1758b74d4c0d
+  
+-+  const clean = searched.get(self.events)
+++  const known = searched.get(self.events)
+++  const isKnown = known && self.events[known.length - 1] === known.last
+++  const clean = closed.get(self.events)
+ +  const floor =
+@@ -27,6 +140,14 @@ index 492756f04eb7e5f0b77d0c4283692ef7457e6d7c..73b6be803ef55d5fba2c1758b74d4c0d
+ +  while (index-- > floor) {
+++    if (isKnown && index === known.length - 1) index = known.index
+++    const token = self.events[index][1]
+      if (
+-       (self.events[index][1].type === types.labelImage ||
+-         self.events[index][1].type === types.labelLink) &&
+-@@ -205,6 +214,13 @@ function tokenizeLabelEnd(effects, ok, nok) {
++-      (self.events[index][1].type === types.labelImage ||
++-        self.events[index][1].type === types.labelLink) &&
++-      !self.events[index][1]._balanced
+++      (token.type === types.labelImage || token.type === types.labelLink) &&
+++      !token._balanced
++     ) {
++-      labelStart = self.events[index][1]
+++      labelStart = token
++       break
+      }
+@@ -34,7 +155,10 @@ index 492756f04eb7e5f0b77d0c4283692ef7457e6d7c..73b6be803ef55d5fba2c1758b74d4c0d
+  
+-+  if (!labelStart && self.events.length > 0) {
+++  if (labelStart) {
+ +    searched.set(self.events, {
+ +      length: self.events.length,
+-+      last: self.events[self.events.length - 1]
+++      last: self.events[self.events.length - 1],
+++      index
+ +    })
+++  } else {
+++    nothingIsOpen()
+ +  }
+@@ -43,8 +167,131 @@ index 492756f04eb7e5f0b77d0c4283692ef7457e6d7c..73b6be803ef55d5fba2c1758b74d4c0d
+  
+++  function nothingIsOpen() {
+++    if (self.events.length > 0) {
+++      closed.set(self.events, {
+++        length: self.events.length,
+++        last: self.events[self.events.length - 1]
+++      })
+++    }
+++  }
+++
+    /**
++    * Start of label end.
++    *
++@@ -242,12 +354,24 @@ function tokenizeLabelEnd(effects, ok, nok) {
++     if (labelStart._inactive) {
++       return labelEndNok(code)
++     }
+++    if (depthInside(self, labelStart.start.offset) >= maxLabels) {
+++      // All that is still open is around the same ones.
+++      for (let index = self.events.length - 1; index >= floor; index--) {
+++        const token = self.events[index][1]
+++        if (token.type === types.labelImage || token.type === types.labelLink) {
+++          token._balanced = true
+++        }
+++      }
+++      nothingIsOpen()
+++      return nok(code)
+++    }
++ 
++-    defined = self.parser.defined.includes(
++-      normalizeIdentifier(
++-        self.sliceSerialize({start: labelStart.end, end: self.now()})
++-      )
++-    )
+++    const identifier =
+++      self.parser.defined.length > 0
+++        ? identifierFrom(self, labelStart.end)
+++        : undefined
+++    defined =
+++      identifier !== undefined && self.parser.defined.includes(identifier)
++     effects.enter(types.labelEnd)
++     effects.enter(types.labelMarker)
++     effects.consume(code)
+ diff --git a/lib/label-end.js b/lib/label-end.js
+-index 927808f648bac3803c8149d3b24c97e6def7e103..8a26e6390839551b444e76c61182f38973bd617b 100644
++index 927808f..4023f98 100644
+ --- a/lib/label-end.js
+ +++ b/lib/label-end.js
+-@@ -153,6 +153,12 @@ function resolveToLabelEnd(events, context) {
++@@ -18,6 +18,20 @@ import { markdownLineEndingOrSpace } from 'micromark-util-character';
++ import { push, splice } from 'micromark-util-chunked';
++ import { normalizeIdentifier } from 'micromark-util-normalize-identifier';
++ import { resolveAll } from 'micromark-util-resolve-all';
+++// `maxMarks` of `micromark` (initialize/text) for all links and images of one paragraph: the marks in
+++// their labels are paired when the label closes, before the others are counted.
+++const maxMarks = 1000;
+++
+++/** @type {WeakMap<object, number>} */
+++const marksInLabels = new WeakMap();
+++
+++// Links and images inside each other's labels. Closing one reads all inside it again, so thousands take
+++// minutes: what is around these stays text.
+++const maxLabels = 100;
+++
+++/** @type {WeakMap<object, Array<{start: number, depth: number}>>} */
+++const closedLabels = new WeakMap();
+++
++ /** @type {Construct} */
++ export const labelEnd = {
++   name: 'labelEnd',
++@@ -62,6 +76,42 @@ function resolveAllLabelEnd(events) {
++   return events;
++ }
++ 
+++/**
+++ * How deep the closed labels after `start` go, which count as one from then on.
+++ *
+++ * @param {object} context
+++ * @param {number} start
+++ * @returns {number}
+++ */
+++function depthInside(context, start) {
+++  const labels = closedLabels.get(context) || [];
+++  let depth = 0;
+++  while (labels.length > 0 && labels[labels.length - 1].start >= start) {
+++    depth = Math.max(depth, labels.pop().depth);
+++  }
+++  if (depth > 0) labels.push({start, depth});
+++  closedLabels.set(context, labels);
+++  return depth;
+++}
+++
+++/** @type {Resolver} */
+++function limitMarks(events, context) {
+++  let marks = marksInLabels.get(context) || 0;
+++  for (const [kind, token] of events) {
+++    if (
+++      kind === 'enter' &&
+++      (token.type === 'attentionSequence' ||
+++        token.type === 'strikethroughSequenceTemporary') &&
+++      (token._open || token._close) &&
+++      ++marks > maxMarks
+++    ) {
+++      token.type = "data";
+++    }
+++  }
+++  marksInLabels.set(context, marks);
+++  return events;
+++}
+++
++ /** @type {Resolver} */
++ function resolveToLabelEnd(events, context) {
++   let index = events.length;
++@@ -128,6 +178,8 @@ function resolveToLabelEnd(events, context) {
++       ...events[close - 2][1].start
++     }
++   };
+++  const depth = depthInside(context, group.start.offset) + 1;
+++  closedLabels.get(context).push({start: group.start.offset, depth});
++   media = [['enter', group, context], ['enter', label, context]];
++ 
++   // Opening marker.
++@@ -139,7 +191,7 @@ function resolveToLabelEnd(events, context) {
++   // Always populated by defaults.
++ 
++   // Between.
++-  media = push(media, resolveAll(context.parser.constructs.insideSpan.null, events.slice(open + offset + 4, close - 3), context));
+++  media = push(media, resolveAll(context.parser.constructs.insideSpan.null, limitMarks(events.slice(open + offset + 4, close - 3), context), context));
++ 
++   // Text close, marker close, label close.
++   media = push(media, [['exit', text, context], events[close - 2], events[close - 1], ['exit', label, context]]);
++@@ -153,6 +205,41 @@ function resolveToLabelEnd(events, context) {
+    return events;
+@@ -53,6 +300,35 @@ index 927808f648bac3803c8149d3b24c97e6def7e103..8a26e6390839551b444e76c61182f389
+ +// Each `]` walks back over the events for an opening, which is quadratic on a long run of `]`.
+-+// A walk that finds none records where it started; later walks stop there while the event at
+-+// that point is unchanged (an attempt that rewinds and refills the events replaces it).
+-+/** @type {WeakMap<Array<Event>, {length: number, last: Event}>} */
+++// Where a walk ended is recorded: later walks go on from there, as nothing after it is open, while
+++// the event the walk started at is unchanged (an attempt that rewinds and refills the events
+++// replaces it).
+++/** @type {WeakMap<Array<Event>, {length: number, last: Event, index: number}>} */
+ +const searched = new WeakMap();
+++
+++// The same for the events before which nothing at all is open.
+++/** @type {WeakMap<Array<Event>, {length: number, last: Event}>} */
+++const closed = new WeakMap();
+++
+++// No definition has more characters in its label than 999, of which none gets longer than three in
+++// upper case.
+++const maxIdentifier = 3 * 999;
+++
+++// The last label that was longer: all labels around it are too, and need no reading.
+++/** @type {WeakMap<object, {start: number, end: number}>} */
+++const tooLong = new WeakMap();
+++
+++/**
+++ * The identifier of the label from `start` to here, or `undefined` if no definition can have it.
+++ *
+++ * @param {TokenizeContext} context
+++ * @param {Token['start']} start
+++ * @returns {string | undefined}
+++ */
+++function identifierFrom(context, start) {
+++  const end = context.now();
+++  const known = tooLong.get(context);
+++  if (known && start.offset <= known.start && end.offset >= known.end) return;
+++  const identifier = normalizeIdentifier(context.sliceSerialize({start, end}));
+++  if (identifier.length <= maxIdentifier) return identifier;
+++  tooLong.set(context, {start: start.offset, end: end.offset});
+++}
+ +
+@@ -61,3 +337,3 @@ index 927808f648bac3803c8149d3b24c97e6def7e103..8a26e6390839551b444e76c61182f389
+   *   Context.
+-@@ -166,13 +172,23 @@ function tokenizeLabelEnd(effects, ok, nok) {
++@@ -166,15 +253,45 @@ function tokenizeLabelEnd(effects, ok, nok) {
+    /** @type {boolean} */
+@@ -65,3 +341,5 @@ index 927808f648bac3803c8149d3b24c97e6def7e103..8a26e6390839551b444e76c61182f389
+  
+-+  const clean = searched.get(self.events);
+++  const known = searched.get(self.events);
+++  const isKnown = known && self.events[known.length - 1] === known.last;
+++  const clean = closed.get(self.events);
+ +  const floor =
+@@ -70,5 +348,12 @@ index 927808f648bac3803c8149d3b24c97e6def7e103..8a26e6390839551b444e76c61182f389
+ -  while (index--) {
++-    if ((self.events[index][1].type === "labelImage" || self.events[index][1].type === "labelLink") && !self.events[index][1]._balanced) {
++-      labelStart = self.events[index][1];
+ +  while (index-- > floor) {
+-     if ((self.events[index][1].type === "labelImage" || self.events[index][1].type === "labelLink") && !self.events[index][1]._balanced) {
+-       labelStart = self.events[index][1];
+++    if (isKnown && index === known.length - 1) index = known.index;
+++    const token = self.events[index][1];
+++    if (
+++      (token.type === "labelImage" || token.type === "labelLink") &&
+++      !token._balanced
+++    ) {
+++      labelStart = token;
+        break;
+@@ -76,11 +361,531 @@ index 927808f648bac3803c8149d3b24c97e6def7e103..8a26e6390839551b444e76c61182f389
+    }
+-+  if (!labelStart && self.events.length > 0) {
+++
+++  if (labelStart) {
+ +    searched.set(self.events, {
+ +      length: self.events.length,
+-+      last: self.events[self.events.length - 1]
+++      last: self.events[self.events.length - 1],
+++      index
+ +    });
+++  } else {
+++    nothingIsOpen();
+++  }
+++
++   return start;
++ 
+++  function nothingIsOpen() {
+++    if (self.events.length > 0) {
+++      closed.set(self.events, {
+++        length: self.events.length,
+++        last: self.events[self.events.length - 1]
+++      });
+++    }
+++  }
+++
++   /**
++    * Start of label end.
++    *
++@@ -208,10 +325,23 @@ function tokenizeLabelEnd(effects, ok, nok) {
++     if (labelStart._inactive) {
++       return labelEndNok(code);
++     }
++-    defined = self.parser.defined.includes(normalizeIdentifier(self.sliceSerialize({
++-      start: labelStart.end,
++-      end: self.now()
++-    })));
+++    if (depthInside(self, labelStart.start.offset) >= maxLabels) {
+++      // All that is still open is around the same ones.
+++      for (let index = self.events.length - 1; index >= floor; index--) {
+++        const token = self.events[index][1];
+++        if (token.type === "labelImage" || token.type === "labelLink") {
+++          token._balanced = true;
+++        }
+++      }
+++      nothingIsOpen();
+++      return nok(code);
+++    }
+++    const identifier =
+++      self.parser.defined.length > 0
+++        ? identifierFrom(self, labelStart.end)
+++        : undefined;
+++    defined =
+++      identifier !== undefined && self.parser.defined.includes(identifier);
++     effects.enter("labelEnd");
++     effects.enter("labelMarker");
++     effects.consume(code);
++diff --git a/dev/lib/attention.js b/dev/lib/attention.js
++index 9c93eb8..6d1116f 100644
++--- a/dev/lib/attention.js
+++++ b/dev/lib/attention.js
++@@ -18,6 +18,13 @@ import {classifyCharacter} from 'micromark-util-classify-character'
++ import {resolveAll} from 'micromark-util-resolve-all'
++ import {codes, constants, types} from 'micromark-util-symbol'
++ 
+++// Pairs of emphasis and strong in one paragraph. Each reads all inside it again, and a single run of
+++// `*` can open thousands: with two marks to a pair, this is `maxMarks` of `micromark` (initialize/text).
+++const maxPairs = 500
+++
+++/** @type {WeakMap<object, number>} */
+++const paired = new WeakMap()
+++
++ /** @type {Construct} */
++ export const attention = {
++   name: 'attention',
++@@ -61,6 +68,9 @@ function resolveAllAttention(events, context) {
++       events[index][1].type === 'attentionSequence' &&
++       events[index][1]._close
++     ) {
+++      const pairs = paired.get(context) || 0
+++      // The marks after these stay text.
+++      if (pairs >= maxPairs) break
++       open = index
++ 
++       // Now walk back to find an opener.
++@@ -92,6 +102,8 @@ function resolveAllAttention(events, context) {
++             continue
++           }
++ 
+++          paired.set(context, pairs + 1)
+++
++           // Number of markers to use from the sequence.
++           use =
++             events[open][1].end.offset - events[open][1].start.offset > 1 &&
++diff --git a/dev/lib/code-text.js b/dev/lib/code-text.js
++index 0f4096f..ee782a9 100644
++--- a/dev/lib/code-text.js
+++++ b/dev/lib/code-text.js
++@@ -54,35 +54,26 @@ function resolveCodeText(events) {
++     }
++   }
++ 
++-  // Merge adjacent spaces and data.
+++  // Merge adjacent spaces and data. In place: a splice per line shifts every later event each time.
+++  let write = headEnterIndex
++   index = headEnterIndex - 1
++   tailExitIndex++
++-
++   while (++index <= tailExitIndex) {
++-    if (enter === undefined) {
++-      if (
++-        index !== tailExitIndex &&
++-        events[index][1].type !== types.lineEnding
++-      ) {
++-        enter = index
++-      }
++-    } else if (
++-      index === tailExitIndex ||
++-      events[index][1].type === types.lineEnding
++-    ) {
+++    if (index !== tailExitIndex && events[index][1].type !== types.lineEnding) {
+++      if (enter === undefined) enter = index
+++      continue
+++    }
+++    if (enter !== undefined) {
++       events[enter][1].type = types.codeTextData
++-
++-      if (index !== enter + 2) {
++-        events[enter][1].end = events[index - 1][1].end
++-        events.splice(enter + 2, index - enter - 2)
++-        tailExitIndex -= index - enter - 2
++-        index = enter + 2
++-      }
++-
+++      events[enter][1].end = events[index - 1][1].end
+++      events[write++] = events[enter]
+++      events[write++] = events[enter + 1]
++       enter = undefined
++     }
+++    events[write++] = events[index]
++   }
++-
+++  while (index < events.length) events[write++] = events[index++]
+++  events.length = write
++   return events
++ }
++ 
++diff --git a/dev/lib/html-text.js b/dev/lib/html-text.js
++index 386199f..0a3a5e1 100644
++--- a/dev/lib/html-text.js
+++++ b/dev/lib/html-text.js
++@@ -19,6 +19,11 @@ import {
++ } from 'micromark-util-character'
++ import {codes, constants, types} from 'micromark-util-symbol'
++ 
+++// The openings (`<!--`, `<?`, `<![CDATA[`, `<!a`) that a text was read to its end for without finding
+++// what closes them. No later one closes either, and reading on from each is quadratic.
+++/** @type {WeakMap<object, Set<string>>} */
+++const unclosed = new WeakMap()
+++
++ /** @type {Construct} */
++ export const htmlText = {name: 'htmlText', tokenize: tokenizeHtmlText}
++ 
++@@ -35,9 +40,19 @@ function tokenizeHtmlText(effects, ok, nok) {
++   let index
++   /** @type {State} */
++   let returnState
+++  const known = unclosed.get(self) || new Set()
++ 
++   return start
++ 
+++  /**
+++   * @param {string} opening
+++   * @returns {State}
+++   */
+++  function neverClosed(opening) {
+++    unclosed.set(self, known.add(opening))
+++    return nok
+ +  }
+ +
++   /**
++    * Start of HTML (text).
++    *
++@@ -83,7 +98,7 @@ function tokenizeHtmlText(effects, ok, nok) {
++ 
++     if (code === codes.questionMark) {
++       effects.consume(code)
++-      return instruction
+++      return known.has('instruction') ? nok : instruction
++     }
++ 
++     // ASCII alphabetical.
++@@ -123,7 +138,7 @@ function tokenizeHtmlText(effects, ok, nok) {
++ 
++     if (asciiAlpha(code)) {
++       effects.consume(code)
++-      return declaration
+++      return known.has('declaration') ? nok : declaration
++     }
++ 
++     return nok(code)
++@@ -142,7 +157,7 @@ function tokenizeHtmlText(effects, ok, nok) {
++   function commentOpenInside(code) {
++     if (code === codes.dash) {
++       effects.consume(code)
++-      return commentEnd
+++      return known.has('comment') ? nok : commentEnd
++     }
++ 
++     return nok(code)
++@@ -160,7 +175,7 @@ function tokenizeHtmlText(effects, ok, nok) {
++    */
++   function comment(code) {
++     if (code === codes.eof) {
++-      return nok(code)
+++      return neverClosed('comment')(code)
++     }
++ 
++     if (code === codes.dash) {
++@@ -229,7 +244,7 @@ function tokenizeHtmlText(effects, ok, nok) {
++ 
++     if (code === value.charCodeAt(index++)) {
++       effects.consume(code)
++-      return index === value.length ? cdata : cdataOpenInside
+++      return index === value.length ? known.has('cdata') ? nok : cdata : cdataOpenInside
++     }
++ 
++     return nok(code)
++@@ -247,7 +262,7 @@ function tokenizeHtmlText(effects, ok, nok) {
++    */
++   function cdata(code) {
++     if (code === codes.eof) {
++-      return nok(code)
+++      return neverClosed('cdata')(code)
++     }
++ 
++     if (code === codes.rightSquareBracket) {
++@@ -317,7 +332,10 @@ function tokenizeHtmlText(effects, ok, nok) {
++    * @type {State}
++    */
++   function declaration(code) {
++-    if (code === codes.eof || code === codes.greaterThan) {
+++    if (code === codes.eof) {
+++      return neverClosed('declaration')(code)
+++    }
+++    if (code === codes.greaterThan) {
++       return end(code)
++     }
++ 
++@@ -342,7 +360,7 @@ function tokenizeHtmlText(effects, ok, nok) {
++    */
++   function instruction(code) {
++     if (code === codes.eof) {
++-      return nok(code)
+++      return neverClosed('instruction')(code)
++     }
++ 
++     if (code === codes.questionMark) {
++diff --git a/dev/lib/thematic-break.js b/dev/lib/thematic-break.js
++index 355dd6a..d0bff50 100644
++--- a/dev/lib/thematic-break.js
+++++ b/dev/lib/thematic-break.js
++@@ -13,6 +13,12 @@ import {factorySpace} from 'micromark-factory-space'
++ import {markdownLineEnding, markdownSpace} from 'micromark-util-character'
++ import {codes, constants, types} from 'micromark-util-symbol'
++ 
+++// Each `-` or `*` that could open a list asks whether its line is a break, up to what makes it none.
+++// That is quadratic on a line of many, so where the last one asked was refused is kept: from the
+++// markers and spaces up to there, the line is none either.
+++/** @type {WeakMap<object, {from: number, to: number}>} */
+++const refused = new WeakMap()
+++
++ /** @type {Construct} */
++ export const thematicBreak = {
++   name: 'thematicBreak',
++@@ -25,6 +31,8 @@ export const thematicBreak = {
++  * @type {Tokenizer}
++  */
++ function tokenizeThematicBreak(effects, ok, nok) {
+++  const self = this
+++  const from = self.now().offset
++   let size = 0
++   /** @type {NonNullable<Code>} */
++   let marker
++@@ -42,6 +50,8 @@ function tokenizeThematicBreak(effects, ok, nok) {
++    * @type {State}
++    */
++   function start(code) {
+++    const known = refused.get(self.parser)
+++    if (known && known.from <= from && from < known.to) return nok(code)
++     effects.enter(types.thematicBreak)
++     // To do: parse indent like `markdown-rs`.
++     return before(code)
++@@ -92,6 +102,7 @@ function tokenizeThematicBreak(effects, ok, nok) {
++       return ok(code)
++     }
++ 
+++    refused.set(self.parser, {from, to: self.now().offset})
++     return nok(code)
++   }
++ 
++diff --git a/lib/attention.js b/lib/attention.js
++index 1040eb0..e0e1c43 100644
++--- a/lib/attention.js
+++++ b/lib/attention.js
++@@ -15,6 +15,13 @@
++ import { push, splice } from 'micromark-util-chunked';
++ import { classifyCharacter } from 'micromark-util-classify-character';
++ import { resolveAll } from 'micromark-util-resolve-all';
+++// Pairs of emphasis and strong in one paragraph. Each reads all inside it again, and a single run of
+++// `*` can open thousands: with two marks to a pair, this is `maxMarks` of `micromark` (initialize/text).
+++const maxPairs = 500;
+++
+++/** @type {WeakMap<object, number>} */
+++const paired = new WeakMap();
+++
++ /** @type {Construct} */
++ export const attention = {
++   name: 'attention',
++@@ -54,6 +61,9 @@ function resolveAllAttention(events, context) {
++   while (++index < events.length) {
++     // Find a token that can close.
++     if (events[index][0] === 'enter' && events[index][1].type === 'attentionSequence' && events[index][1]._close) {
+++      const pairs = paired.get(context) || 0;
+++      // The marks after these stay text.
+++      if (pairs >= maxPairs) break;
++       open = index;
++ 
++       // Now walk back to find an opener.
++@@ -70,6 +80,8 @@ function resolveAllAttention(events, context) {
++             continue;
++           }
++ 
+++          paired.set(context, pairs + 1);
+++
++           // Number of markers to use from the sequence.
++           use = events[open][1].end.offset - events[open][1].start.offset > 1 && events[index][1].end.offset - events[index][1].start.offset > 1 ? 2 : 1;
++           const start = {
++diff --git a/lib/code-text.js b/lib/code-text.js
++index c31568e..4138e85 100644
++--- a/lib/code-text.js
+++++ b/lib/code-text.js
++@@ -46,25 +46,26 @@ function resolveCodeText(events) {
++     }
++   }
++ 
++-  // Merge adjacent spaces and data.
+++  // Merge adjacent spaces and data. In place: a splice per line shifts every later event each time.
+++  let write = headEnterIndex;
++   index = headEnterIndex - 1;
++   tailExitIndex++;
++   while (++index <= tailExitIndex) {
++-    if (enter === undefined) {
++-      if (index !== tailExitIndex && events[index][1].type !== "lineEnding") {
++-        enter = index;
++-      }
++-    } else if (index === tailExitIndex || events[index][1].type === "lineEnding") {
+++    if (index !== tailExitIndex && events[index][1].type !== "lineEnding") {
+++      if (enter === undefined) enter = index;
+++      continue;
+++    }
+++    if (enter !== undefined) {
++       events[enter][1].type = "codeTextData";
++-      if (index !== enter + 2) {
++-        events[enter][1].end = events[index - 1][1].end;
++-        events.splice(enter + 2, index - enter - 2);
++-        tailExitIndex -= index - enter - 2;
++-        index = enter + 2;
++-      }
+++      events[enter][1].end = events[index - 1][1].end;
+++      events[write++] = events[enter];
+++      events[write++] = events[enter + 1];
++       enter = undefined;
++     }
+++    events[write++] = events[index];
++   }
+++  while (index < events.length) events[write++] = events[index++];
+++  events.length = write;
++   return events;
++ }
++ 
++diff --git a/lib/html-text.js b/lib/html-text.js
++index a455bb0..58f3ca4 100644
++--- a/lib/html-text.js
+++++ b/lib/html-text.js
++@@ -10,6 +10,11 @@
++ 
++ import { factorySpace } from 'micromark-factory-space';
++ import { asciiAlphanumeric, asciiAlpha, markdownLineEndingOrSpace, markdownLineEnding, markdownSpace } from 'micromark-util-character';
+++// The openings (`<!--`, `<?`, `<![CDATA[`, `<!a`) that a text was read to its end for without finding
+++// what closes them. No later one closes either, and reading on from each is quadratic.
+++/** @type {WeakMap<object, Set<string>>} */
+++const unclosed = new WeakMap();
+++
++ /** @type {Construct} */
++ export const htmlText = {
++   name: 'htmlText',
++@@ -29,8 +34,18 @@ function tokenizeHtmlText(effects, ok, nok) {
++   let index;
++   /** @type {State} */
++   let returnState;
+++  const known = unclosed.get(self) || new Set();
+    return start;
+  
+++  /**
+++   * @param {string} opening
+++   * @returns {State}
+++   */
+++  function neverClosed(opening) {
+++    unclosed.set(self, known.add(opening));
+++    return nok;
+++  }
+++
+    /**
++    * Start of HTML (text).
++    *
++@@ -73,7 +88,7 @@ function tokenizeHtmlText(effects, ok, nok) {
++     }
++     if (code === 63) {
++       effects.consume(code);
++-      return instruction;
+++      return known.has('instruction') ? nok : instruction;
++     }
++ 
++     // ASCII alphabetical.
++@@ -110,7 +125,7 @@ function tokenizeHtmlText(effects, ok, nok) {
++     }
++     if (asciiAlpha(code)) {
++       effects.consume(code);
++-      return declaration;
+++      return known.has('declaration') ? nok : declaration;
++     }
++     return nok(code);
++   }
++@@ -128,7 +143,7 @@ function tokenizeHtmlText(effects, ok, nok) {
++   function commentOpenInside(code) {
++     if (code === 45) {
++       effects.consume(code);
++-      return commentEnd;
+++      return known.has('comment') ? nok : commentEnd;
++     }
++     return nok(code);
++   }
++@@ -145,7 +160,7 @@ function tokenizeHtmlText(effects, ok, nok) {
++    */
++   function comment(code) {
++     if (code === null) {
++-      return nok(code);
+++      return neverClosed('comment')(code);
++     }
++     if (code === 45) {
++       effects.consume(code);
++@@ -205,7 +220,7 @@ function tokenizeHtmlText(effects, ok, nok) {
++     const value = "CDATA[";
++     if (code === value.charCodeAt(index++)) {
++       effects.consume(code);
++-      return index === value.length ? cdata : cdataOpenInside;
+++      return index === value.length ? known.has('cdata') ? nok : cdata : cdataOpenInside;
++     }
++     return nok(code);
++   }
++@@ -222,7 +237,7 @@ function tokenizeHtmlText(effects, ok, nok) {
++    */
++   function cdata(code) {
++     if (code === null) {
++-      return nok(code);
+++      return neverClosed('cdata')(code);
++     }
++     if (code === 93) {
++       effects.consume(code);
++@@ -286,7 +301,10 @@ function tokenizeHtmlText(effects, ok, nok) {
++    * @type {State}
++    */
++   function declaration(code) {
++-    if (code === null || code === 62) {
+++    if (code === null) {
+++      return neverClosed('declaration')(code);
+++    }
+++    if (code === 62) {
++       return end(code);
++     }
++     if (markdownLineEnding(code)) {
++@@ -309,7 +327,7 @@ function tokenizeHtmlText(effects, ok, nok) {
++    */
++   function instruction(code) {
++     if (code === null) {
++-      return nok(code);
+++      return neverClosed('instruction')(code);
++     }
++     if (code === 63) {
++       effects.consume(code);
++diff --git a/lib/thematic-break.js b/lib/thematic-break.js
++index ba3fb19..c4b7824 100644
++--- a/lib/thematic-break.js
+++++ b/lib/thematic-break.js
++@@ -10,6 +10,12 @@
++ 
++ import { factorySpace } from 'micromark-factory-space';
++ import { markdownLineEnding, markdownSpace } from 'micromark-util-character';
+++// Each `-` or `*` that could open a list asks whether its line is a break, up to what makes it none.
+++// That is quadratic on a line of many, so where the last one asked was refused is kept: from the
+++// markers and spaces up to there, the line is none either.
+++/** @type {WeakMap<object, {from: number, to: number}>} */
+++const refused = new WeakMap();
+++
++ /** @type {Construct} */
++ export const thematicBreak = {
++   name: 'thematicBreak',
++@@ -22,6 +28,8 @@ export const thematicBreak = {
++  * @type {Tokenizer}
++  */
++ function tokenizeThematicBreak(effects, ok, nok) {
+++  const self = this;
+++  const from = self.now().offset;
++   let size = 0;
++   /** @type {NonNullable<Code>} */
++   let marker;
++@@ -38,6 +46,8 @@ function tokenizeThematicBreak(effects, ok, nok) {
++    * @type {State}
++    */
++   function start(code) {
+++    const known = refused.get(self.parser);
+++    if (known && known.from <= from && from < known.to) return nok(code);
++     effects.enter("thematicBreak");
++     // To do: parse indent like `markdown-rs`.
++     return before(code);
++@@ -77,6 +87,7 @@ function tokenizeThematicBreak(effects, ok, nok) {
++       effects.exit("thematicBreak");
++       return ok(code);
++     }
+++    refused.set(self.parser, {from, to: self.now().offset});
++     return nok(code);
++   }
++ 
+diff --git a/patches/micromark-extension-gfm-autolink-literal@2.1.0.patch b/patches/micromark-extension-gfm-autolink-literal@2.1.0.patch
+index 95ad98620986e29d0e62667611e0128c05266d3e..a4b9da4b44934c5e4ab451b6819f20344f3518f2 100644
+--- a/patches/micromark-extension-gfm-autolink-literal@2.1.0.patch
++++ b/patches/micromark-extension-gfm-autolink-literal@2.1.0.patch
+@@ -1,6 +1,124 @@
+ diff --git a/dev/lib/syntax.js b/dev/lib/syntax.js
+-index 904e272..767f105 100644
++index 904e272..4298668 100644
+ --- a/dev/lib/syntax.js
+ +++ b/dev/lib/syntax.js
+-@@ -953,6 +953,7 @@ function gfmAtext(code) {
++@@ -15,7 +15,6 @@ import {codes} from 'micromark-util-symbol'
++ const wwwPrefix = {tokenize: tokenizeWwwPrefix, partial: true}
++ const domain = {tokenize: tokenizeDomain, partial: true}
++ const path = {tokenize: tokenizePath, partial: true}
++-const trail = {tokenize: tokenizeTrail, partial: true}
++ const emailDomainDotTrail = {
++   tokenize: tokenizeEmailDomainDotTrail,
++   partial: true
++@@ -490,6 +489,12 @@ function tokenizeWwwPrefix(effects, ok, nok) {
++   }
++ }
++ 
+++// The last two parts of a domain decide whether an underscore spoils it. From the last one refused:
+++// where it began and its last dot but one. A `www.` between the two ends in the same parts; reading
+++// on from each is quadratic.
+++/** @type {WeakMap<object, {from: number, to: number}>} */
+++const refusedDomain = new WeakMap()
+++
++ /**
++  * Domain.
++  *
++@@ -502,6 +507,12 @@ function tokenizeWwwPrefix(effects, ok, nok) {
++  * @type {Tokenizer}
++  */
++ function tokenizeDomain(effects, ok, nok) {
+++  const trail = createTrail(this)
+++  const self = this
+++  const from = self.now().offset
+++  const known = refusedDomain.get(self.parser)
+++  let lastDot = -1
+++  let lastDotButOne = -1
++   /** @type {boolean | undefined} */
++   let underscoreInLastSegment
++   /** @type {boolean | undefined} */
++@@ -509,7 +520,7 @@ function tokenizeDomain(effects, ok, nok) {
++   /** @type {boolean | undefined} */
++   let seen
++ 
++-  return domainInside
+++  return known && known.from <= from && from < known.to ? nok : domainInside
++ 
++   /**
++    * In domain.
++@@ -526,7 +537,9 @@ function tokenizeDomain(effects, ok, nok) {
++     // marker, optionally followed by more trailing markers, and then
++     // followed by an end.
++     if (code === codes.dot || code === codes.underscore) {
++-      return effects.check(trail, domainAfter, domainAtPunctuation)(code)
+++      return trail.knownInside()
+++        ? domainAtPunctuation(code)
+++        : effects.check(trail, domainAfter, domainAtPunctuation)(code)
++     }
++ 
++     // GH documents that only alphanumerics (other than `-`, `.`, and `_`) can
++@@ -569,6 +582,8 @@ function tokenizeDomain(effects, ok, nok) {
++     else {
++       underscoreInLastLastSegment = underscoreInLastSegment
++       underscoreInLastSegment = undefined
+++      lastDotButOne = lastDot
+++      lastDot = self.now().offset
++     }
++ 
++     effects.consume(code)
++@@ -588,6 +603,7 @@ function tokenizeDomain(effects, ok, nok) {
++     // Note: that’s GH says a dot is needed, but it’s not true:
++     // <https://github.com/github/cmark-gfm/issues/279>
++     if (underscoreInLastLastSegment || underscoreInLastSegment || !seen) {
+++      if (seen) refusedDomain.set(self.parser, {from, to: lastDotButOne})
++       return nok(code)
++     }
++ 
++@@ -607,6 +623,7 @@ function tokenizeDomain(effects, ok, nok) {
++  * @type {Tokenizer}
++  */
++ function tokenizePath(effects, ok) {
+++  const trail = createTrail(this)
++   let sizeOpen = 0
++   let sizeClose = 0
++ 
++@@ -656,7 +673,9 @@ function tokenizePath(effects, ok) {
++       code === codes.underscore ||
++       code === codes.tilde
++     ) {
++-      return effects.check(trail, ok, pathAtPunctuation)(code)
+++      return trail.knownInside()
+++        ? pathAtPunctuation(code)
+++        : effects.check(trail, ok, pathAtPunctuation)(code)
++     }
++ 
++     if (
++@@ -692,6 +711,27 @@ function tokenizePath(effects, ok) {
++   }
++ }
++ 
+++/**
+++ * `trail`, asked once for a run of trailing punctuation: where a run turns out to go on in the link,
+++ * it does from each of its characters. Reading it again from every one is quadratic.
+++ *
+++ * @param {TokenizeContext} self
+++ * @returns {{partial: true, tokenize: Tokenizer, knownInside: () => boolean}}
+++ */
+++function createTrail(self) {
+++  let inside = -1
+++  return {
+++    knownInside: () => self.now().offset < inside,
+++    partial: true,
+++    tokenize(effects, ok, nok) {
+++      return tokenizeTrail.call(this, effects, ok, function (code) {
+++        inside = self.now().offset
+++        return nok(code)
+++      })
+++    }
+++  }
+++}
+++
++ /**
++  * Trail.
++  *
++@@ -953,6 +993,7 @@ function gfmAtext(code) {
+  function previousUnbalanced(events) {
+@@ -12,3 +130,3 @@ index 904e272..767f105 100644
+      const token = events[index][1]
+-@@ -962,6 +963,16 @@ function previousUnbalanced(events) {
++@@ -962,9 +1003,27 @@ function previousUnbalanced(events) {
+        !token._balanced
+@@ -17,11 +135,2 @@ index 904e272..767f105 100644
+ +      open = { index, token }
+-+      break
+-+    }
+-+
+-+    // The bracket an earlier walk found, if it is still there and still open.
+-+    // Without this, every word after an unclosed `[` walks back to it.
+-+    const known = token._gfmAutolinkLiteralOpen
+-+    if (known && !known.token._balanced && events[known.index]?.[1] === known.token) {
+-+      result = true
+-+      open = known
+        break
+@@ -29,3 +138,23 @@ index 904e272..767f105 100644
+  
+-@@ -979,5 +990,6 @@ function previousUnbalanced(events) {
+++    // The bracket an earlier walk found, if it is still there. Without this, every word after an
+++    // unclosed `[` walks back to it. Closed since, nothing after it is open either.
+++    const known = token._gfmAutolinkLiteralOpen
+++    if (known && events[known.index]?.[1] === known.token) {
+++      if (!known.token._balanced) {
+++        result = true
+++        open = known
+++        break
+++      }
+++
+++      // Never forward: a token is in the events twice, where it is entered and where it is exited.
+++      if (known.index < index) {
+++        index = known.index
+++        continue
+++      }
+++    }
+++
++     // If we’ve seen this token, and it was marked as not having any unbalanced
++     // bracket before it, we can exit.
++     if (token._gfmAutolinkLiteralWalkedInto) {
++@@ -979,5 +1038,6 @@ function previousUnbalanced(events) {
+      events[events.length - 1][1]._gfmAutolinkLiteralWalkedInto = true
+@@ -37,6 +166,126 @@ index 904e272..767f105 100644
+ diff --git a/lib/syntax.js b/lib/syntax.js
+-index dffbaf1..a412566 100644
++index dffbaf1..e9d1d27 100644
+ --- a/lib/syntax.js
+ +++ b/lib/syntax.js
+-@@ -831,10 +831,21 @@ function gfmAtext(code) {
++@@ -15,10 +15,6 @@ const path = {
++   tokenize: tokenizePath,
++   partial: true
++ };
++-const trail = {
++-  tokenize: tokenizeTrail,
++-  partial: true
++-};
++ const emailDomainDotTrail = {
++   tokenize: tokenizeEmailDomainDotTrail,
++   partial: true
++@@ -442,6 +438,12 @@ function tokenizeWwwPrefix(effects, ok, nok) {
++   }
++ }
++ 
+++// The last two parts of a domain decide whether an underscore spoils it. From the last one refused:
+++// where it began and its last dot but one. A `www.` between the two ends in the same parts; reading
+++// on from each is quadratic.
+++/** @type {WeakMap<object, {from: number, to: number}>} */
+++const refusedDomain = new WeakMap();
+++
++ /**
++  * Domain.
++  *
++@@ -454,13 +456,19 @@ function tokenizeWwwPrefix(effects, ok, nok) {
++  * @type {Tokenizer}
++  */
++ function tokenizeDomain(effects, ok, nok) {
+++  const trail = createTrail(this);
+++  const self = this;
+++  const from = self.now().offset;
+++  const known = refusedDomain.get(self.parser);
+++  let lastDot = -1;
+++  let lastDotButOne = -1;
++   /** @type {boolean | undefined} */
++   let underscoreInLastSegment;
++   /** @type {boolean | undefined} */
++   let underscoreInLastLastSegment;
++   /** @type {boolean | undefined} */
++   let seen;
++-  return domainInside;
+++  return known && known.from <= from && from < known.to ? nok : domainInside;
++ 
++   /**
++    * In domain.
++@@ -477,7 +485,9 @@ function tokenizeDomain(effects, ok, nok) {
++     // marker, optionally followed by more trailing markers, and then
++     // followed by an end.
++     if (code === 46 || code === 95) {
++-      return effects.check(trail, domainAfter, domainAtPunctuation)(code);
+++      return trail.knownInside()
+++        ? domainAtPunctuation(code)
+++        : effects.check(trail, domainAfter, domainAtPunctuation)(code);
++     }
++ 
++     // GH documents that only alphanumerics (other than `-`, `.`, and `_`) can
++@@ -514,6 +524,8 @@ function tokenizeDomain(effects, ok, nok) {
++     else {
++       underscoreInLastLastSegment = underscoreInLastSegment;
++       underscoreInLastSegment = undefined;
+++      lastDotButOne = lastDot;
+++      lastDot = self.now().offset;
++     }
++     effects.consume(code);
++     return domainInside;
++@@ -532,6 +544,7 @@ function tokenizeDomain(effects, ok, nok) {
++     // Note: that’s GH says a dot is needed, but it’s not true:
++     // <https://github.com/github/cmark-gfm/issues/279>
++     if (underscoreInLastLastSegment || underscoreInLastSegment || !seen) {
+++      if (seen) refusedDomain.set(self.parser, {from, to: lastDotButOne});
++       return nok(code);
++     }
++     return ok(code);
++@@ -550,6 +563,7 @@ function tokenizeDomain(effects, ok, nok) {
++  * @type {Tokenizer}
++  */
++ function tokenizePath(effects, ok) {
+++  const trail = createTrail(this);
++   let sizeOpen = 0;
++   let sizeClose = 0;
++   return pathInside;
++@@ -582,7 +596,9 @@ function tokenizePath(effects, ok) {
++     // followed by more trailing markers, and then followed
++     // by an end.
++     if (code === 33 || code === 34 || code === 38 || code === 39 || code === 41 || code === 42 || code === 44 || code === 46 || code === 58 || code === 59 || code === 60 || code === 63 || code === 93 || code === 95 || code === 126) {
++-      return effects.check(trail, ok, pathAtPunctuation)(code);
+++      return trail.knownInside()
+++        ? pathAtPunctuation(code)
+++        : effects.check(trail, ok, pathAtPunctuation)(code);
++     }
++     if (code === null || markdownLineEndingOrSpace(code) || unicodeWhitespace(code)) {
++       return ok(code);
++@@ -611,6 +627,27 @@ function tokenizePath(effects, ok) {
++   }
++ }
++ 
+++/**
+++ * `trail`, asked once for a run of trailing punctuation: where a run turns out to go on in the link,
+++ * it does from each of its characters. Reading it again from every one is quadratic.
+++ *
+++ * @param {TokenizeContext} self
+++ * @returns {{partial: true, tokenize: Tokenizer, knownInside: () => boolean}}
+++ */
+++function createTrail(self) {
+++  let inside = -1;
+++  return {
+++    knownInside: () => self.now().offset < inside,
+++    partial: true,
+++    tokenize(effects, ok, nok) {
+++      return tokenizeTrail.call(this, effects, ok, function (code) {
+++        inside = self.now().offset;
+++        return nok(code);
+++      });
+++    }
+++  };
+++}
+++
++ /**
++  * Trail.
++  *
++@@ -831,13 +868,32 @@ function gfmAtext(code) {
+  function previousUnbalanced(events) {
+@@ -50,11 +299,2 @@ index dffbaf1..a412566 100644
+ +      open = { index, token };
+-+      break;
+-+    }
+-+
+-+    // The bracket an earlier walk found, if it is still there and still open.
+-+    // Without this, every word after an unclosed `[` walks back to it.
+-+    const known = token._gfmAutolinkLiteralOpen;
+-+    if (known && !known.token._balanced && events[known.index]?.[1] === known.token) {
+-+      result = true;
+-+      open = known;
+        break;
+@@ -62,3 +302,23 @@ index dffbaf1..a412566 100644
+  
+-@@ -850,5 +861,6 @@ function previousUnbalanced(events) {
+++    // The bracket an earlier walk found, if it is still there. Without this, every word after an
+++    // unclosed `[` walks back to it. Closed since, nothing after it is open either.
+++    const known = token._gfmAutolinkLiteralOpen;
+++    if (known && events[known.index]?.[1] === known.token) {
+++      if (!known.token._balanced) {
+++        result = true;
+++        open = known;
+++        break;
+++      }
+++
+++      // Never forward: a token is in the events twice, where it is entered and where it is exited.
+++      if (known.index < index) {
+++        index = known.index;
+++        continue;
+++      }
+++    }
+++
++     // If we’ve seen this token, and it was marked as not having any unbalanced
++     // bracket before it, we can exit.
++     if (token._gfmAutolinkLiteralWalkedInto) {
++@@ -850,5 +906,6 @@ function previousUnbalanced(events) {
+      // anything.
+diff --git a/patches/micromark-extension-gfm-footnote@2.1.0.patch b/patches/micromark-extension-gfm-footnote@2.1.0.patch
+index 3874b1675ded735073d3fa6ee3fa40c4dac2646c..6764bc39e1c253f554144bb0d1a9c69c83a7e913 100644
+--- a/patches/micromark-extension-gfm-footnote@2.1.0.patch
++++ b/patches/micromark-extension-gfm-footnote@2.1.0.patch
+@@ -1,6 +1,6 @@
+ diff --git a/dev/lib/syntax.js b/dev/lib/syntax.js
+-index caf14864b88a30af515a578a9536444d54c8a9f8..39a0f55a28b43ee00a988090856e1c79f01fafae 100644
++index caf1486..c577bc6 100644
+ --- a/dev/lib/syntax.js
+ +++ b/dev/lib/syntax.js
+-@@ -50,6 +50,12 @@ export function gfmFootnote() {
++@@ -50,6 +50,36 @@ export function gfmFootnote() {
+    }
+@@ -9,6 +9,30 @@ index caf14864b88a30af515a578a9536444d54c8a9f8..39a0f55a28b43ee00a988090856e1c79
+ +// Each `]` walks back over the events for an opening, which is quadratic on a long run of `]`.
+-+// A walk that finds none records where it started; later walks stop there while the event at
+-+// that point is unchanged (an attempt that rewinds and refills the events replaces it).
+-+/** @type {WeakMap<Array<Event>, {length: number, last: Event}>} */
+++// Where a walk ended is recorded: later walks go on from there, while the event the walk started at
+++// is unchanged (an attempt that rewinds and refills the events replaces it).
+++/** @type {WeakMap<Array<Event>, {length: number, last: Event, index: number}>} */
+ +const searched = new WeakMap()
+++
+++// No definition has more characters in its label than 999, of which none gets longer than three in
+++// upper case.
+++const maxIdentifier = 3 * 999
+++
+++// The last label that was longer: all labels around it are too, and need no reading.
+++/** @type {WeakMap<object, {start: number, end: number}>} */
+++const tooLong = new WeakMap()
+++
+++/**
+++ * The identifier of the label from `start` to here, or `undefined` if no definition can have it.
+++ *
+++ * @param {TokenizeContext} context
+++ * @param {Token['start']} start
+++ * @returns {string | undefined}
+++ */
+++function identifierFrom(context, start) {
+++  const end = context.now()
+++  const known = tooLong.get(context)
+++  if (known && start.offset <= known.start && end.offset >= known.end) return
+++  const identifier = normalizeIdentifier(context.sliceSerialize({start, end}))
+++  if (identifier.length <= maxIdentifier) return identifier
+++  tooLong.set(context, {start: start.offset, end: end.offset})
+++}
+ +
+@@ -17,3 +41,3 @@ index caf14864b88a30af515a578a9536444d54c8a9f8..39a0f55a28b43ee00a988090856e1c79
+   * @this {TokenizeContext}
+-@@ -62,8 +68,11 @@ function tokenizePotentialGfmFootnoteCall(effects, ok, nok) {
++@@ -62,8 +92,11 @@ function tokenizePotentialGfmFootnoteCall(effects, ok, nok) {
+    /** @type {Token} */
+@@ -21,8 +45,8 @@ index caf14864b88a30af515a578a9536444d54c8a9f8..39a0f55a28b43ee00a988090856e1c79
+  
+-+  const clean = searched.get(self.events)
+-+  const floor =
+-+    clean && self.events[clean.length - 1] === clean.last ? clean.length : 0
+++  const known = searched.get(self.events)
+++  const isKnown = known && self.events[known.length - 1] === known.last
+    // Find an opening.
+ -  while (index--) {
+-+  while (index-- > floor) {
+++  while (index-- > 0) {
+++    if (isKnown && index === known.length - 1) index = known.index
+      const token = self.events[index][1]
+@@ -30,3 +54,3 @@ index caf14864b88a30af515a578a9536444d54c8a9f8..39a0f55a28b43ee00a988090856e1c79
+      if (token.type === types.labelImage) {
+-@@ -83,6 +92,13 @@ function tokenizePotentialGfmFootnoteCall(effects, ok, nok) {
++@@ -83,6 +116,14 @@ function tokenizePotentialGfmFootnoteCall(effects, ok, nok) {
+      }
+@@ -34,6 +58,7 @@ index caf14864b88a30af515a578a9536444d54c8a9f8..39a0f55a28b43ee00a988090856e1c79
+  
+-+  if (!labelStart && self.events.length > 0) {
+++  if (self.events.length > 0) {
+ +    searched.set(self.events, {
+ +      length: self.events.length,
+-+      last: self.events[self.events.length - 1]
+++      last: self.events[self.events.length - 1],
+++      index: Math.max(index, 0)
+ +    })
+@@ -44,7 +69,26 @@ index caf14864b88a30af515a578a9536444d54c8a9f8..39a0f55a28b43ee00a988090856e1c79
+    /**
++@@ -91,15 +132,13 @@ function tokenizePotentialGfmFootnoteCall(effects, ok, nok) {
++   function start(code) {
++     assert(code === codes.rightSquareBracket, 'expected `]`')
++ 
++-    if (!labelStart || !labelStart._balanced) {
+++    if (defined.length === 0 || !labelStart || !labelStart._balanced) {
++       return nok(code)
++     }
++ 
++-    const id = normalizeIdentifier(
++-      self.sliceSerialize({start: labelStart.end, end: self.now()})
++-    )
+++    const id = identifierFrom(self, labelStart.end)
++ 
++-    if (id.codePointAt(0) !== codes.caret || !defined.includes(id.slice(1))) {
+++    if (!id || id.codePointAt(0) !== codes.caret || !defined.includes(id.slice(1))) {
++       return nok(code)
++     }
++ 
+ diff --git a/lib/syntax.js b/lib/syntax.js
+-index 5a8b1af5ea41c63aa4185d5b0afe143a894c938b..ee5eee462955deac84cc94893795bc47b55ca94c 100644
++index 5a8b1af..dfc5cfe 100644
+ --- a/lib/syntax.js
+ +++ b/lib/syntax.js
+-@@ -52,6 +52,12 @@ export function gfmFootnote() {
++@@ -52,6 +52,36 @@ export function gfmFootnote() {
+    };
+@@ -53,6 +97,30 @@ index 5a8b1af5ea41c63aa4185d5b0afe143a894c938b..ee5eee462955deac84cc94893795bc47
+ +// Each `]` walks back over the events for an opening, which is quadratic on a long run of `]`.
+-+// A walk that finds none records where it started; later walks stop there while the event at
+-+// that point is unchanged (an attempt that rewinds and refills the events replaces it).
+-+/** @type {WeakMap<Array<Event>, {length: number, last: Event}>} */
+++// Where a walk ended is recorded: later walks go on from there, while the event the walk started at
+++// is unchanged (an attempt that rewinds and refills the events replaces it).
+++/** @type {WeakMap<Array<Event>, {length: number, last: Event, index: number}>} */
+ +const searched = new WeakMap();
+++
+++// No definition has more characters in its label than 999, of which none gets longer than three in
+++// upper case.
+++const maxIdentifier = 3 * 999;
+++
+++// The last label that was longer: all labels around it are too, and need no reading.
+++/** @type {WeakMap<object, {start: number, end: number}>} */
+++const tooLong = new WeakMap();
+++
+++/**
+++ * The identifier of the label from `start` to here, or `undefined` if no definition can have it.
+++ *
+++ * @param {TokenizeContext} context
+++ * @param {Token['start']} start
+++ * @returns {string | undefined}
+++ */
+++function identifierFrom(context, start) {
+++  const end = context.now();
+++  const known = tooLong.get(context);
+++  if (known && start.offset <= known.start && end.offset >= known.end) return;
+++  const identifier = normalizeIdentifier(context.sliceSerialize({start, end}));
+++  if (identifier.length <= maxIdentifier) return identifier;
+++  tooLong.set(context, {start: start.offset, end: end.offset});
+++}
+ +
+@@ -61,3 +129,3 @@ index 5a8b1af5ea41c63aa4185d5b0afe143a894c938b..ee5eee462955deac84cc94893795bc47
+   * @this {TokenizeContext}
+-@@ -64,8 +70,11 @@ function tokenizePotentialGfmFootnoteCall(effects, ok, nok) {
++@@ -64,8 +94,11 @@ function tokenizePotentialGfmFootnoteCall(effects, ok, nok) {
+    /** @type {Token} */
+@@ -65,8 +133,8 @@ index 5a8b1af5ea41c63aa4185d5b0afe143a894c938b..ee5eee462955deac84cc94893795bc47
+  
+-+  const clean = searched.get(self.events);
+-+  const floor =
+-+    clean && self.events[clean.length - 1] === clean.last ? clean.length : 0;
+++  const known = searched.get(self.events);
+++  const isKnown = known && self.events[known.length - 1] === known.last;
+    // Find an opening.
+ -  while (index--) {
+-+  while (index-- > floor) {
+++  while (index-- > 0) {
+++    if (isKnown && index === known.length - 1) index = known.index;
+      const token = self.events[index][1];
+@@ -74,3 +142,3 @@ index 5a8b1af5ea41c63aa4185d5b0afe143a894c938b..ee5eee462955deac84cc94893795bc47
+        labelStart = token;
+-@@ -77,6 +86,13 @@ function tokenizePotentialGfmFootnoteCall(effects, ok, nok) {
++@@ -77,20 +110,25 @@ function tokenizePotentialGfmFootnoteCall(effects, ok, nok) {
+        break;
+@@ -78,6 +146,7 @@ index 5a8b1af5ea41c63aa4185d5b0afe143a894c938b..ee5eee462955deac84cc94893795bc47
+    }
+-+  if (!labelStart && self.events.length > 0) {
+++  if (self.events.length > 0) {
+ +    searched.set(self.events, {
+ +      length: self.events.length,
+-+      last: self.events[self.events.length - 1]
+++      last: self.events[self.events.length - 1],
+++      index: Math.max(index, 0)
+ +    });
+@@ -88 +157,18 @@ index 5a8b1af5ea41c63aa4185d5b0afe143a894c938b..ee5eee462955deac84cc94893795bc47
+    /**
++    * @type {State}
++    */
++   function start(code) {
++-    if (!labelStart || !labelStart._balanced) {
+++    if (defined.length === 0 || !labelStart || !labelStart._balanced) {
++       return nok(code);
++     }
++-    const id = normalizeIdentifier(self.sliceSerialize({
++-      start: labelStart.end,
++-      end: self.now()
++-    }));
++-    if (id.codePointAt(0) !== 94 || !defined.includes(id.slice(1))) {
+++    const id = identifierFrom(self, labelStart.end);
+++    if (!id || id.codePointAt(0) !== 94 || !defined.includes(id.slice(1))) {
++       return nok(code);
++     }
++     effects.enter('gfmFootnoteCallLabelMarker');
+diff --git a/patches/micromark@4.0.2.patch b/patches/micromark@4.0.2.patch
+index 1ac57b32a86cfffc2a140d39a4c2b00841dec2aa..afb22168d10bf07ab0fe9c725c5fdac0eb264184 100644
+--- a/patches/micromark@4.0.2.patch
++++ b/patches/micromark@4.0.2.patch
+@@ -88,6 +88,22 @@ index 4682319..11062f2 100644
+ diff --git a/lib/initialize/text.js b/lib/initialize/text.js
+-index b9383cb..941d716 100644
++index b9383cb..943f41b 100644
+ --- a/lib/initialize/text.js
+ +++ b/lib/initialize/text.js
+-@@ -104,28 +104,27 @@ function createResolver(extraResolver) {
++@@ -5,10 +5,15 @@
++  *   Initializer,
++  *   Resolver,
++  *   State,
+++ *   Token,
++  *   TokenizeContext
++  * } from 'micromark-util-types'
++  */
++ 
+++// Marks of emphasis, strong and strikethrough that one paragraph can pair. What pairs them reads all
+++// between two of them again, so thousands inside each other take minutes; the ones after stay text.
+++const maxMarks = 1000;
+++
++ export const resolver = {
++   resolveAll: createResolver()
++ };
++@@ -104,28 +109,38 @@ function createResolver(extraResolver) {
+  
+@@ -100,2 +116,3 @@ index b9383cb..941d716 100644
+ +    let write = 0;
+++    let marks = 0;
+  
+@@ -113,2 +130,12 @@ index b9383cb..941d716 100644
+ +      const start = read;
+++      const token = events[start][1];
+++      if (
+++        events[start][0] === 'enter' &&
+++        (token.type === 'attentionSequence' ||
+++          token.type === 'strikethroughSequenceTemporary') &&
+++        (token._open || token._close) &&
+++        ++marks > maxMarks
+++      ) {
+++        token.type = "data";
+++      }
+ +      if (events[start][1].type === "data") {
+@@ -135,7 +162,62 @@ index b9383cb..941d716 100644
+  }
++@@ -143,6 +158,9 @@ function createResolver(extraResolver) {
++  */
++ function resolveAllLineSuffixes(events, context) {
++   let eventIndex = 0; // Skip first.
+++  // Put in at the end, in one pass: a splice per line shifts every later event each time.
+++  /** @type {Array<[index: number, token: Token]>} */
+++  const added = [];
++ 
++   while (++eventIndex <= events.length) {
++     if ((eventIndex === events.length || events[eventIndex][1].type === "lineEnding") && events[eventIndex - 1][1].type === "data") {
++@@ -201,12 +219,22 @@ function resolveAllLineSuffixes(events, context) {
++         if (data.start.offset === data.end.offset) {
++           Object.assign(data, token);
++         } else {
++-          events.splice(eventIndex, 0, ['enter', token, context], ['exit', token, context]);
++-          eventIndex += 2;
+++          added.push([eventIndex, token]);
++         }
++       }
++       eventIndex++;
++     }
++   }
+++
+++  let read = events.length;
+++  let write = read + added.length * 2;
+++  events.length = write;
+++  while (added.length > 0) {
+++    const [index, token] = added.pop();
+++    while (read > index) events[--write] = events[--read];
+++    events[--write] = ['exit', token, context];
+++    events[--write] = ['enter', token, context];
+++  }
+++
++   return events;
++ }
++\ No newline at end of file
+ diff --git a/dev/lib/initialize/text.js b/dev/lib/initialize/text.js
+-index 7192e70..c9c78f3 100644
++index 7192e70..ec50962 100644
+ --- a/dev/lib/initialize/text.js
+ +++ b/dev/lib/initialize/text.js
+-@@ -113,29 +113,26 @@ function createResolver(extraResolver) {
++@@ -5,6 +5,7 @@
++  *   Initializer,
++  *   Resolver,
++  *   State,
+++ *   Token,
++  *   TokenizeContext
++  * } from 'micromark-util-types'
++  */
++@@ -12,6 +13,10 @@
++ import {ok as assert} from 'devlop'
++ import {codes, constants, types} from 'micromark-util-symbol'
++ 
+++// Marks of emphasis, strong and strikethrough that one paragraph can pair. What pairs them reads all
+++// between two of them again, so thousands inside each other take minutes; the ones after stay text.
+++const maxMarks = 1000
+++
++ export const resolver = {resolveAll: createResolver()}
++ export const string = initializeFactory('string')
++ export const text = initializeFactory('text')
++@@ -113,29 +118,37 @@ function createResolver(extraResolver) {
+  
+@@ -148,2 +230,3 @@ index 7192e70..c9c78f3 100644
+ +    let write = 0
+++    let marks = 0
+  
+@@ -161,2 +244,12 @@ index 7192e70..c9c78f3 100644
+ +      const start = read
+++      const token = events[start][1]
+++      if (
+++        events[start][0] === 'enter' &&
+++        (token.type === 'attentionSequence' ||
+++          token.type === 'strikethroughSequenceTemporary') &&
+++        (token._open || token._close) &&
+++        ++marks > maxMarks
+++      ) {
+++        token.type = types.data
+++      }
+ +      if (events[start][1].type === types.data) {
+@@ -183 +276,232 @@ index 7192e70..c9c78f3 100644
+    }
++@@ -154,6 +167,9 @@ function createResolver(extraResolver) {
++  */
++ function resolveAllLineSuffixes(events, context) {
++   let eventIndex = 0 // Skip first.
+++  // Put in at the end, in one pass: a splice per line shifts every later event each time.
+++  /** @type {Array<[index: number, token: Token]>} */
+++  const added = []
++ 
++   while (++eventIndex <= events.length) {
++     if (
++@@ -226,13 +242,7 @@ function resolveAllLineSuffixes(events, context) {
++         if (data.start.offset === data.end.offset) {
++           Object.assign(data, token)
++         } else {
++-          events.splice(
++-            eventIndex,
++-            0,
++-            ['enter', token, context],
++-            ['exit', token, context]
++-          )
++-          eventIndex += 2
+++          added.push([eventIndex, token])
++         }
++       }
++ 
++@@ -240,5 +250,15 @@ function resolveAllLineSuffixes(events, context) {
++     }
++   }
++ 
+++  let read = events.length
+++  let write = read + added.length * 2
+++  events.length = write
+++  while (added.length > 0) {
+++    const [index, token] = added.pop()
+++    while (read > index) events[--write] = events[--read]
+++    events[--write] = ['exit', token, context]
+++    events[--write] = ['enter', token, context]
+++  }
+++
++   return events
++ }
++diff --git a/dev/lib/initialize/document.js b/dev/lib/initialize/document.js
++index bca159e..5ccd923 100644
++--- a/dev/lib/initialize/document.js
+++++ b/dev/lib/initialize/document.js
++@@ -2,6 +2,7 @@
++  * @import {
++  *   Construct,
++  *   ContainerState,
+++ *   Event,
++  *   InitialConstruct,
++  *   Initializer,
++  *   Point,
++@@ -23,6 +24,10 @@ import {markdownLineEnding} from 'micromark-util-character'
++ import {splice} from 'micromark-util-chunked'
++ import {codes, constants, types} from 'micromark-util-symbol'
++ 
+++// Block quotes and lists inside each other, as many as GitHub allows lists. With each further one
+++// every step gets slower, and a walk through the tree runs out of stack: its marker stays text.
+++const maxContainers = 100
+++
++ /** @type {InitialConstruct} */
++ export const document = {tokenize: initializeDocument}
++ 
++@@ -46,6 +51,8 @@ function initializeDocument(effects) {
++   let childToken
++   /** @type {number} */
++   let lineStartOffset
+++  // Where the last such line found what is still open: mostly the same paragraph.
+++  let openIndex = 0
++ 
++   return start
++ 
++@@ -177,6 +184,8 @@ function initializeDocument(effects) {
++       )
++     }
++ 
+++    if (continued >= maxContainers) return thereIsNoNewContainer(code)
+++
++     // Check if there is a new container.
++     self.containerState = {}
++     return effects.check(
++@@ -202,6 +211,8 @@ function initializeDocument(effects) {
++ 
++   /** @type {State} */
++   function documentContinued(code) {
+++    if (continued >= maxContainers) return flowStart(code)
+++
++     // Try new containers.
++     self.containerState = {}
++     return effects.attempt(
++@@ -320,19 +331,13 @@ function initializeDocument(effects) {
++     // whether the lazy line started a new flow block.
++     // If it did, we exit the current containers between the two flow blocks.
++     if (self.parser.lazy[token.start.line]) {
+++      // Exit where there’s still something open, which means it’s a lazy line
+++      // part of something.
+++      if (isStillOpen(childFlow.events[openIndex])) return
++       let index = childFlow.events.length
++-
++       while (index--) {
++-        if (
++-          // The token starts before the line ending…
++-          childFlow.events[index][1].start.offset < lineStartOffset &&
++-          // …and either is not ended yet…
++-          (!childFlow.events[index][1].end ||
++-            // …or ends after it.
++-            childFlow.events[index][1].end.offset > lineStartOffset)
++-        ) {
++-          // Exit: there’s still something open, which means it’s a lazy line
++-          // part of something.
+++        if (isStillOpen(childFlow.events[index])) {
+++          openIndex = index
++           return
++         }
++       }
++@@ -386,6 +391,20 @@ function initializeDocument(effects) {
++     }
++   }
++ 
+++  /**
+++   * @param {Event | undefined} event
+++   * @returns {boolean}
+++   */
+++  function isStillOpen(event) {
+++    return Boolean(
+++      event &&
+++        // The token starts before the line ending…
+++        event[1].start.offset < lineStartOffset &&
+++        // …and either is not ended yet or ends after it.
+++        (!event[1].end || event[1].end.offset > lineStartOffset)
+++    )
+++  }
+++
++   /**
++    * @param {number} size
++    *   Size.
++diff --git a/lib/initialize/document.js b/lib/initialize/document.js
++index 75e4749..913529a 100644
++--- a/lib/initialize/document.js
+++++ b/lib/initialize/document.js
++@@ -2,6 +2,7 @@
++  * @import {
++  *   Construct,
++  *   ContainerState,
+++ *   Event,
++  *   InitialConstruct,
++  *   Initializer,
++  *   Point,
++@@ -20,6 +21,10 @@
++ import { factorySpace } from 'micromark-factory-space';
++ import { markdownLineEnding } from 'micromark-util-character';
++ import { splice } from 'micromark-util-chunked';
+++// Block quotes and lists inside each other, as many as GitHub allows lists. With each further one
+++// every step gets slower, and a walk through the tree runs out of stack: its marker stays text.
+++const maxContainers = 100;
+++
++ /** @type {InitialConstruct} */
++ export const document = {
++   tokenize: initializeDocument
++@@ -47,6 +52,8 @@ function initializeDocument(effects) {
++   let childToken;
++   /** @type {number} */
++   let lineStartOffset;
+++  // Where the last such line found what is still open: mostly the same paragraph.
+++  let openIndex = 0;
++   return start;
++ 
++   /** @type {State} */
++@@ -149,6 +156,8 @@ function initializeDocument(effects) {
++       self.interrupt = Boolean(childFlow.currentConstruct && !childFlow._gfmTableDynamicInterruptHack);
++     }
++ 
+++    if (continued >= maxContainers) return thereIsNoNewContainer(code);
+++
++     // Check if there is a new container.
++     self.containerState = {};
++     return effects.check(containerConstruct, thereIsANewContainer, thereIsNoNewContainer)(code);
++@@ -170,6 +179,8 @@ function initializeDocument(effects) {
++ 
++   /** @type {State} */
++   function documentContinued(code) {
+++    if (continued >= maxContainers) return flowStart(code);
+++
++     // Try new containers.
++     self.containerState = {};
++     return effects.attempt(containerConstruct, containerContinue, flowStart)(code);
++@@ -271,17 +282,13 @@ function initializeDocument(effects) {
++     // whether the lazy line started a new flow block.
++     // If it did, we exit the current containers between the two flow blocks.
++     if (self.parser.lazy[token.start.line]) {
+++      // Exit where there’s still something open, which means it’s a lazy line
+++      // part of something.
+++      if (isStillOpen(childFlow.events[openIndex])) return;
++       let index = childFlow.events.length;
++       while (index--) {
++-        if (
++-        // The token starts before the line ending…
++-        childFlow.events[index][1].start.offset < lineStartOffset && (
++-        // …and either is not ended yet…
++-        !childFlow.events[index][1].end ||
++-        // …or ends after it.
++-        childFlow.events[index][1].end.offset > lineStartOffset)) {
++-          // Exit: there’s still something open, which means it’s a lazy line
++-          // part of something.
+++        if (isStillOpen(childFlow.events[index])) {
+++          openIndex = index;
++           return;
++         }
++       }
++@@ -324,6 +331,20 @@ function initializeDocument(effects) {
++     }
++   }
++ 
+++  /**
+++   * @param {Event | undefined} event
+++   * @returns {boolean}
+++   */
+++  function isStillOpen(event) {
+++    return Boolean(
+++      event &&
+++        // The token starts before the line ending…
+++        event[1].start.offset < lineStartOffset &&
+++        // …and either is not ended yet or ends after it.
+++        (!event[1].end || event[1].end.offset > lineStartOffset)
+++    );
+++  }
+++
++   /**
++    * @param {number} size
++    *   Size.
+diff --git a/pnpm-workspace.yaml b/pnpm-workspace.yaml
+index 247be583d3d53dd0260967615646690f664f67ef..cabc52f3a82f2be2efe3bebaa324a0697464a47e 100644
+--- a/pnpm-workspace.yaml
++++ b/pnpm-workspace.yaml
+@@ -130,2 +130,3 @@ overrides:
+   "@exodus/bytes": 1.15.1
++  mdast-util-gfm-autolink-literal: 2.0.1
+   mdast-util-math: 3.0.0
+@@ -284,2 +285,3 @@ patchedDependencies:
+   react-native-image-viewing@0.2.2: patches/react-native-image-viewing@0.2.2.patch
++  mdast-util-gfm-autolink-literal@2.0.1: patches/mdast-util-gfm-autolink-literal@2.0.1.patch
+   mdast-util-math@3.0.0: patches/mdast-util-math@3.0.0.patch

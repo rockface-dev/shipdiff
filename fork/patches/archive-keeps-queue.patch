@@ -1,0 +1,528 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 08:50:02 -0600
+Subject: [PATCH] server: archiving a thread keeps the messages a person has
+ waiting
+
+Intent: Archiving a thread cancelled every message that waited in its queue, and Undo or "Unarchive" brought the thread back without them: the text was still stored, but nothing showed it, and nothing had asked. The same happened when another agent archived the thread, and to a side chat that its parent took along. A message that a person wrote now stays in the queue, paused as Stop leaves it: the thread comes back with it, and it is sent only when the person resumes the queue or sends something. Nothing starts while the thread is archived, nor by itself afterwards, also when a rewind that was still running then fails. An archived thread's waiting message holds up nobody else: the task of a delegated thread ends with what it has, its parent can be archived, and "Turn into project" is not refused over it. Messages of agents, scheduled tasks and notifications are cancelled as before; settling draws the same line. In a thread that was archived before this change the messages stay cancelled.
+
+Kind: temporary. Goes when upstream keeps them, or asks before it archives.
+
+Upstream: #67465 (closed).
+
+Check: apps/server/stories/ArchiveKeepsQueue.story.ts, and archivedQueue.test.ts and SubagentProjection.test.ts (apps/server/src/orchestration-v2); without the lines they fail. One line is only read: releaseCompletedRunHolds, for a compaction archived between its end and its checkpoint. Two of upstream's tests stated the old way and are changed: ThreadFork.story.ts and runtimeLayer.test.ts.
+Fork-Patch: archive-keeps-queue.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/mcp/OrchestratorMcpService.ts b/apps/server/src/mcp/OrchestratorMcpService.ts
+index 96232f9366d5fbdbe2adb34ab3367bbfc40273d2..a108022bb912b462502602fa1b5dc2776e3a618a 100644
+--- a/apps/server/src/mcp/OrchestratorMcpService.ts
++++ b/apps/server/src/mcp/OrchestratorMcpService.ts
+@@ -858,3 +858,3 @@ function delegatedTaskWork(
+     OrchestrationV2ThreadProjection,
+-    "runs" | "messages" | "contextTransfers" | "subagents" | "providerThreads"
++    "thread" | "runs" | "messages" | "contextTransfers" | "subagents" | "providerThreads"
+   >,
+diff --git a/apps/server/src/orchestration-v2/Orchestrator.ts b/apps/server/src/orchestration-v2/Orchestrator.ts
+index bf2fe1e34802d60b0723e4925456c819042c3bb0..b6faaf58b4edd7e97a90901861170a7aa7ba6df1 100644
+--- a/apps/server/src/orchestration-v2/Orchestrator.ts
++++ b/apps/server/src/orchestration-v2/Orchestrator.ts
+@@ -303,2 +303,3 @@ import * as RunExecutionService from "./RunExecutionService.ts";
+ import { makeInterruptResultTurnItem } from "./runInterruptResult.ts";
++import { heldByArchive } from "./archivedQueue.ts";
+ import { BackgroundCompactions } from "./BackgroundCompactionService.ts";
+@@ -963,5 +964,9 @@ export const UNFINISHED_WORK_RECORD_FILTER = {
+ 
+-/** Unfinished runs (including queued) or open requests block moving a thread to another project. */
++/**
++ * Unfinished runs (including queued) or open requests block moving a thread to another project.
++ * What an archived thread holds works on nothing.
++ */
+ export function threadHasUnfinishedWork(records: {
+-  readonly runs: ReadonlyArray<{ readonly status: string }>;
++  readonly thread: Pick<OrchestrationV2AppThread, "archivedAt">;
++  readonly runs: ReadonlyArray<Pick<OrchestrationV2Run, "status" | "queueHeld">>;
+   readonly runtimeRequests: ReadonlyArray<{ readonly status: string }>;
+@@ -975,3 +980,4 @@ export function threadHasUnfinishedWork(records: {
+         run.status !== "interrupted" &&
+-        run.status !== "rolled_back",
++        run.status !== "rolled_back" &&
++        !(records.thread.archivedAt !== null && run.status === "queued" && run.queueHeld === true),
+     ) || records.runtimeRequests.some((request) => request.status === "pending")
+@@ -4546,2 +4552,4 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+       return;
++    // Archiving holds what waits until a person takes the thread back out and resumes it.
++    if (projection.thread.archivedAt !== null) return;
+     const { messages } = projection;
+@@ -7637,5 +7645,55 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+       }
++      const heldRuns = heldByArchive(
++        archive.runs,
++        yield* projectionStore
++          .getMessagesById(
++            command.threadId,
++            archive.runs.flatMap((run) => (run.status === "queued" ? [run.userMessageId] : [])),
++          )
++          .pipe(mapDispatchError(command)),
++      );
++      for (const run of archive.runs) {
++        const held = heldRuns.get(run.id);
++        if (held === undefined) continue;
++        // Written for one that is held already too: a parent hears only of a run update that its
++        // child, now archived, awaits nobody.
++        yield* emitEvent({
++          type: "run.updated",
++          threadId: command.threadId,
++          runId: run.id,
++          providerInstanceId: run.providerInstanceId,
++          occurredAt: now,
++          payload: held,
++        });
++      }
++      // A rewind that fails lets go of what it held, unless the run behind it carries Stop's mark.
++      if (
++        heldRuns.size > 0 &&
++        (yield* pendingRollback(thread).pipe(mapDispatchError(command))) !== undefined
++      ) {
++        const { runs } = yield* loadProjectionForCommand(command, ["runs"], {
++          runStatuses: [],
++          includeLatestExecutedRun: true,
++        });
++        const run = latestExecutedRun(runs);
++        if (run !== null) {
++          yield* markStoppedRun({
++            command: {
++              type: "run.interrupt",
++              commandId: command.commandId,
++              threadId: command.threadId,
++              runId: run.id,
++              reason: "Thread archived.",
++            },
++            events,
++            thread,
++            run,
++            now,
++          });
++        }
++      }
+       const runsToCancel = archive.runs.filter(
+         (run) =>
+-          run.status === "queued" || (run.status === "preparing" && !interruptedRuns.has(run.id)),
++          (run.status === "queued" && !heldRuns.has(run.id)) ||
++          (run.status === "preparing" && !interruptedRuns.has(run.id)),
+       );
+@@ -7770,3 +7828,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+         projection: {
+-          runs: runs.map((run) => cancelledRuns.get(run.id) ?? interruptedRuns.get(run.id) ?? run),
++          runs: runs.map(
++            (run) =>
++              cancelledRuns.get(run.id) ??
++              interruptedRuns.get(run.id) ??
++              heldRuns.get(run.id) ??
++              run,
++          ),
+           subagents: archive.subagents.map((task) => interruptedTasks.get(task.id) ?? task),
+diff --git a/apps/server/src/orchestration-v2/SubagentProjection.test.ts b/apps/server/src/orchestration-v2/SubagentProjection.test.ts
+index fd630ec891148f4e90388537618a01166eceaca5..70789f0ff5b8f3027f3458c2bcabc0482b9e2537 100644
+--- a/apps/server/src/orchestration-v2/SubagentProjection.test.ts
++++ b/apps/server/src/orchestration-v2/SubagentProjection.test.ts
+@@ -217,2 +217,13 @@ it("waits for nested work and retains the report across monitor acknowledgements
+   assert.equal(held.resultRun?.id, cancelled.id);
++  // A person's held message is the child's next work, until the child is archived.
++  const asked = {
++    ...projection,
++    runs: [cancelled, { ...pending, queueHeld: true }],
++    messages: [{ runId: pending.id, createdBy: "user" as const }],
++  };
++  assert.equal(delegatedTaskProgress(asked).state, "working");
++  assert.equal(
++    delegatedTaskProgress({ ...asked, thread: { archivedAt: childCreatedAt } }).state,
++    "result_available",
++  );
+   const report = { ...pending, status: "completed" as const, startedAt: parentCreatedAt };
+diff --git a/apps/server/src/orchestration-v2/archivedQueue.test.ts b/apps/server/src/orchestration-v2/archivedQueue.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..ea3c759d8fc488b693f6caa4e9c752ca0b7b67bc
+--- /dev/null
++++ b/apps/server/src/orchestration-v2/archivedQueue.test.ts
+@@ -0,0 +1,93 @@
++import { assert, it } from "@effect/vitest";
++import { CommandId, EventId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
++import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
++import * as DateTime from "effect/DateTime";
++import * as Effect from "effect/Effect";
++
++import * as SqlitePersistence from "../persistence/Sqlite.ts";
++import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
++import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
++import * as EventSink from "./EventSink.ts";
++import * as Orchestrator from "./Orchestrator.ts";
++import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
++
++const instanceId = ProviderInstanceId.make("codex");
++const adapter = {
++  instanceId,
++  driver: ProviderDriverKind.make("codex"),
++  getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
++  planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
++  openSession: () => Effect.die("No provider process needed for a queue"),
++} as ProviderAdapter.ProviderAdapter["Service"];
++const layerTest = ProviderReplayHarness.layerWithRegistry(
++  { name: "archived-queue" },
++  ProviderAdapterRegistry.layerFromAdapters([adapter]),
++  { databaseLayer: SqlitePersistence.layerMemory, runEffectWorker: false },
++);
++
++// Archive writes a run with delegated results a second time, to end its wait for them.
++it.effect("a waiting message stays held when its run's delegated results are given up", () =>
++  Effect.gen(function* () {
++    const orchestrator = yield* Orchestrator.OrchestratorV2;
++    const threadId = ThreadId.make("thread:archived-queue");
++    const modelSelection = { instanceId, model: "gpt-5.1-codex" };
++    const sender = { createdBy: "user", creationSource: "web" } as const;
++    yield* orchestrator.dispatch({
++      type: "thread.create",
++      ...sender,
++      commandId: CommandId.make("create"),
++      threadId,
++      projectId: ProjectId.make("project:archived-queue"),
++      title: "Archived queue",
++      modelSelection,
++      runtimeMode: "full-access",
++      interactionMode: "default",
++      branch: null,
++      worktreePath: null,
++    });
++    for (const [id, mode] of [
++      ["first", "defer_start"],
++      ["waiting", "queue_after_active"],
++    ] as const) {
++      yield* orchestrator.dispatch({
++        type: "message.dispatch",
++        ...sender,
++        commandId: CommandId.make(id),
++        threadId,
++        messageId: MessageId.make(id),
++        text: id,
++        attachments: [],
++        modelSelection,
++        dispatchMode: { type: mode },
++      });
++    }
++    const queued = (yield* orchestrator.getThreadProjection(threadId)).runs[1]!;
++    assert.equal(queued.status, "queued");
++    yield* (yield* EventSink.EventSinkV2).write({
++      events: [
++        {
++          id: EventId.make("open-cohort"),
++          type: "run.updated",
++          threadId,
++          runId: queued.id,
++          occurredAt: yield* DateTime.now,
++          payload: {
++            ...queued,
++            delegatedCompletion: { disposition: "open", nextGeneration: 1, delivery: null },
++          },
++        },
++      ],
++    });
++
++    yield* orchestrator.dispatch({
++      type: "thread.archive",
++      commandId: CommandId.make("archive"),
++      threadId,
++    });
++    const run = (yield* orchestrator.getThreadProjection(threadId)).runs[1]!;
++    assert.equal(run.delegatedCompletion?.disposition, "disposed");
++    assert.equal(run.status, "queued");
++    assert.isTrue(run.queueHeld);
++  }).pipe(Effect.provide(layerTest)),
++);
+diff --git a/apps/server/src/orchestration-v2/archivedQueue.ts b/apps/server/src/orchestration-v2/archivedQueue.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..3783df0a1245cd20ff0155e6280a61b7c33251b4
+--- /dev/null
++++ b/apps/server/src/orchestration-v2/archivedQueue.ts
+@@ -0,0 +1,29 @@
++import type { MessageId, RunId } from "@t3tools/contracts/baseSchemas";
++import type {
++  OrchestrationV2ConversationMessage,
++  OrchestrationV2Run,
++} from "@t3tools/contracts/orchestrationV2";
++
++/**
++ * The waiting messages that a person wrote, held as Stop holds them, so that unarchiving shows them
++ * again and starts none. Settling draws the same line: it refuses over these and cancels the others.
++ */
++export function heldByArchive(
++  runs: ReadonlyArray<OrchestrationV2Run>,
++  messages: ReadonlyMap<MessageId, OrchestrationV2ConversationMessage>,
++): Map<RunId, OrchestrationV2Run> {
++  const held = new Map<RunId, OrchestrationV2Run>();
++  for (const run of runs) {
++    const message = messages.get(run.userMessageId);
++    if (
++      run.status === "queued" &&
++      message?.createdBy === "user" &&
++      message.scheduledTaskId === undefined &&
++      message.notification === undefined &&
++      message.delegatedCompletion === undefined
++    ) {
++      held.set(run.id, { ...run, queueHeld: true });
++    }
++  }
++  return held;
++}
+diff --git a/apps/server/src/orchestration-v2/runtimeLayer.test.ts b/apps/server/src/orchestration-v2/runtimeLayer.test.ts
+index d22f8d37a319d33f80d2f6317319176afb4a5187..eb41709156daebe8d83bc6be16001ae938fcea2e 100644
+--- a/apps/server/src/orchestration-v2/runtimeLayer.test.ts
++++ b/apps/server/src/orchestration-v2/runtimeLayer.test.ts
+@@ -4421,2 +4421,5 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
+         ...prepare,
++        // Archive keeps a user's queued message, and cancels an agent's.
++        createdBy: "agent",
++        creationSource: "mcp",
+         commandId: CommandId.make("archive-queued-message"),
+diff --git a/apps/server/stories/ArchiveKeepsQueue.story.ts b/apps/server/stories/ArchiveKeepsQueue.story.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..6eb888935bcc93e46a1608f92edff0a27a9eb0b4
+--- /dev/null
++++ b/apps/server/stories/ArchiveKeepsQueue.story.ts
+@@ -0,0 +1,200 @@
++import { assert, describe, it } from "@effect/vitest";
++import { ScheduledTaskId, type ThreadId } from "@t3tools/contracts/baseSchemas";
++
++import { threadHasUnfinishedWork } from "../src/orchestration-v2/Orchestrator.ts";
++import { Provider, Story, Thread } from "../testkit/story/Story.ts";
++
++/** Every message that still waits, in order, and whether it waits for a person. */
++const waiting = (threadId: ThreadId, expected: Array<string>) =>
++  Story.projection(threadId, (p) => {
++    const queued = p.runs.filter((run) => run.status === "queued");
++    assert.deepEqual(
++      queued.map((run) => p.messages.find(({ id }) => id === run.userMessageId)?.text),
++      expected,
++    );
++    assert.isTrue(queued.every((run) => run.queueHeld === true));
++  });
++
++describe("Spec: archiving keeps what a person has waiting", () => {
++  const story = Story.make({ name: "archive-keeps-queue" });
++
++  it.effect("a stopped thread comes back with its messages, and each is sent once", () => {
++    const t1 = Thread.ref("archive-stopped");
++    return story(
++      Story.runningTurn(t1, "active"),
++      Story.when(
++        Thread.queue(t1, "first waiting"),
++        Thread.queue(t1, "from an agent", { createdBy: "agent", creationSource: "mcp" }),
++        Thread.queue(t1, "from a task", { scheduledTaskId: ScheduledTaskId.make("schedule:a") }),
++        Thread.queue(t1, "second waiting"),
++      ),
++      Story.when(Thread.stop(t1)),
++      Story.turnInterrupts(t1),
++      Story.when(Thread.archive(t1)),
++      Story.call(Provider.unloadThread, { threadId: t1 }),
++      Story.succeed(Provider.unloadThread),
++      Story.runs(t1, [
++        "interrupted",
++        "queued:held",
++        "cancelled:held",
++        "cancelled:held",
++        "queued:held",
++      ]),
++
++      // Nor does it keep the folder from becoming a project, before a person has the thread back.
++      Story.projection(t1, (p) => assert.isFalse(threadHasUnfinishedWork(p))),
++
++      // Neither a restart, nor the return, nor the queue's own sweep starts one.
++      Story.reconcile(),
++      Story.resumeQueuedRuns(),
++      Story.when(Thread.unarchive(t1)),
++      Story.resumeQueuedRuns(),
++      waiting(t1, ["first waiting", "second waiting"]),
++      Story.projection(t1, (p) => assert.isTrue(threadHasUnfinishedWork(p))),
++      Story.shell(t1, (shell) => assert.isNull(shell.activeRunId)),
++
++      Story.when(Thread.resumeQueue(t1)),
++      Story.turnStarts(t1, /first waiting/),
++      Story.emit(Provider.turnCompleted(t1)),
++      Story.turnStarts(t1, /second waiting/),
++      Story.emit(Provider.turnCompleted(t1)),
++      Story.runs(t1, ["interrupted", "completed", "cancelled:held", "cancelled:held", "completed"]),
++    );
++  });
++
++  it.effect("a turn that ends only after the thread is back does not start the next one", () => {
++    const t1 = Thread.ref("archive-running");
++    return story(
++      Story.runningTurn(t1, "active"),
++      Story.when(Thread.queue(t1, "waiting")),
++      Story.when(Thread.archive(t1)),
++      Story.call(Provider.interruptTurn, { threadId: t1, requestRuntimeRestart: true }),
++      Story.when(Thread.unarchive(t1)),
++      Story.succeed(Provider.interruptTurn),
++      Story.emit(Provider.turnInterrupted(t1)),
++      Story.call(Provider.unloadThread, { threadId: t1 }),
++      Story.succeed(Provider.unloadThread),
++      waiting(t1, ["waiting"]),
++      Story.runs(t1, ["interrupted", "queued:held"]),
++    );
++  });
++
++  it.effect.each(["stopped", "running"] as const)(
++    "the task of a child archived while %s ends, and its parent can be archived",
++    (when) => {
++      const parent = Thread.ref(`archive-parent-${when}`);
++      const child = Thread.ref(`archive-child-${when}`);
++      const stops = [
++        Story.call(Provider.interruptTurn, { threadId: child }),
++        Story.succeed(Provider.interruptTurn),
++        Story.emit(Provider.turnInterrupted(child)),
++      ];
++      const unloads = [
++        Story.call(Provider.unloadThread, { threadId: child }),
++        Story.succeed(Provider.unloadThread),
++      ];
++      const task = (status: string) =>
++        Story.projection(parent, (p) => {
++          assert.equal(p.subagents[0]?.status, status);
++          assert.equal(p.subagents[0]?.result === null, status === "running");
++        });
++      return story(
++        Story.runningTurn(parent, "delegate a review"),
++        Story.when(Thread.delegate(parent, "review it", { as: child, completionWake: "always" })),
++        Story.turnStarts(child),
++        Story.emit(Provider.turnCompleted(parent)),
++        Story.when(Thread.queue(child, "waiting")),
++        ...(when === "stopped"
++          ? [
++              Story.when(Thread.stop(child)),
++              ...stops,
++              task("running"),
++              Story.when(Thread.archive(child)),
++              ...unloads,
++            ]
++          : [Story.when(Thread.archive(child)), ...stops, ...unloads]),
++        Story.turnStarts(parent),
++        Story.emit(Provider.turnCompleted(parent)),
++        task("interrupted"),
++        Story.when(Thread.archive(parent)),
++        ...unloads,
++        Story.call(Provider.unloadThread, { threadId: parent }),
++        Story.succeed(Provider.unloadThread),
++        Story.when(Thread.unarchive(child)),
++        Story.resumeQueuedRuns(),
++        waiting(child, ["waiting"]),
++      );
++    },
++  );
++
++  it.effect.each(["before", "after"] as const)(
++    "a rewind that fails %s the thread is back lets go of nothing",
++    (failed) => {
++      const rewind = Story.make({
++        name: `archive-rewind-${failed}`,
++        expectedFailedEffects: ["provider-thread.rollback"],
++      });
++      const t1 = Thread.ref(`archive-rewind-${failed}`);
++      const back = Story.when(Thread.unarchive(t1));
++      const failedAttempts = Array.from({ length: 4 }, () => [
++        Story.call(Provider.rollbackThread, { threadId: t1 }),
++        Story.fail(Provider.rollbackThread, Provider.rollbackError("rewind failed")),
++        Story.advance("5 minutes"),
++      ]).flat();
++      return rewind(
++        Story.runningTurn(t1, "limited"),
++        Story.when(Thread.queue(t1, "waiting")),
++        Story.emit(
++          Provider.turnFailed(t1, {
++            message: "Usage limit reached",
++            class: "usage_limit",
++            code: "usage_limit",
++            resetInMs: 60 * 60_000,
++          }),
++        ),
++        Story.when(Thread.rollback(t1, 0, { restoreFiles: false })),
++        Story.call(Provider.rollbackThread, { threadId: t1 }),
++        Story.when(Thread.archive(t1)),
++        ...(failed === "after" ? [back] : []),
++        Story.fail(Provider.rollbackThread, Provider.rollbackError("rewind failed")),
++        Story.advance("5 minutes"),
++        ...failedAttempts,
++        ...(failed === "before" ? [back] : []),
++        Story.advance("61 minutes"),
++        Story.resumeQueuedRuns(),
++        waiting(t1, ["waiting"]),
++      );
++    },
++  );
++
++  it.effect("a restarted compaction that completes all the same lets go of nothing", () => {
++    const restarts = Story.make({
++      name: "archive-restarted-compaction",
++      continueThreadsAfterServerUpdate: true,
++    });
++    const t1 = Thread.ref("archive-restarted-compaction");
++    const compaction = [
++      Story.call(Provider.compactThread, { threadId: t1, text: "/compact" }),
++      Story.succeed(Provider.compactThread),
++      Story.emit(Provider.turnRunning(t1)),
++    ];
++    return restarts(
++      Story.runningTurn(t1, "hello"),
++      Story.emit(Provider.turnCompleted(t1)),
++      Story.when(Thread.send(t1, "/compact")),
++      compaction,
++      Story.when(Thread.queue(t1, "waiting")),
++      Story.reconcile("startup"),
++      compaction,
++      Story.when(Thread.archive(t1)),
++      Story.call(Provider.interruptTurn, { threadId: t1 }),
++      Story.succeed(Provider.interruptTurn),
++      Story.emit(Provider.turnCompleted(t1)),
++      Story.call(Provider.unloadThread, { threadId: t1 }),
++      Story.succeed(Provider.unloadThread),
++      Story.when(Thread.unarchive(t1)),
++      Story.resumeQueuedRuns(),
++      waiting(t1, ["waiting"]),
++    );
++  });
++});
+diff --git a/apps/server/stories/ThreadFork.story.ts b/apps/server/stories/ThreadFork.story.ts
+index 66a3f7f4b645510c66d586c7cfe4b863499813be..30a4bb924c46bf92a5089557bad9cb98aeeb905a 100644
+--- a/apps/server/stories/ThreadFork.story.ts
++++ b/apps/server/stories/ThreadFork.story.ts
+@@ -197,3 +197,3 @@ describe("Spec: Thread Fork, Side Chats & Merge Back", () => {
+ 
+-        // Archiving parent interrupts, cancels queued work, detaches sessions, and archives its active side chat.
++        // Archiving parent interrupts, holds the user's queue, detaches sessions, and archives its active side chat.
+         Story.when(Thread.archive(parent)),
+@@ -209,3 +209,4 @@ describe("Spec: Thread Fork, Side Chats & Merge Back", () => {
+           assert.equal(p.runs[0]?.status, "interrupted");
+-          assert.equal(p.runs[1]?.status, "cancelled");
++          assert.equal(p.runs[1]?.status, "queued");
++          assert.isTrue(p.runs[1]?.queueHeld);
+           assert.isEmpty(p.providerSessions);
+diff --git a/packages/provider-core/src/server/subagentProjection.ts b/packages/provider-core/src/server/subagentProjection.ts
+index 2396fe5f2cbccc85eb6e7ffc44e422594bb621fe..0f2df71ff93fca8539a6c97370bad2bc9d1f1559 100644
+--- a/packages/provider-core/src/server/subagentProjection.ts
++++ b/packages/provider-core/src/server/subagentProjection.ts
+@@ -445,2 +445,3 @@ export function delegatedTaskProgress(
+   projection: {
++    readonly thread: Pick<OrchestrationV2ThreadProjection["thread"], "archivedAt">;
+     readonly runs: OrchestrationV2ThreadProjection["runs"];
+@@ -477,3 +478,4 @@ export function delegatedTaskProgress(
+   );
+-  // Held wakes wait on nobody, but a held message the user wrote is the child's next work.
++  // Held wakes wait on nobody, but a held message the user wrote is the child's next work. An
++  // archived child keeps that message without anybody at it, so its task ends with what it has.
+   const userRunIds = new Set(
+@@ -485,3 +487,5 @@ export function delegatedTaskProgress(
+   );
+-  const awaitsUserRun = workRuns.some((run) => held(run) && userRunIds.has(run.id));
++  const awaitsUserRun =
++    projection.thread.archivedAt === null &&
++    workRuns.some((run) => held(run) && userRunIds.has(run.id));
+   const children =

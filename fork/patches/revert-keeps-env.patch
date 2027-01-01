@@ -1,0 +1,666 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 09:40:04 +0000
+Subject: [PATCH] server: "Revert files too" keeps .env files
+
+Intent: reverting a turn that had put .env into .gitignore deleted the person's .env for good, or wrote an older text over it. The checkpoint's .gitignore came back, the file no longer counted as ignored, and git clean removed it, though no checkpoint holds an ignored file. The next revert could do the same with one that the first had kept. And when the checkpoint was older than the rule, it held the .env of that time, which git restore wrote over the one with the real key. A restore no longer deletes an untracked .env, .env.local, .envrc or any other file whose name starts with .env, in any folder. One that the turn itself made stays too, and so does one that a rewind brought before it failed half way. It also leaves the text of such a file alone when the file is there and Git does not track it, ignored or not. Being ignored at that moment was not enough: the first revert took the rule back, and a second one, a turn further back, then wrote the old text over the new one. So a text that the turn itself wrote into an untracked .env stays too: nothing tells it from the person's, and a file too many does less harm than a lost key. A folder that took the file's place still goes, unless it is ignored. The restore ends with a reset, which made Git track again a .env that HEAD has and the turn had taken out of Git, so the next revert wrote the checkpoint's older text over the key, or deleted the file when the checkpoint has none. The reset now leaves such a file untracked. One that Git tracks still gets the checkpoint's text, and one that is gone comes back. Putting a failed rewind back spares nothing, because the text on disk is then the rewind's own. All other files that only the turn's rules hid still go: upstream removes those on purpose.
+
+Kind: temporary. Goes when upstream's restore keeps ignored env files itself.
+
+Upstream: none known.
+
+Check: apps/server/src/vcs/restoreKeepsEnv.test.ts, on a real repository.
+Fork-Patch: revert-keeps-env.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/vcs/GitVcsDriver.ts b/apps/server/src/vcs/GitVcsDriver.ts
+index 8515a5d889a61898a55dadbb2e9dbd7826e415ee..b4ef6905803f37d800f7ff6aaed238077667aa9c 100644
+--- a/apps/server/src/vcs/GitVcsDriver.ts
++++ b/apps/server/src/vcs/GitVcsDriver.ts
+@@ -76,2 +76,3 @@ import {
+ import * as CheckpointTargetedRestore from "./checkpointTargetedRestore.ts";
++import { findEnvFilesToKeep, isEnvFile, KEEP_ENV_FILES } from "./restoreKeepsEnv.ts";
+ import { releaseIndexLock } from "./gitIndexLock.ts";
+@@ -3487,2 +3488,4 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
+     readonly untrackedPaths: ReadonlySet<string>;
++    /** Those of them that are env files, from the workspace folder. Undefined when not listed. */
++    readonly untrackedEnvFiles: ReadonlyArray<string> | undefined;
+     /** Kept as an exit: failing the probe would drop the token, and with it the guard against links. */
+@@ -4175,2 +4178,3 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
+           untrackedPaths: new Set(untracked),
++          untrackedEnvFiles: untracked?.map((file) => file.slice(prefix.length)).filter(isEnvFile),
+           capturedAt,
+@@ -4224,2 +4228,19 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
+       );
++      const { kept: keptEnvFiles, stayUntracked } = yield* findEnvFilesToKeep({
++        cwd: input.cwd,
++        checkpointRef: input.checkpointRef,
++        checkpointCommit: commitOid,
++        untracked: prepared?.untrackedEnvFiles,
++        streamDiff: (args, onLine) =>
++          streamLines(operation, input.cwd, [...args, "--", ...scope], onLine),
++        fileSystem,
++        ignoreCase: prepared?.ignoreCase === true,
++        listTracked: (pathspecs) =>
++          execute({
++            operation,
++            cwd: input.cwd,
++            args: ["ls-files", "-z", "--", ...pathspecs],
++          }).pipe(Effect.map(({ stdout }) => stdout)),
++        filterIgnoredPaths,
++      });
+       const resetIndex = Effect.gen(function* () {
+@@ -4230,3 +4251,14 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
+           cwd: input.cwd,
+-          args: [...longPaths, "reset", "--quiet", "--", ...scope],
++          ...(stayUntracked.size > 0
++            ? {
++                args: [
++                  ...longPaths,
++                  "reset",
++                  "--quiet",
++                  "--pathspec-from-file=-",
++                  "--pathspec-file-nul",
++                ],
++                stdin: [...scope, ...excludedPathspecs([...stayUntracked])].join("\0") + "\0",
++              }
++            : { args: [...longPaths, "reset", "--quiet", "--", ...scope] }),
+         });
+@@ -4240,3 +4272,8 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
+         if (prepared === undefined) return;
+-        if (yield* stageUntouched(operation, input.cwd, prepared, onSpawn)) indexNeedsReset = true;
++        // Not the env files that stay, since the reset may pass over them.
++        const rewritePaths = prepared.rewritePaths.filter(
++          (entry) => !keptEnvFiles.has(entry.slice(prepared.prefix.length)),
++        );
++        const toStage = { ...prepared, rewritePaths };
++        if (yield* stageUntouched(operation, input.cwd, toStage, onSpawn)) indexNeedsReset = true;
+       });
+@@ -4359,2 +4396,3 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
+         }
++        for (const file of keptEnvFiles.values()) changedFolders.delete(prepared.prefix + file);
+         const linked = yield* removeNewLinks(operation, input.cwd, prepared, changedFolders);
+@@ -4362,3 +4400,6 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
+         const plan =
+-          prepared.cleanDryRunDirs === undefined || linked || diff?.stdoutTruncated
++          prepared.cleanDryRunDirs === undefined ||
++          linked ||
++          diff?.stdoutTruncated ||
++          keptEnvFiles.size > 0
+             ? undefined
+@@ -4477,3 +4518,6 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
+       // clean so a rule removed outside the workspace cannot expose them to deletion.
+-      const keepIndexed: string[] = [];
++      // The env files are not indexed; restore only has to pass over them.
++      const keepIndexed = excludedPathspecs([...new Set(keptEnvFiles.values())]).map(
++        quoteGitPatchPath,
++      );
+       if (nestedIgnored !== undefined) {
+@@ -4505,3 +4549,4 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
+             args: ["ls-files", "--cached", `--with-tree=${commitOid}`, "-z", "--", ...scope],
+-            maxOutputBytes: 1,
++            // Room for the env files that stay: restore fails when it has nothing else to match.
++            maxOutputBytes: 1 + Buffer.byteLength([...keptEnvFiles.keys()].join("\0")),
+             outputMode: "truncate",
+@@ -4636,2 +4681,4 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
+               if (!ignoredAtCheckpoint.paths.has(entry)) return Effect.succeed(false);
++              // clean passes over these, and the reset may too: it would leave the placeholder.
++              if (isEnvFile(unquoteGitPatchPath(entry))) return Effect.succeed(false);
+               if (!/(?:^"?|\/)\.gitignore"?$/i.test(entry)) return Effect.succeed(true);
+@@ -4665,2 +4712,4 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
+       }
++      // No checkpoint holds an ignored .env, and restoring .gitignore can make one look like any
++      // new file, now or at the next restore. So env files stay, even one that the turn made.
+       const clean = execute({
+@@ -4668,3 +4717,3 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
+         cwd: input.cwd,
+-        args: [...longPaths, "clean", "-fd", ...keepDeviceFiles, "--", ...scope],
++        args: [...longPaths, "clean", "-fd", ...keepDeviceFiles, ...KEEP_ENV_FILES, "--", ...scope],
+         env: { LC_ALL: "C" },
+@@ -4687,3 +4736,11 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
+           cwd: input.cwd,
+-          args: [...longPaths, "clean", "-dn", ...keepDeviceFiles, "--", ...scope],
++          args: [
++            ...longPaths,
++            "clean",
++            "-dn",
++            ...keepDeviceFiles,
++            ...KEEP_ENV_FILES,
++            "--",
++            ...scope,
++          ],
+           env: { LC_ALL: "C" },
+diff --git a/apps/server/src/vcs/checkpointTargetedRestore.ts b/apps/server/src/vcs/checkpointTargetedRestore.ts
+index bd8b1501ae043fbb1eff99e5ec1e11b84e503dc3..c600195321673c1072b172774ae1d7f737a77859 100644
+--- a/apps/server/src/vcs/checkpointTargetedRestore.ts
++++ b/apps/server/src/vcs/checkpointTargetedRestore.ts
+@@ -2,2 +2,4 @@ import { unquoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
+ 
++import { isEnvFile } from "./restoreKeepsEnv.ts";
++
+ /** Above this, one full restore costs less than handling paths one by one. */
+@@ -59,3 +61,3 @@ const hasCaseCollision = (paths: ReadonlyArray<string>) => {
+  * attribute rules change, a submodule moves, a path swaps between file and directory, or two
+- * spellings share one file.
++ * spellings share one file. Also when an env file would go, which a full restore keeps.
+  */
+@@ -81,3 +83,4 @@ export const planTargetedRestore = (input: {
+       !entryPath.startsWith(input.prefix) ||
+-      IGNORE_OR_ATTRIBUTES_PATH.test(entryPath)
++      IGNORE_OR_ATTRIBUTES_PATH.test(entryPath) ||
++      (header[3] === "D" && isEnvFile(entryPath))
+     ) {
+diff --git a/apps/server/src/vcs/restoreKeepsEnv.test.ts b/apps/server/src/vcs/restoreKeepsEnv.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..ca04e88dbb8890da2d048de091e5ea337c71b06e
+--- /dev/null
++++ b/apps/server/src/vcs/restoreKeepsEnv.test.ts
+@@ -0,0 +1,390 @@
++import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
++import * as NodeServices from "@effect/platform-node/NodeServices";
++import { CheckpointRef } from "@t3tools/contracts/baseSchemas";
++import { assert, it } from "@effect/vitest";
++import * as Effect from "effect/Effect";
++import * as FileSystem from "effect/FileSystem";
++import * as Layer from "effect/Layer";
++import * as Path from "effect/Path";
++import * as TestClock from "effect/testing/TestClock";
++
++import * as ServerConfig from "../config.ts";
++import * as GitVcsDriver from "./GitVcsDriver.ts";
++import { findEnvFilesToKeep } from "./restoreKeepsEnv.ts";
++import * as VcsProcess from "./VcsProcess.ts";
++
++const layerTest = Layer.mergeAll(GitVcsDriver.layerVcs, GitVcsDriver.layer).pipe(
++  Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "restore-keeps-env-" })),
++  Layer.provideMerge(VcsProcess.layer),
++  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
++);
++
++it.effect.each([
++  "added",
++  "added in a new file",
++  "dropped",
++  "dropped and staged",
++  "overruled in a new file",
++] as const)("a restore keeps ignored .env files when the turn's rule for them was %s", (rule) =>
++  Effect.gen(function* () {
++    const fs = yield* FileSystem.FileSystem;
++    const path = yield* Path.Path;
++    const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "restore-keeps-env-" });
++    const driver = yield* GitVcsDriver.makeVcsDriverShape();
++    const git = (...args: ReadonlyArray<string>) =>
++      driver.execute({ operation: "restore-keeps-env-test", cwd, args });
++    const write = Effect.fnUntraced(function* (file: string, contents: string) {
++      yield* fs.makeDirectory(path.dirname(path.join(cwd, file)), { recursive: true });
++      yield* fs.writeFileString(path.join(cwd, file), contents);
++    });
++    yield* git("init");
++    yield* git("config", "user.email", "test@example.test");
++    yield* git("config", "user.name", "Test");
++    yield* write("file.txt", "before\n");
++    const added = rule.startsWith("added");
++    const withRule = "node_modules/\n.env\nbuild/\nsecrets/\n";
++    const withoutRule = "node_modules/\n";
++    if (rule !== "added in a new file") {
++      yield* write(".gitignore", added ? withoutRule : withRule);
++    }
++    yield* git("add", ".");
++    yield* git("commit", "-m", "initial");
++    const mine = [".env", "packages/api/.env", "secrets/.env"];
++    const writeMine = Effect.forEach(mine, (file) => write(file, `MINE ${file}\n`));
++    if (!added) yield* writeMine;
++    const checkpointRef = CheckpointRef.make("refs/t3/checkpoints/restore-keeps-env");
++    yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
++
++    yield* write("file.txt", "turn\n");
++    if (rule === "overruled in a new file") yield* write("packages/api/.gitignore", "!.env\n");
++    else yield* write(".gitignore", added ? withRule : withoutRule);
++    yield* write("build/output.js", "turn\n");
++    yield* write("made/index.js", "turn\n");
++    if (added) yield* writeMine;
++    if (rule === "dropped and staged") yield* git("add", "-A");
++
++    assert.isTrue(yield* driver.checkpoints.restoreCheckpoint({ cwd, checkpointRef }));
++    for (const file of mine) {
++      assert.equal(yield* fs.readFileString(path.join(cwd, file)), `MINE ${file}\n`);
++    }
++    // What the turn made goes as before.
++    assert.equal(yield* fs.readFileString(path.join(cwd, "file.txt")), "before\n");
++    if (added) assert.isFalse(yield* fs.exists(path.join(cwd, "build")));
++    assert.isFalse(yield* fs.exists(path.join(cwd, "made")));
++
++    // Stepping back once more, now with no rule left that hides them, by the app's shorter way.
++    yield* write("later.txt", "turn\n");
++    const currentCheckpointRef = CheckpointRef.make(`${checkpointRef}-now`);
++    yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef: currentCheckpointRef });
++    const prepared = yield* driver.checkpoints.prepareRestore!({ cwd, checkpointRef });
++    assert.isDefined(prepared);
++    assert.isTrue(
++      yield* driver.checkpoints.restoreCheckpoint({
++        cwd,
++        checkpointRef,
++        currentCheckpointRef,
++        prepared,
++      }),
++    );
++    for (const file of mine) {
++      assert.equal(yield* fs.readFileString(path.join(cwd, file)), `MINE ${file}\n`);
++    }
++    assert.isFalse(yield* fs.exists(path.join(cwd, "later.txt")));
++  }).pipe(Effect.scoped, Effect.provide(layerTest)),
++);
++
++// A repository with a workspace folder in it, and short names for what these tests do there.
++const makeWorkspace = Effect.fnUntraced(function* (folder: string) {
++  const fs = yield* FileSystem.FileSystem;
++  const path = yield* Path.Path;
++  const top = yield* fs.makeTempDirectoryScoped({ prefix: "restore-keeps-env-" });
++  const cwd = path.join(top, folder);
++  yield* fs.makeDirectory(cwd, { recursive: true });
++  const { checkpoints, execute } = yield* GitVcsDriver.makeVcsDriverShape();
++  const git = (...args: ReadonlyArray<string>) =>
++    execute({ operation: "restore-keeps-env-test", cwd, args }).pipe(
++      Effect.map(({ stdout }) => stdout),
++    );
++  yield* git("init");
++  yield* git("config", "user.email", "test@example.test");
++  yield* git("config", "user.name", "Test");
++  const ref = (name: string) => CheckpointRef.make(`refs/t3/checkpoints/restore-keeps-env/${name}`);
++  return {
++    fs,
++    path: (file: string) => path.join(cwd, file),
++    git,
++    ref,
++    read: (file: string) => fs.readFileString(path.join(cwd, file)),
++    write: Effect.fnUntraced(function* (file: string, contents: string) {
++      yield* fs.makeDirectory(path.dirname(path.join(cwd, file)), { recursive: true });
++      yield* fs.writeFileString(path.join(cwd, file), contents);
++    }),
++    capture: (name: string) =>
++      checkpoints.captureCheckpoint({ cwd, checkpointRef: ref(name), anySize: true }),
++    /** As the app rewinds: a snapshot of what is there now, then the restore. */
++    rewind: Effect.fnUntraced(function* (name: string) {
++      const input = { cwd, checkpointRef: ref(name) };
++      const currentCheckpointRef = ref("pre-rewind");
++      yield* checkpoints.captureCheckpoint({ cwd, checkpointRef: currentCheckpointRef });
++      const prepared = yield* checkpoints.prepareRestore!(input);
++      assert.isDefined(prepared);
++      assert.isTrue(
++        yield* checkpoints.restoreCheckpoint({ ...input, currentCheckpointRef, prepared }),
++      );
++    }),
++    /** As the app puts a failed rewind back. */
++    restore: (name: string) => checkpoints.restoreCheckpoint({ cwd, checkpointRef: ref(name) }),
++  };
++});
++
++it.effect.each([
++  { rules: ".gitignore", folder: "" },
++  { rules: ".gitignore", folder: "apps/web" },
++  // No ignore file changes, so only the env files keep the app from its shorter way.
++  { rules: ".git/info/exclude", folder: "" },
++])("a restore keeps newer untracked env files, with rules in $rules in '$folder'", (test) =>
++  Effect.gen(function* () {
++    const at = yield* makeWorkspace(test.folder);
++    // No rule names .env.shared.
++    const mine = [
++      ".env",
++      ".env.local",
++      ".ENV.Prod",
++      ".env.shared",
++      "packages/api/.env",
++      'packages/.env "ü"\t1',
++    ];
++    yield* at.write("file.txt", "before\n");
++    yield* at.write(".env.example", "OLD\n");
++    yield* at.git("add", ".");
++    yield* at.git("commit", "-m", "initial");
++    for (const file of [...mine, ".env.gone"]) yield* at.write(file, "OLD\n");
++    yield* at.capture("1");
++
++    yield* at.write("file.txt", "turn\n");
++    yield* at.write(test.rules, ".env\n.env.local\n.ENV.Prod\n.env.gone\n.env ?*\n");
++    for (const file of [...mine, ".env.example"]) yield* at.write(file, "NEW\n");
++    yield* at.fs.remove(at.path(".env.gone"));
++
++    yield* at.rewind("1");
++    for (const file of mine) assert.equal(yield* at.read(file), "NEW\n");
++    assert.equal(yield* at.read("file.txt"), "before\n");
++    // What is not there comes back, and what is tracked goes back.
++    assert.equal(yield* at.read(".env.gone"), "OLD\n");
++    assert.equal(yield* at.read(".env.example"), "OLD\n");
++    assert.equal(yield* at.git("ls-files"), ".env.example\nfile.txt\n");
++    assert.equal(yield* at.git("diff", "--cached", "--name-only"), "");
++
++    // With .gitignore gone the files are ordinary ones, which the next checkpoint holds.
++    if (test.rules === ".gitignore") {
++      yield* at.capture("2");
++      assert.equal(yield* at.git("show", `${at.ref("2")}:./.env`), "NEW\n");
++    }
++  }).pipe(Effect.scoped, Effect.provide(layerTest)),
++);
++
++it.effect("a second restore, past the turn that ignored them, keeps newer env files", () =>
++  Effect.gen(function* () {
++    const at = yield* makeWorkspace("");
++    const mine = [".env", ".ENV.Prod", "packages/api/.env"];
++    yield* at.write("file.txt", "0\n");
++    yield* at.git("add", ".");
++    yield* at.git("commit", "-m", "initial");
++    yield* at.write("file.txt", "1\n");
++    for (const file of [...mine, ".env.gone"]) yield* at.write(file, "OLD\n");
++    yield* at.capture("1");
++    yield* at.write("file.txt", "2\n");
++    yield* at.capture("2");
++    yield* at.write("file.txt", "3\n");
++    yield* at.write(".gitignore", ".env*\n.ENV*\n");
++    for (const file of [...mine, ".env.gone"]) yield* at.write(file, "NEW\n");
++
++    yield* at.rewind("2");
++    assert.isFalse(yield* at.fs.exists(at.path(".gitignore")));
++    assert.equal(yield* at.read("file.txt"), "2\n");
++    yield* at.fs.remove(at.path(".env.gone"));
++    // Twice, since the same rewind can be asked again.
++    for (const time of ["first", "second"]) {
++      yield* at.rewind("1");
++      for (const file of mine) assert.equal(yield* at.read(file), "NEW\n", `${time}: ${file}`);
++      assert.equal(yield* at.read("file.txt"), "1\n");
++      assert.equal(yield* at.read(".env.gone"), "OLD\n");
++    }
++    assert.isTrue(yield* at.restore("2"));
++    for (const file of mine) assert.equal(yield* at.read(file), "NEW\n", file);
++    assert.equal(yield* at.read("file.txt"), "2\n");
++  }).pipe(Effect.scoped, Effect.provide(layerTest)),
++);
++
++it.effect.each([
++  { committed: "before", folder: "", older: false },
++  { committed: "before", folder: "apps/web", older: true },
++  // The first checkpoint has none, so tracked again it would be deleted.
++  { committed: "after", folder: "", older: false },
++])(
++  "restores keep a .env taken out of Git, committed $committed the first checkpoint, older: $older",
++  ({ committed, folder, older }) =>
++    Effect.gen(function* () {
++      const at = yield* makeWorkspace(folder);
++      // Later than every file written here, so that the restore takes them for untouched.
++      if (older) yield* TestClock.setTime(2_000_000_000_000);
++      const mine = [".env", "packages/api/.env"];
++      const commitMine = Effect.gen(function* () {
++        for (const file of mine) yield* at.write(file, "PLACEHOLDER\n");
++        yield* at.git("add", ...mine);
++        yield* at.git("commit", "-m", "env");
++      });
++      yield* at.write("other.txt", "0\n");
++      yield* at.write("file.txt", "0\n");
++      yield* at.git("add", ".");
++      yield* at.git("commit", "-m", "initial");
++      if (committed === "before") yield* commitMine;
++      yield* at.write("file.txt", "1\n");
++      yield* at.capture("1");
++      if (committed === "after") yield* commitMine;
++      yield* at.write("file.txt", "2\n");
++      yield* at.capture("2");
++      yield* at.write("file.txt", "3\n");
++      yield* at.git("rm", "-q", "--cached", "other.txt", ...mine);
++      yield* at.write(".gitignore", ".env\n");
++      for (const file of mine) yield* at.write(file, "KEY\n");
++      for (const turn of ["2", "1", "1"]) {
++        yield* at.rewind(turn);
++        for (const file of mine) assert.equal(yield* at.read(file), "KEY\n", `${turn}: ${file}`);
++        assert.equal(yield* at.read("file.txt"), `${turn}\n`);
++        // Anything else is as HEAD has it.
++        assert.equal(yield* at.git("ls-files"), "file.txt\nother.txt\n");
++      }
++    }).pipe(Effect.scoped, Effect.provide(layerTest)),
++);
++
++it.effect.each([true, false])(
++  "a restore puts a .env back where a folder took its place, unless ignored: %s",
++  (ignored) =>
++    Effect.gen(function* () {
++      const at = yield* makeWorkspace("");
++      yield* at.write("file.txt", "before\n");
++      yield* at.write(".env", "OLD\n");
++      yield* at.capture("1");
++      yield* at.fs.remove(at.path(".env"));
++      yield* at.write(".env/pyvenv.cfg", "turn\n");
++      if (ignored) yield* at.write(".gitignore", ".env\n");
++      yield* at.rewind("1");
++      if (ignored) assert.equal(yield* at.read(".env/pyvenv.cfg"), "turn\n");
++      else assert.equal(yield* at.read(".env"), "OLD\n");
++    }).pipe(Effect.scoped, Effect.provide(layerTest)),
++);
++
++it.effect("a tracked name that was cut off does not count as another file's", () =>
++  Effect.gen(function* () {
++    const { kept } = yield* findEnvFilesToKeep({
++      cwd: "/workspace",
++      checkpointRef: "refs/t3/checkpoints/cut",
++      checkpointCommit: "cut",
++      untracked: [".env.a", ".env.secret"],
++      streamDiff: () => Effect.void,
++      fileSystem: { lstat: () => Effect.succeed({ type: "File" } as FileSystem.File.Info) },
++      ignoreCase: false,
++      // Of ".env.a" and ".env.secret.sample".
++      listTracked: () => Effect.succeed(".env.a\0.env.secret"),
++      filterIgnoredPaths: (_, paths) => Effect.succeed(paths),
++    });
++    assert.deepEqual([...kept.keys()], [".env.secret"]);
++  }),
++);
++
++it.effect("a restore takes back a tracked .env where the checkpoint has a folder", () =>
++  Effect.gen(function* () {
++    const at = yield* makeWorkspace("");
++    yield* at.write("file.txt", "before\n");
++    yield* at.write(".env/key", "OLD\n");
++    yield* at.capture("1");
++    yield* at.fs.remove(at.path(".env"), { recursive: true });
++    yield* at.write(".env", "turn\n");
++    yield* at.git("add", ".env");
++    yield* at.rewind("1");
++    assert.equal(yield* at.read(".env/key"), "OLD\n");
++  }).pipe(Effect.scoped, Effect.provide(layerTest)),
++);
++
++it.effect("a restore keeps an ignored .env that is all the checkpoint has", () =>
++  Effect.gen(function* () {
++    const at = yield* makeWorkspace("");
++    yield* at.write(".env", "OLD\n");
++    yield* at.capture("1");
++    yield* at.write(".gitignore", ".env\n");
++    yield* at.write(".env", "NEW\n");
++    yield* at.rewind("1");
++    assert.equal(yield* at.read(".env"), "NEW\n");
++    assert.isFalse(yield* at.fs.exists(at.path(".gitignore")));
++  }).pipe(Effect.scoped, Effect.provide(layerTest)),
++);
++
++it.effect("a restore keeps an ignored .env that was a folder, or is a link now", () =>
++  Effect.gen(function* () {
++    const at = yield* makeWorkspace("");
++    yield* at.write("file.txt", "before\n");
++    yield* at.write(".env/key", "OLD\n");
++    yield* at.write("linked/.env", "OLD\n");
++    yield* at.capture("1");
++    yield* at.write(".gitignore", ".env\n");
++    yield* at.fs.remove(at.path(".env"), { recursive: true });
++    yield* at.write(".env", "NEW\n");
++    yield* at.write(".git/elsewhere", "NEW\n");
++    yield* at.fs.remove(at.path("linked/.env"));
++    yield* at.fs.symlink(at.path(".git/elsewhere"), at.path("linked/.env"));
++    yield* at.rewind("1");
++    assert.equal(yield* at.read(".env"), "NEW\n");
++    assert.equal(yield* at.fs.readLink(at.path("linked/.env")), at.path(".git/elsewhere"));
++  }).pipe(Effect.scoped, Effect.provide(layerTest)),
++);
++
++it.effect("putting a failed rewind back brings the .env that the rewind wrote over", () =>
++  Effect.gen(function* () {
++    const at = yield* makeWorkspace("");
++    yield* at.write(".gitignore", ".env\n");
++    yield* at.write(".env", "OLD\n");
++    yield* at.git("add", ".gitignore");
++    yield* at.git("commit", "-m", "initial");
++    // Staged by force, so checkpoints hold it although it is ignored.
++    yield* at.git("add", "-f", ".env");
++    yield* at.capture("1");
++    yield* at.write(".env", "NEW\n");
++    yield* at.rewind("1");
++    assert.equal(yield* at.read(".env"), "OLD\n");
++    assert.isTrue(yield* at.restore("pre-rewind"));
++    assert.equal(yield* at.read(".env"), "NEW\n");
++  }).pipe(Effect.scoped, Effect.provide(layerTest)),
++);
++
++it.effect("an env file that the turn took out of Git leaves nothing but texts in the index", () =>
++  Effect.gen(function* () {
++    const at = yield* makeWorkspace("");
++    const mine = ["config/.env", "config/deep/.env/key"];
++    yield* at.write(".gitignore", ".env\n*.log\n");
++    for (const file of mine) yield* at.write(file, "OLD\n");
++    yield* at.git("add", "-f", ".gitignore", ...mine);
++    yield* at.git("commit", "-m", "initial");
++    yield* at.write("config/my.log", "MINE\n");
++    yield* at.capture("1");
++    yield* at.git("rm", "--cached", "--", ...mine);
++    for (const file of mine) yield* at.write(file, "MINE\n");
++    // Still there when the restore looks for what the turn's rules show.
++    yield* at.write("config/.gitignore", "!.env\n!*.log\n");
++    const check = Effect.gen(function* () {
++      for (const file of [...mine, "config/my.log"])
++        assert.equal(yield* at.read(file), "MINE\n", file);
++      for (const entry of (yield* at.git("ls-files", "-s")).trim().split("\n")) {
++        const type = yield* at.git("cat-file", "-t", entry.split(" ")[1]!);
++        assert.equal(type, "blob\n", entry);
++      }
++    });
++    yield* at.rewind("1");
++    yield* check;
++    assert.equal(yield* at.git("ls-files"), ".gitignore\n");
++    assert.isFalse(yield* at.fs.exists(at.path("config/.gitignore")));
++    // Also when that rewind failed and is put back.
++    assert.isTrue(yield* at.restore("pre-rewind"));
++    yield* check;
++  }).pipe(Effect.scoped, Effect.provide(layerTest)),
++);
+diff --git a/apps/server/src/vcs/restoreKeepsEnv.ts b/apps/server/src/vcs/restoreKeepsEnv.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..fc7fa2c709e2d877fb828e6ac35221bc5cd1f5f6
+--- /dev/null
++++ b/apps/server/src/vcs/restoreKeepsEnv.ts
+@@ -0,0 +1,112 @@
++import { unquoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
++import * as Effect from "effect/Effect";
++import type * as FileSystem from "effect/FileSystem";
++
++/** Makes `git clean` pass over env files, in any case, also inside a folder it would otherwise remove. */
++export const KEEP_ENV_FILES = ["-e", ".[eE][nN][vV]*"] as const;
++
++/** Whether `KEEP_ENV_FILES` spares this path. */
++export const isEnvFile = (entryPath: string) => /(?:^|\/)\.env/i.test(entryPath);
++
++/**
++ * The env files that Git does not track, ignored or not: an earlier restore can have taken the rule
++ * back. `kept` maps the checkpoint's paths to the files whose content stays, which is a file `.env`
++ * where the checkpoint has a folder. `stayUntracked` are those that HEAD has: the reset after a
++ * restore must pass over them, or the next restore takes them for tracked.
++ */
++export const findEnvFilesToKeep = Effect.fnUntraced(function* <E, E2>(input: {
++  /** All paths are relative to it. */
++  readonly cwd: string;
++  readonly checkpointRef: string;
++  readonly checkpointCommit: string;
++  /** Env files the checkpoint has and the index lacks. Undefined when they are still to be listed. */
++  readonly untracked: ReadonlyArray<string> | undefined;
++  /** Runs a Git diff command within what the restore may change. */
++  readonly streamDiff: (
++    args: ReadonlyArray<string>,
++    onLine: (line: string) => void,
++  ) => Effect.Effect<unknown, E>;
++  readonly fileSystem: Pick<FileSystem.FileSystem, "lstat">;
++  readonly ignoreCase: boolean;
++  /** Lists what the index has at these pathspecs, NUL-separated. */
++  readonly listTracked: (pathspecs: ReadonlyArray<string>) => Effect.Effect<string, E2>;
++  readonly filterIgnoredPaths: (
++    cwd: string,
++    paths: ReadonlyArray<string>,
++  ) => Effect.Effect<ReadonlyArray<string>, E2>;
++}) {
++  const kept = new Map<string, string>();
++  const stayUntracked = new Set<string>();
++  const result = { kept, stayUntracked };
++  // This puts a failed rewind back. The rewind has just written the env files that this checkpoint
++  // holds, so the text in the checkpoint is the person's and the one on disk is not.
++  if (input.checkpointRef.endsWith("/pre-rewind")) return result;
++  const listUntracked = Effect.fnUntraced(function* (commit: string) {
++    const listed: Array<string> = [];
++    yield* input.streamDiff(
++      [
++        "-c",
++        "core.quotePath=true",
++        "diff-index",
++        "--cached",
++        "--relative",
++        "--diff-filter=D",
++        "--name-only",
++        commit,
++      ],
++      (line) => {
++        const file = unquoteGitPatchPath(line);
++        if (isEnvFile(file)) listed.push(file);
++      },
++    );
++    return listed;
++  });
++  const inCheckpoint = input.untracked ?? (yield* listUntracked(input.checkpointCommit));
++  // Without a commit there is no HEAD, and nothing that the reset could bring back.
++  const inHead = yield* listUntracked("HEAD").pipe(
++    Effect.orElseSucceed((): ReadonlyArray<string> => []),
++  );
++
++  // Git refuses to look behind a link, and a file there is not the workspace's own.
++  const findOnDisk = Effect.fnUntraced(function* (file: string) {
++    for (let end = file.indexOf("/"); ; end = file.indexOf("/", end + 1)) {
++      const current = end === -1 ? file : file.slice(0, end);
++      const type = yield* input.fileSystem.lstat(`${input.cwd}/${current}`).pipe(
++        Effect.map((info) => info.type),
++        Effect.orElseSucceed(() => undefined),
++      );
++      if (type === undefined) return undefined;
++      if (end === -1) {
++        // The checkpoint's file replaces a folder, unless Git ignores the folder or cannot tell.
++        const replaced =
++          type === "Directory" &&
++          (yield* input
++            .filterIgnoredPaths(input.cwd, [current])
++            .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []))).length > 0;
++        return replaced ? undefined : current;
++      }
++      if (type !== "Directory") return type === "File" && isEnvFile(current) ? current : undefined;
++    }
++  });
++  const found = yield* Effect.forEach(
++    new Set([...inCheckpoint, ...inHead]),
++    (file) => Effect.map(findOnDisk(file), (onDisk) => ({ file, onDisk })),
++    { concurrency: 32 },
++  );
++  if (!found.some(({ onDisk }) => onDisk !== undefined)) return result;
++  // The index can have it by another name than the checkpoint: a file where a folder was, or other
++  // letter case. If Git cannot tell, it stays: too much kept does less harm than a lost key.
++  const sameName = (file: string) => (input.ignoreCase ? file.toLowerCase() : file);
++  const listed = yield* input
++    .listTracked([":(icase).env*", ":(icase)*/.env*"])
++    .pipe(Effect.orElseSucceed(() => ""));
++  // What follows the last NUL is a name that was cut off.
++  const tracked = new Set(listed.split("\0").slice(0, -1).map(sameName));
++  const [checkpointHas, headHas] = [new Set(inCheckpoint), new Set(inHead)];
++  for (const { file, onDisk } of found) {
++    if (onDisk === undefined || tracked.has(sameName(onDisk))) continue;
++    if (checkpointHas.has(file)) kept.set(file, onDisk);
++    if (headHas.has(file)) stayUntracked.add(onDisk);
++  }
++  return result;
++});
