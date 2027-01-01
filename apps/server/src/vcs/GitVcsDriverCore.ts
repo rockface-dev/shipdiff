@@ -66,6 +66,7 @@ import { resolveProjectFileBackedSetting } from "@t3tools/shared/projectSettings
 import { gitCommandDuration, gitCommandsTotal, withMetrics } from "../observability/Metrics.ts";
 import { collapseBinaryFormatPatches, isBinaryFormat } from "./binaryFormatDiff.ts";
 import { gitBool } from "./checkpointCaptureIndex.ts";
+import { watchCheckoutHook } from "./checkoutHookFailed.ts";
 import { watchCommitHooks } from "./commitHookRefused.ts";
 import { deleteUnmovedBranch, removeFailedWorktree } from "./failedWorktree.ts";
 import { indexLockIdentity, releaseIndexLock } from "./gitIndexLock.ts";
@@ -1261,7 +1262,7 @@ const Trace2Record = Schema.Record(Schema.String, Schema.Unknown);
 const decodeTrace2Record = decodeJsonResult(Trace2Record);
 
 const createTrace2Monitor = Effect.fnUntraced(function* (
-  input: Pick<GitVcsDriver.ExecuteGitInput, "operation" | "cwd" | "args">,
+  input: Pick<GitVcsDriver.ExecuteGitInput, "operation" | "cwd" | "args" | "env">,
   progress: GitVcsDriver.ExecuteGitProgress | undefined,
 ): Effect.fn.Return<
   Trace2Monitor,
@@ -1277,12 +1278,17 @@ const createTrace2Monitor = Effect.fnUntraced(function* (
 
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  // Git writes one trace2 file, so a caller that reads it too keeps its own.
+  const callersTrace = input.env?.GIT_TRACE2_EVENT;
   // Git's detached auto-maintenance inherits GIT_TRACE2_EVENT and can append after the command
   // exits, so removing the directory can fail with ENOTEMPTY. A leftover temp file is harmless.
-  const traceFilePath = yield* Effect.acquireRelease(
-    fs.makeTempFile({ prefix: `t3code-git-trace2-${process.pid}-`, suffix: ".json" }),
-    (file) => Effect.ignore(fs.remove(path.dirname(file), { recursive: true })),
-  );
+  const traceFilePath =
+    callersTrace !== undefined && path.isAbsolute(callersTrace)
+      ? callersTrace
+      : yield* Effect.acquireRelease(
+          fs.makeTempFile({ prefix: `t3code-git-trace2-${process.pid}-`, suffix: ".json" }),
+          (file) => Effect.ignore(fs.remove(path.dirname(file), { recursive: true })),
+        );
   const hookStartByChildKey = new Map<
     string,
     { hookName: string; startedAtMs: number; sid: string | undefined; nested: boolean }
@@ -12028,6 +12034,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           ...checkoutProgressOptions,
           env: { ...checkoutProgressOptions.env, ...traceEnv },
         };
+        const hook = watchCheckoutHook(
+          sparsePatterns === null ? checkoutProgressOptions.progress : undefined,
+        );
         const stockCheckout = executeGitWithStableDiagnostics(
           "GitVcsDriver.createWorktree",
           input.cwd,
@@ -12052,8 +12061,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             appendTruncationMarker: true,
             keepLineCallbacksAfterTruncation: true,
             ...(sparsePatterns === null ? checkoutOptions : { env: traceEnv }),
+            progress: hook.progress,
           },
-        );
+        ).pipe(Effect.mapError(hook.nameHook));
         const sparseCheckout =
           sparsePatterns === null
             ? Effect.void
