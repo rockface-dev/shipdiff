@@ -1720,6 +1720,8 @@ export const ServerLifecycleWelcomePayload = Schema.Struct({
   bootstrapThreadId: Schema.optional(ThreadId),
   bootstrapProjectCreated: Schema.optional(Schema.Boolean),
   bootstrapThreadCreated: Schema.optional(Schema.Boolean),
+  /** Tells one start of the server from the next. Absent from older servers. */
+  startedAt: Schema.optional(IsoDateTime),
 });
 export type ServerLifecycleWelcomePayload = typeof ServerLifecycleWelcomePayload.Type;
 
