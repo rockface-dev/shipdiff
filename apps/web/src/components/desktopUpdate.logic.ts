@@ -12,7 +12,7 @@ import { channelSwitchLabel } from "./sidebar/updateEverything.logic";
 
 export type DesktopUpdateButtonAction = "download" | "install" | "none";
 
-const DEFAULT_DESKTOP_RELEASE_REPOSITORY = "pingdotgg/t3code";
+const DEFAULT_DESKTOP_RELEASE_REPOSITORY = "rockface-dev/shipdiff";
 const GITHUB_REPOSITORY_SEGMENT = /^[A-Za-z0-9._-]+$/u;
 
 function isValidRepositorySegment(value: string | undefined): value is string {
@@ -112,7 +112,7 @@ export function getArm64IntelBuildWarningDescription(
 }
 
 export const manualUpdateGuidance = msg(
-  "This copy can’t install updates. Run the AppImage directly or install the .deb on Ubuntu or Debian.",
+  "This copy can’t install updates. Run the AppImage directly.",
 );
 
 export function getDesktopUpdateButtonTooltip(

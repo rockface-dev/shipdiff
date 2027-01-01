@@ -131,7 +131,7 @@ export function AppearanceSettingsPanel() {
       : gt`Only built-in themes show artwork.`
     : environmentStageVariant
       ? gt`Choose how Dev and Nightly environments are identified.`
-      : gt`Show Dev or Nightly artwork in the sidebar header.`;
+      : gt`Show Nightly artwork in the sidebar header.`;
   const glassOpacityRatio =
     (settings.glassOpacity - MIN_GLASS_OPACITY) / (MAX_GLASS_OPACITY - MIN_GLASS_OPACITY);
   const glassOpacitySliderStyle = {
