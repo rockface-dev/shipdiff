@@ -9,6 +9,7 @@ import {
   type ProjectUpdatePayload,
   type ProjectSnapshot,
 } from "@t3tools/contracts/project";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Clock from "effect/Clock";
@@ -925,6 +926,9 @@ export const make = Effect.gen(function* () {
       attachmentIds: yield* threadProjections.getThreadAttachmentIds(threadId),
       now,
       idAllocator,
+      settings: yield* serverSettings.getSettings.pipe(
+        Effect.orElseSucceed(() => DEFAULT_SERVER_SETTINGS),
+      ),
     });
     const committed = yield* eventSink.commitCommand({
       commandId: command.commandId,

@@ -123,6 +123,8 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
         takenOver: _takenOver,
         captainReleasedAt: _captainReleasedAt,
         linkedThreads: _linkedThreads,
+        // What a deleted source notes about its worktree.
+        worktreeStays: _worktreeStays,
         ...inherited
       } = input.sourceProjection.thread;
       const contextThreadId = input.sideChat ? null : sideChatContextThreadId(sourceLineage);

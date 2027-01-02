@@ -91,6 +91,7 @@ import {
   RuntimeMode,
 } from "@t3tools/contracts/providerPolicy";
 import {
+  DEFAULT_SERVER_SETTINGS,
   type ServerSettings as ServerSettingsValue,
   resolveProviderInstanceEnabled,
   resolveProjectProviderInstanceEnabled,
@@ -22360,6 +22361,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       case "thread.delete": {
         const now = yield* DateTime.now;
+        // Settings that cannot be read stop no deletion. As shipped, the worktree stays.
+        const settings = yield* serverSettings.getSettings.pipe(
+          Effect.orElseSucceed(() => DEFAULT_SERVER_SETTINGS),
+        );
         const planDeletion = Effect.fn("Orchestrator.planDeletion")(function* (
           deletion: typeof command,
         ) {
@@ -22393,6 +22398,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 .pipe(mapDispatchError(command)),
               now,
               idAllocator,
+              settings,
             }),
           );
         });

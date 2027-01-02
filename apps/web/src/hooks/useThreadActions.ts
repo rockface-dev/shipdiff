@@ -755,6 +755,7 @@ export function useThreadActions() {
         sessionGrantsScope(sessionResult.value, AuthSourceControlWriteScope);
     }
     let shouldDeleteWorktree = false;
+    let answered: { worktreeAnswer?: { path: string; stays: boolean } } = {};
     const environmentSettings = environmentConfig?.settings;
     const automaticWorktreeCleanup = environmentSettings
       ? resolveWorktreeCleanup(environmentSettings, thread.projectId).worktreeOnDelete
@@ -792,6 +793,7 @@ export function useThreadActions() {
       // Nothing is deleted yet, so the thread stays. Callers take an interruption as a silent stop.
       if (confirmationResult.value === "cancel") return AsyncResult.failure(Cause.interrupt());
       shouldDeleteWorktree = confirmationResult.value === "delete";
+      answered = { worktreeAnswer: { path: orphanedWorktreePath, stays: !shouldDeleteWorktree } };
     }
 
     // Not awaited: a thread's commands run in order, and the delete hides the row at once.
@@ -823,7 +825,7 @@ export function useThreadActions() {
     });
     const deleteResult = await deleteThreadMutation({
       environmentId: threadRef.environmentId,
-      input: { threadId: threadRef.threadId },
+      input: { threadId: threadRef.threadId, ...answered },
     }).finally(stopWatchingHistory);
     if (deleteResult._tag === "Failure") {
       return deleteResult;

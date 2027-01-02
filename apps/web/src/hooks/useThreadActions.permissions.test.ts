@@ -696,6 +696,10 @@ describe("thread action permissions", () => {
     });
     expect((await useThreadActions().deleteThread(target))._tag).toBe("Success");
     expect(state.requests.map((request) => request.action)).toEqual(["stopSession", "delete"]);
+    expect(state.requests[1]!.input).toEqual({
+      threadId: target.threadId,
+      worktreeAnswer: { path: "/worktrees/thread", stays: true },
+    });
   });
 
   it("names the thread in the worktree question when it is one of several", async () => {
@@ -810,6 +814,10 @@ describe("thread action permissions", () => {
         "Ignored files that will be deleted: 1 (.env)",
       );
     expect(state.requests.some(({ action }) => action === "removeWorktree")).toBe(asks);
+    expect(state.requests.find(({ action }) => action === "delete")?.input).toEqual({
+      threadId: target.threadId,
+      ...(asks ? { worktreeAnswer: { path: "/worktrees/thread", stays: false } } : {}),
+    });
   });
 
   it("keeps an archived thread's worktree when another thread or project uses it", async () => {

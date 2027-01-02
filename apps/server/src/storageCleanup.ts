@@ -89,6 +89,7 @@ import {
 import { type CleanupRules, cleanupRulesFor, ownEnvReason } from "./workspace/ownEnvFiles.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
 import { withWorkspaceLease } from "./workspace/workspaceLease.ts";
+import { worktreesToStay } from "./workspace/worktreesToStay.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { isNetworkPath, isWslSharePath } from "@t3tools/shared/path";
@@ -1909,24 +1910,23 @@ const make = Effect.gen(function* () {
             AND CASE WHEN json_valid(t.payload_json)
               THEN json_extract(t.payload_json, '$.worktreePath') END IS NOT NULL
         `.pipe(NodeSqliteClient.readOnly);
-    // A deleted thread without a branch owns only a scratch folder; any other path is not its own.
-    const deletedThreads = yield* Effect.filter(
-      yield* Effect.forEach(deletedRows, (row) =>
-        decodeCleanupThread(row.payload_json).pipe(
-          Effect.map((thread) => ({ ...thread, workspaceRoot: row.workspaceRoot })),
-        ),
+    const everyDeleted = yield* Effect.forEach(deletedRows, (row) =>
+      decodeCleanupThread(row.payload_json).pipe(
+        Effect.map((thread) => ({ ...thread, workspaceRoot: row.workspaceRoot })),
       ),
-      (thread) =>
-        thread.worktreePath === null
-          ? Effect.succeed(false)
-          : thread.branch !== null
-            ? Effect.succeed(true)
-            : canonical(thread.worktreePath).pipe(
-                Effect.map(
-                  (key) =>
-                    scratchRoot !== null && pathKey(path.dirname(key)) === pathKey(scratchRoot),
-                ),
+    );
+    // A deleted thread without a branch owns only a scratch folder; any other path is not its own.
+    const deletedThreads = yield* Effect.filter(everyDeleted, (thread) =>
+      thread.worktreePath === null
+        ? Effect.succeed(false)
+        : thread.branch !== null
+          ? Effect.succeed(true)
+          : canonical(thread.worktreePath).pipe(
+              Effect.map(
+                (key) =>
+                  scratchRoot !== null && pathKey(path.dirname(key)) === pathKey(scratchRoot),
               ),
+            ),
     );
     const snapshot = yield* readThreads();
     const threadsById = new Map(snapshot.threads.map((thread) => [thread.id, thread]));
@@ -2021,6 +2021,15 @@ const make = Effect.gen(function* () {
     const deletedKeys = yield* Effect.forEach(deletedThreads, (thread) =>
       canonical(thread.worktreePath!),
     );
+    // Also by one that only used it: a thread that was given this folder has no branch of its own.
+    const toStay = worktreesToStay(
+      yield* Effect.forEach(everyDeleted, (thread) =>
+        canonical(thread.worktreePath!).pipe(Effect.map((key) => ({ thread, key }))),
+      ),
+    );
+    // One that is gone from the disk holds no folder around it.
+    const missingKeys = new Set([...missingPaths].map(pathKey));
+    const standingToStay = [...toStay].filter((key) => !missingKeys.has(key));
     const deletedByPath = Map.groupBy(deletedThreads, (_thread, index) => deletedKeys[index]!);
     const candidates = [
       ...[...groups].map(
@@ -2031,6 +2040,7 @@ const make = Effect.gen(function* () {
             .get(worktreeKey)
             ?.find(
               (deleted) =>
+                !toStay.has(worktreeKey) &&
                 resolveWorktreeCleanup(serverSettings, deleted.projectId).worktreeOnDelete &&
                 worktreeOwner([deleted, ...group]) === deleted,
             ) ??
@@ -2115,7 +2125,14 @@ const make = Effect.gen(function* () {
         });
         if (!exists) return;
         if (deleted && !settings.worktreeOnDelete) return keep("no rules apply");
-        const elsewhere = yield* threadsElsewhereInFolder(liveKeys);
+        if (deleted && toStay.has(worktreeKey))
+          return keep("its worktree was kept when its thread was deleted");
+        // A folder inside this one that is to stay would go with it. Of a folder with several
+        // checkouts all was to stay, also when the thread's own checkout is gone.
+        const elsewhere = yield* threadsElsewhereInFolder([
+          ...liveKeys,
+          ...(taskFolder === null ? standingToStay : toStay),
+        ]);
         if (elsewhere > 0 || (members.length > 1 && worktreeOwner(members) === undefined))
           return keep(`shared by ${members.length + elsewhere} threads`);
         if (project === undefined) return keep("project is unavailable");

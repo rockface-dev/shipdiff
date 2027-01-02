@@ -116,6 +116,7 @@ export interface ThreadCommandInput extends CommandMetadata {
 }
 
 export interface DeleteThreadInput extends ThreadCommandInput {
+  readonly worktreeAnswer?: { readonly path: string; readonly stays: boolean };
   /** The server deletes only a thread with no runs and no messages. */
   readonly onlyIfUnused?: boolean;
 }
@@ -690,6 +691,7 @@ export const deleteThread = Effect.fn("EnvironmentCommands.deleteThread")(functi
     type: "thread.delete",
     commandId: yield* allocateCommandId(input),
     threadId: input.threadId,
+    ...(input.worktreeAnswer === undefined ? {} : { worktreeAnswer: input.worktreeAnswer }),
     ...(input.onlyIfUnused === undefined ? {} : { onlyIfUnused: input.onlyIfUnused }),
   });
 });

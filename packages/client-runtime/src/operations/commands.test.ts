@@ -65,6 +65,7 @@ import {
 } from "../state/orchestrationV2TestFixtures.ts";
 import { isAtomCommandOutcomeUnknown } from "../state/runtime.ts";
 import {
+  deleteThread,
   confirmSideChatTurn,
   forkSideChat,
   interruptThreadTurn,
@@ -193,6 +194,24 @@ describe("V2 environment commands", () => {
       expect(commands).toEqual([
         { type: "queued-run.start", commandId: "send-selected", threadId, runId: "selected" },
         { type: "queue.resume", commandId: "resume-queue", threadId },
+      ]);
+    }).pipe(Effect.provide(layerTestRandom)),
+  );
+
+  it.effect("deletes a thread with what was answered about its worktree", () =>
+    Effect.gen(function* () {
+      const commands: OrchestrationV2Command[] = [];
+      const supervisor = yield* makeSupervisor({ commands, projects: [] });
+      const threadId = ThreadId.make("thread-1");
+      const worktreeAnswer = { path: "/worktrees/thread-1", stays: true };
+      yield* deleteThread({
+        commandId: CommandId.make("delete"),
+        threadId,
+        worktreeAnswer,
+      }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+
+      expect(commands).toEqual([
+        { type: "thread.delete", commandId: "delete", threadId, worktreeAnswer },
       ]);
     }).pipe(Effect.provide(layerTestRandom)),
   );

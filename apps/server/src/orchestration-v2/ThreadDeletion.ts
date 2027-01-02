@@ -3,9 +3,11 @@ import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts/orchestrationV2";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 import type * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
+import { worktreeStaysNote } from "../workspace/worktreesToStay.ts";
 import type { PendingOrchestrationEffectV2 } from "./EffectOutbox.ts";
 import type * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 
@@ -31,6 +33,8 @@ export const planThreadDeletion = Effect.fn("ThreadDeletion.planThreadDeletion")
   readonly attachmentIds: ReadonlyArray<string>;
   readonly now: DateTime.Utc;
   readonly idAllocator: IdAllocator.IdAllocatorV2["Service"];
+  /** As they are now: they say whether the thread's worktree is to stay. */
+  readonly settings?: ServerSettings;
 }): Effect.fn.Return<ThreadDeletionPlan, IdAllocator.IdAllocatorV2Error> {
   const { command, projection, now, idAllocator } = input;
   const events: Array<OrchestrationV2DomainEvent> = [];
@@ -70,6 +74,7 @@ export const planThreadDeletion = Effect.fn("ThreadDeletion.planThreadDeletion")
       ...projection.thread,
       deletedAt: projection.thread.deletedAt ?? now,
       titleRegeneration: null,
+      ...worktreeStaysNote(input.settings, projection.thread, command.worktreeAnswer),
       // Linked threads show again once their captain is gone, and their own Remove clears the rest.
       ...(projection.thread.linkedThreads === undefined ? {} : { linkedThreads: [] }),
       updatedAt: now,

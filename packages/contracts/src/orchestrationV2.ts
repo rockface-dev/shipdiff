@@ -770,6 +770,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
     ),
   ),
   deletedAt: Schema.NullOr(Schema.DateTimeUtc),
+  /** Set on deletion: the worktree was to stay, by what somebody answered or else by the rule. */
+  worktreeStays: Schema.optional(Schema.Boolean),
 });
 export type OrchestrationV2AppThread = typeof OrchestrationV2AppThread.Type;
 
@@ -3957,6 +3959,8 @@ export const OrchestrationV2Command = Schema.Union([
     type: Schema.Literal("thread.delete"),
     commandId: CommandId,
     threadId: ThreadId,
+    /** What somebody answered when asked about the worktree at `path`. */
+    worktreeAnswer: Schema.optional(Schema.Struct({ path: Schema.String, stays: Schema.Boolean })),
     /** Delete only a thread with no runs and no messages; otherwise succeed without a change. */
     onlyIfUnused: Schema.optional(Schema.Boolean),
   }),
