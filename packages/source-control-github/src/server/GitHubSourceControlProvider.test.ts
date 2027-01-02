@@ -848,6 +848,32 @@ describe("GitHubSourceControlProvider.checkoutChangeRequest", () => {
     }).pipe(Effect.provide(layer));
   });
 
+  it.effect("moves an existing branch without replacing an ignored file", () => {
+    const { layer, git } = harness({
+      remotes: remotesOutput(["origin", "git@github.com:acme/web.git"]),
+      localBranches: ["main", "feature"],
+      graphql: () => ({
+        pullRequest: {
+          ...node(8, "feature", "acme"),
+          isCrossRepository: false,
+          headRepository: { name: "web", nameWithOwner: "acme/web" },
+        },
+      }),
+    });
+    return Effect.gen(function* () {
+      const gh = yield* GitHubSourceControlProvider.make;
+      yield* gh.checkoutChangeRequest({ cwd: "/repo", reference: "8" });
+      const target = "refs/remotes/origin/feature";
+      assert.deepStrictEqual(git.filter(([name]) => name === "execute").at(-1)?.[1], [
+        "merge",
+        "--ff-only",
+        "--no-overwrite-ignore",
+        "--quiet",
+        target,
+      ]);
+    }).pipe(Effect.provide(layer));
+  });
+
   it("names the local branch the way gh pr checkout does", () => {
     const name = (headRefName: string, isCrossRepository: boolean) =>
       GitHubSourceControlProvider.pullRequestCheckoutBranchName({
