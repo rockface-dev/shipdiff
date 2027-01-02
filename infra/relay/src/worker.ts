@@ -73,6 +73,8 @@ export const layer = Api.make(
       // to PlanetScale `us-west` the request pays that distance once.
       placement: { region: "aws:us-west-2" },
       domain: relayPublicDomain,
+      // Its domain only: what is set there, such as a rate limit, does not hold on workers.dev.
+      workersDev: false,
       observability: RELAY_WORKER_OBSERVABILITY,
     })),
     Effect.orDie,
