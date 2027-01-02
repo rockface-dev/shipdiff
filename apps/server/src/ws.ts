@@ -4841,7 +4841,6 @@ const layerWsRpc = (
             ),
           [PROJECT_THREADS_ELSEWHERE]: ({ projectId }) =>
             readThreadsElsewhere(sql, projectId).pipe(
-              Effect.map((threads) => ({ threads })),
               Effect.mapError(
                 (cause) =>
                   new ProjectThreadsElsewhereError({

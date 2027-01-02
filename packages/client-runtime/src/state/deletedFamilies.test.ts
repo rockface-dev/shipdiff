@@ -1,4 +1,4 @@
-import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, NodeId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ThreadFamily } from "@t3tools/contracts/orchestrationV2";
 import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
 import type { ServerConfig } from "@t3tools/contracts/server";
@@ -102,7 +102,7 @@ it("says that it could not check when the server is silent or fails", async () =
   const source = { registry: AtomRegistry.make(), serverConfigs: configs, family: () => silent };
   const families = await readDeletedFamilies([ref("parent")], source, 0);
   expect(deletedThreadLines([ref("parent")], families, held, projects, configs, mSource)).toEqual([
-    "Could not check whether its agents started threads in other projects. Those would be deleted too.",
+    "Could not check for other threads that go with it, in this or other projects. Those would be deleted too.",
     ownWorktree,
   ]);
 });
@@ -143,6 +143,65 @@ it("waits for all families together no longer than for one", async () => {
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("names a person's own threads that a captain took over, and how to keep them", async () => {
+  const captain = raw("parent", null, { captain: { promotedAt: "2027-01-01T00:00:00.000Z" } });
+  const own = (id: string, title: string, over: Partial<typeof v2ThreadShell> = {}) =>
+    raw(id, "parent", {
+      title,
+      takenOver: { at: "2027-01-01T00:00:00.000Z", lineage: parent.lineage },
+      ...over,
+    });
+  const started = {
+    type: "node" as const,
+    nodeId: NodeId.make("node"),
+  };
+  const threads = [
+    captain,
+    own("months", "Months\nof talk"),
+    own("notes", "Shop notes", { projectId: B }),
+    own("ideas", "Ideas"),
+    own("plan", "Old plan"),
+    raw("worker", "parent", { title: "A task of the captain", projectId: B, forkedFrom: started }),
+    raw("native", "parent", { title: "The agent's own", creationSource: "provider" }),
+    raw("step", "parent", {
+      title: "A step of its workflow",
+      lineage: { ...raw("step", "parent").lineage, workflowStep: true },
+    }),
+  ];
+  const named = [
+    "Threads moved to the captain will be deleted too: Months of talk, Shop notes, Ideas (+1)",
+    'To keep them, choose "Stop being captain" in the captain\'s menu first.',
+    "Threads its agents started in other projects will be deleted too: 1 (Shop)",
+  ];
+  const lists = { threads: [], tasks: () => [], terminals: () => [] };
+  const configs = serverConfigs(true);
+  const linesFor = async (answered: typeof threads, asked = ["parent"]) => {
+    const source = {
+      registry: AtomRegistry.make(),
+      serverConfigs: configs,
+      family: () => answer(answered),
+    };
+    const families = await readDeletedFamilies(asked.map(ref), source);
+    return deletedThreadLines(asked.map(ref), families, lists, projects, configs, mSource);
+  };
+  expect(await linesFor(threads)).toEqual(named);
+  // T3 Code's own server does not say which ones were taken over.
+  expect(await linesFor(threads.map(({ takenOver: _, ...thread }) => thread))).toEqual(named);
+  // One that is asked about by itself is no surprise, and alone it takes nobody along.
+  expect(await linesFor(threads, ["parent", "months", "ideas", "plan"])).toEqual([
+    "Threads moved to the captain will be deleted too: Shop notes",
+    ...named.slice(1),
+  ]);
+  expect(await linesFor(threads, ["notes"])).toEqual([]);
+  // The menu of an archived captain has no "Stop being captain".
+  const archived = { ...captain, archivedAt: parent.createdAt };
+  expect(await linesFor([archived, ...threads.slice(1)])).toEqual([
+    named[0],
+    'To keep them, unarchive the captain first and choose "Stop being captain" in its menu.',
+    named[2],
+  ]);
 });
 
 it("names what hangs below an archived subagent", async () => {

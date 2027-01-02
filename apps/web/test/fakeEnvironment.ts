@@ -347,6 +347,18 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
       ...(thread.sideChatOf ? { sideChat: true } : {}),
     },
     ...(thread.captain ? { captain: { promotedAt: DateTime.formatIso(AT) } } : {}),
+    ...(thread.takenOverBy
+      ? {
+          takenOver: {
+            at: "2026-01-01T00:00:00.000Z",
+            lineage: {
+              rootThreadId: thread.id,
+              parentThreadId: null,
+              relationshipToParent: null,
+            },
+          },
+        }
+      : {}),
     forkedFrom: null,
     createdBy: thread.providerSubagentOf ? "agent" : "user",
     creationSource: thread.providerSubagentOf ? "provider" : "web",

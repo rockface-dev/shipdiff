@@ -1024,12 +1024,12 @@ export const make = Effect.gen(function* () {
     }
     if (input.expectedThreadIdsElsewhere !== undefined) {
       const expected = new Set(input.expectedThreadIdsElsewhere);
-      const elsewhere = yield* readThreadsElsewhere(sql, projectId).pipe(
+      const { threads } = yield* readThreadsElsewhere(sql, projectId).pipe(
         Effect.mapError(
           (cause) => new ProjectOperationError({ operation: "list-threads", projectId, cause }),
         ),
       );
-      if (elsewhere.some(({ threadId }) => !expected.has(threadId))) {
+      if (threads.some(({ threadId }) => !expected.has(threadId))) {
         return yield* threadsSinceConfirmed(projectId);
       }
     }

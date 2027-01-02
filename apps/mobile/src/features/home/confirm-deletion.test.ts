@@ -113,17 +113,33 @@ it("names what goes with the thread and its idle subagent below the app's own qu
   });
 });
 
-it("names the thread's own worktree, and says what it could not check", async () => {
+it("names a captain's taken-over thread and its own worktree, and says what it could not check", async () => {
   vi.useFakeTimers();
   state.silent = true;
   try {
-    const thread = makeThreadShellFixture({
-      id: ThreadId.make("with-worktree"),
+    const at = "2027-01-01T00:00:00.000Z";
+    const captain = makeThreadShellFixture({
+      id: ThreadId.make("captain"),
       worktreePath: "/srv/person/site-1",
+      captain: { promotedAt: at },
     });
-    state.family = [];
+    const lineage = {
+      rootThreadId: captain.id,
+      parentThreadId: captain.id,
+      relationshipToParent: "subagent" as const,
+    };
+    const before = { rootThreadId: ThreadId.make("months"), parentThreadId: null };
+    state.family = [
+      {
+        ...makeRawThreadShell({ id: ThreadId.make("months") }),
+        title: "Months of talk",
+        projectId: ProjectId.make("shop"),
+        lineage,
+        takenOver: { at, lineage: { ...before, relationshipToParent: null } },
+      },
+    ];
     const question = { title: "Delete?", message: "It goes.", confirmText: "Delete" };
-    const asked = confirmDeletion([thread], mSource, {
+    const asked = confirmDeletion([captain], mSource, {
       ...question,
       onConfirm: vi.fn(),
       onCancel: vi.fn(),
@@ -132,6 +148,8 @@ it("names the thread's own worktree, and says what it could not check", async ()
     await asked;
     expect(state.confirm.mock.lastCall![0].message.split("\n")).toEqual([
       "It goes.",
+      "Threads moved to the captain will be deleted too: Months of talk",
+      'To keep them, choose "Stop being captain" in the captain\'s menu first.',
       expect.stringMatching(/^Worktrees are deleted too if no other thread uses them\. ./),
       "Could not check for scheduled tasks and running programs. Those would be deleted or stopped too.",
     ]);

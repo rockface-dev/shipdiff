@@ -2,6 +2,7 @@ import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ScheduledTask, ScheduledTaskListResult } from "@t3tools/contracts/scheduledTask";
 import type { TerminalSummary } from "@t3tools/contracts/terminal";
+import { isPullRequestWatchTask } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import type * as AsyncResult from "effect/reactivity/AsyncResult";
 import type * as Atom from "effect/reactivity/Atom";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
@@ -138,6 +139,37 @@ export function withNestedThreads(
   return deleted;
 }
 
+/**
+ * An archived captain's threads stay, out of sight, but the server ends their pull request watches.
+ * A list always holds a thread that watches one.
+ */
+export function endedWatchLines(
+  archived: ReadonlyArray<EnvironmentThreadShell>,
+  shells: ReadonlyArray<EnvironmentThreadShell>,
+  m: M,
+): string[] {
+  const captains = new Set(
+    archived
+      .filter(({ captain }) => captain != null)
+      .map(({ environmentId, id }) => scopedThreadKey(scopeThreadRef(environmentId, id))),
+  );
+  const below = withNestedThreads(
+    [...captains].flatMap((key) => parseScopedThreadKey(key) ?? []),
+    shells,
+  );
+  const titles = shells.flatMap(({ environmentId, id, pendingBackgroundTasks, title }) => {
+    const key = scopedThreadKey(scopeThreadRef(environmentId, id));
+    return below.has(key) &&
+      !captains.has(key) &&
+      pendingBackgroundTasks.some(isPullRequestWatchTask)
+      ? [title.replace(/\s+/g, " ")]
+      : [];
+  });
+  return titles.length === 0
+    ? []
+    : [`${m(msg("Still watching a pull request, will stop:"))} ${listPrograms(titles)}`];
+}
+
 /** What the server ends and deletes with these threads, as lines for the question. */
 export function deletedTaskLines(
   threads: ReadonlyArray<ScopedThreadRef>,
@@ -164,7 +196,7 @@ export function deletedTaskLines(
 
 /**
  * The same for removed projects, whose threads are deleted, also those this client never loaded.
- * `elsewhere` are the threads in other projects that go with them.
+ * `elsewhere` are the threads in other projects that go with them, and those that no list holds.
  */
 export function deletedProjectTaskLines(
   projects: ReadonlyArray<{ readonly environmentId: EnvironmentId; readonly id: ProjectId }>,
@@ -180,6 +212,8 @@ export function deletedProjectTaskLines(
       lists.threads
         .filter((thread) => isRemoved(thread.environmentId, thread.projectId))
         .map((thread) => scopeThreadRef(thread.environmentId, thread.id))
+        // One at work is in both.
+        .filter((ref) => !keysElsewhere.has(scopedThreadKey(ref)))
         .concat(elsewhere),
       lists,
       m,

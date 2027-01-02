@@ -726,7 +726,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
   captain: Schema.optional(Schema.NullOr(ThreadCaptain)),
   /** When this thread, or the one it was forked from, stopped being a captain. Its agent hears so once. */
   captainEndedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
-  /** Set while a captain runs a thread it did not start. Not on shells. */
+  /** Set while a captain runs a thread it did not start. */
   takenOver: Schema.optional(Schema.NullOr(ThreadTakenOver)),
   /** When a captain in a linked environment last lost this thread. Not on shells. */
   captainReleasedAt: Schema.optional(IsoDateTime),
@@ -3061,6 +3061,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   tags: Schema.optional(StoredThreadTags),
   group: Schema.optional(Schema.NullOr(ThreadGroup)),
   captain: Schema.optional(Schema.NullOr(ThreadCaptain)),
+  /** Deleting its captain deletes it too, so the question names it. Absent from older servers. */
+  takenOver: OrchestrationV2AppThread.fields.takenOver,
   /** MCP servers and skills this thread switches on or off. Absent: tools follow settings. */
   toolOverrides: Schema.optional(ThreadToolOverrides),
   /** The result a quiet latest run leaves unread. Absent from older servers. */
@@ -3166,6 +3168,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   tags: OrchestrationV2ThreadShell.fields.tags,
   group: OrchestrationV2ThreadShell.fields.group,
   captain: OrchestrationV2ThreadShell.fields.captain,
+  takenOver: OrchestrationV2ThreadShell.fields.takenOver,
   toolOverrides: OrchestrationV2ThreadShell.fields.toolOverrides,
   lastResultAt: OrchestrationV2ThreadShell.fields.lastResultAt,
   lastVisitedAt: OrchestrationV2ThreadShell.fields.lastVisitedAt,

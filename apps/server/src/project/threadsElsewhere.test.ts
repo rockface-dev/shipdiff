@@ -69,7 +69,7 @@ const layerTest = Layer.mergeAll(
   ProviderReplayHarness.layerWithRegistry(
     { name: "threads-elsewhere" },
     ProviderAdapterRegistry.layerFromAdapters([adapter]),
-    { databaseLayer: layerDatabase, runEffectWorker: false },
+    { databaseLayer: layerDatabase, runEffectWorker: false, settings: { captainsEnabled: true } },
   ),
   layerProjects,
   ThreadCommandExecutor.layer,
@@ -126,8 +126,12 @@ const makeIdleThread = Effect.fnUntraced(function* (threadId: ThreadId, projectI
 
 /** A thread with a turn, in which its agent can hand tasks over. */
 const makeWorkingThread = Effect.fnUntraced(function* (threadId: ThreadId, projectId: ProjectId) {
-  const orchestrator = yield* Orchestrator.OrchestratorV2;
   yield* makeIdleThread(threadId, projectId);
+  yield* startTurn(threadId);
+});
+
+const startTurn = Effect.fnUntraced(function* (threadId: ThreadId) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
   yield* orchestrator.dispatch({
     type: "message.dispatch",
     commandId: CommandId.make(`start:${threadId}`),
@@ -188,7 +192,7 @@ it.layer(layerTest)("threads in other projects", (it) => {
       const siblingId = yield* handOver(parentId, third);
       const grandchildId = yield* handOver(childId, third);
 
-      const elsewhere = yield* readThreadsElsewhere(sql, home);
+      const { threads: elsewhere } = yield* readThreadsElsewhere(sql, home);
       const inThird = { projectId: third, projectTitle: "The third" };
       assert.deepEqual(elsewhere, [
         { threadId: childId, projectId: away, projectTitle: "The away" },
@@ -196,7 +200,7 @@ it.layer(layerTest)("threads in other projects", (it) => {
       ]);
       // Its parent stays, so a removal of the other project takes only what hangs below it there.
       assert.deepEqual(
-        (yield* readThreadsElsewhere(sql, away)).map(({ threadId }) => threadId),
+        (yield* readThreadsElsewhere(sql, away)).threads.map(({ threadId }) => threadId),
         [grandchildId],
       );
 
@@ -313,7 +317,7 @@ it.layer(layerTest)("threads in other projects", (it) => {
       yield* thread("gone-before", away, root, { deletedAt: at });
       yield* thread("bystander", away);
 
-      const elsewhere = yield* readThreadsElsewhere(sql, home);
+      const { threads: elsewhere } = yield* readThreadsElsewhere(sql, home);
       assert.deepEqual(
         elsewhere.map(({ threadId }) => threadId),
         [archivedChild, fromArchived, fromHelper, fromSideChat],
@@ -340,5 +344,85 @@ it.layer(layerTest)("threads in other projects", (it) => {
         elsewhere.map(({ threadId }) => threadId),
       );
     }),
+  );
+
+  it.effect(
+    "tells a person's own threads that a captain took over from what its agents started",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const { home, away } = yield* makeProjects("captain", ["home", "away"]);
+        const captainId = ThreadId.make("captain-itself");
+        yield* makeIdleThread(captainId, home);
+        const [beside, months] = ["captain-beside", "captain-months"].map((id) =>
+          ThreadId.make(id),
+        );
+        yield* makeIdleThread(beside!, home);
+        yield* makeIdleThread(months!, away);
+        yield* orchestrator.dispatch({
+          type: "thread.captain.set",
+          commandId: CommandId.make("captain-set"),
+          threadId: captainId,
+          captain: true,
+        });
+        for (const threadId of [beside!, months!])
+          yield* orchestrator.dispatch({
+            type: "thread.captain.assign",
+            commandId: CommandId.make(`captain-takes:${threadId}`),
+            threadId,
+            captainThreadId: captainId,
+          });
+        const there = { projectId: away, projectTitle: "The away" };
+        const takenOver = { threadId: months!, ...there, takenOverTitle: months! };
+        for (const type of ["thread.archive", "thread.unarchive"] as const) {
+          yield* orchestrator.dispatch({
+            type,
+            commandId: CommandId.make(`captain:${type}`),
+            threadId: captainId,
+          });
+          assert.deepEqual((yield* readThreadsElsewhere(sql, home)).threads, [
+            type === "thread.archive" ? { ...takenOver, captainArchived: true } : takenOver,
+          ]);
+        }
+        yield* startTurn(captainId);
+        const workerId = yield* handOver(captainId, away);
+        // Its agent started this one while the captain took the thread over: it has the old root.
+        const late = ThreadId.make("captain-late");
+        const at = DateTime.makeUnsafe("2026-01-01T00:00:00.000Z");
+        const lineage = {
+          parentThreadId: months!,
+          rootThreadId: months!,
+          relationshipToParent: "subagent" as const,
+        };
+        yield* (yield* EventSink.EventSinkV2).write({
+          events: [
+            threadCreatedEvent(
+              "created:captain-late",
+              makeThread(late, at, { projectId: away, lineage }),
+            ),
+          ],
+        });
+
+        const { threads, takenOverHere } = yield* readThreadsElsewhere(sql, home);
+        assert.sameDeepMembers(
+          [...threads],
+          [{ threadId: workerId, ...there }, takenOver, { threadId: late, ...there }],
+        );
+        assert.deepEqual(takenOverHere, [beside!]);
+
+        // The question before the captain's own deletion reads it from the list of its family.
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const family = yield* projections.getShellSnapshot({ familyOf: captainId });
+        assert.sameMembers(
+          family.threads.filter((thread) => thread.takenOver != null).map(({ id }) => id),
+          [beside!, months!],
+        );
+
+        // What the question names is what goes.
+        yield* remove("captain-remove", home, [workerId, months!, late]);
+        for (const threadId of [captainId, beside!, workerId, months!, late])
+          assert.isTrue(yield* isDeleted(threadId));
+      }),
   );
 });

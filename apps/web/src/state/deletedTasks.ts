@@ -67,15 +67,20 @@ export const readListsForDeletion = (environmentIds: ReadonlyArray<EnvironmentId
     environmentIds,
   );
 
-/** The programs that an archive of this thread ends, its side chats' too. */
+/** The programs that an archive of this thread ends, its side chats' too, and a captain's watches. */
 export function archivedProgramLines(thread: ScopedThreadRef, m: M): string[] {
   const { environmentId, threadId } = thread;
-  const sideChats = archivedSideChats(environmentId, threadId, readThreadShells());
-  return DeletedTasks.stoppedProgramLines(
-    [thread, ...sideChats.map(({ id }) => scopeThreadRef(environmentId, id))],
-    readLists(),
-    m,
-  );
+  const lists = readLists();
+  const shell = readThreadShell(thread);
+  const sideChats = archivedSideChats(environmentId, threadId, lists.threads);
+  return [
+    ...DeletedTasks.stoppedProgramLines(
+      [thread, ...sideChats.map(({ id }) => scopeThreadRef(environmentId, id))],
+      lists,
+      m,
+    ),
+    ...DeletedTasks.endedWatchLines(shell === null ? [] : [shell], lists.threads, m),
+  ];
 }
 
 /** An archive asks nothing by default. It does before it ends a program, as closing a terminal does. */

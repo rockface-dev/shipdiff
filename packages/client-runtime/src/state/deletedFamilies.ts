@@ -9,6 +9,7 @@ import { type M, msg } from "gt-i18n";
 
 import { scopedThreadKey, scopeThreadRef } from "../environment/scoped.ts";
 import { projectWorktreeNote } from "../worktreeDeletionNotes.ts";
+import { canRemoveFromCaptain } from "./captain.ts";
 import { deletedTaskLines, type DeletionLists, withNestedThreads } from "./deletedTasks.ts";
 import {
   type EnvironmentProject,
@@ -20,8 +21,23 @@ import {
   COULD_NOT_CHECK_ELSEWHERE,
   elsewhereTitle,
   elsewhereWorktreeLine,
+  takenOverLines,
   threadsElsewhereLine,
 } from "./threadsElsewhere.ts";
+
+/**
+ * Whether a captain took this thread over: then it is a person's own, and comes back when the
+ * captain ends. Where the server does not say so, it is one that the captain can give back and did
+ * not start as a task.
+ */
+const isTakenOver = (
+  { source, forkedFrom }: EnvironmentThreadShell,
+  parent: EnvironmentThreadShell | undefined,
+) =>
+  source.takenOver != null ||
+  (parent?.captain != null &&
+    canRemoveFromCaptain(source, parent.id) &&
+    forkedFrom?.type !== "node");
 
 let newest: { readonly key: string; readonly replace: (answer: null) => void } | null = null;
 
@@ -124,6 +140,8 @@ export function deletedThreadLines(
       m,
     );
 
+  const takenOver = new Map<string, string>();
+  let isCaptainArchived = false;
   const elsewhere = new Map<string, EnvironmentThreadShell>();
   const worktreeLines = new Set<string>();
   for (const thread of asked) {
@@ -140,7 +158,15 @@ export function deletedThreadLines(
       const nested = shells.get(key);
       if (nested === undefined || askedKeys.has(key)) continue;
       const { environmentId, projectId, worktreePath } = nested;
-      if (root !== undefined && projectId !== root.projectId) elsewhere.set(key, nested);
+      const parentId = nested.lineage.parentThreadId;
+      const parent =
+        parentId === null
+          ? undefined
+          : shells.get(scopedThreadKey(scopeThreadRef(environmentId, parentId)));
+      if (isTakenOver(nested, parent)) {
+        takenOver.set(key, nested.title);
+        isCaptainArchived ||= parent !== undefined && parent.archivedAt !== null;
+      } else if (root !== undefined && projectId !== root.projectId) elsewhere.set(key, nested);
       if (worktreePath === null || worktreePath === root?.worktreePath) continue;
       // The line about the thread's own worktree says it for these too.
       if (ownNote !== null && projectId === root?.projectId) continue;
@@ -153,6 +179,7 @@ export function deletedThreadLines(
     titleOf(thread.environmentId, thread.projectId),
   );
   return [
+    ...takenOverLines([...takenOver.values()], m, isCaptainArchived),
     ...(titles.length === 0 ? [] : [threadsElsewhereLine(titles, m)]),
     ...(families.unanswered ? [m(COULD_NOT_CHECK_ELSEWHERE)] : []),
     ...worktreeLines,

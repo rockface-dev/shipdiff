@@ -75,7 +75,7 @@ it("names what goes with the thread below the app's own question, once for two t
     ...question,
     message: [
       "It goes.",
-      "Could not check whether its agents started threads in other projects. Those would be deleted too.",
+      "Could not check for other threads that go with it, in this or other projects. Those would be deleted too.",
       "Still running in a terminal, will be stopped: vite",
       "Scheduled task that will be deleted: Nightly report",
     ].join("\n"),
@@ -100,22 +100,41 @@ it("names what an idle subagent runs, and that it goes in another project", asyn
   ]);
 });
 
-it("names the thread's own worktree, and says what it could not check", async () => {
+it("names a captain's taken-over thread and its own worktree, and says what it could not check", async () => {
   vi.useFakeTimers();
   state.silent = true;
   try {
-    const thread = scopeThreadShell(EnvironmentId.make("here"), {
+    const at = "2027-01-01T00:00:00.000Z";
+    const captain = scopeThreadShell(EnvironmentId.make("here"), {
       ...v2ThreadShell,
-      id: ThreadId.make("with-worktree"),
+      id: ThreadId.make("captain"),
       worktreePath: "/srv/person/site-1",
+      captain: { promotedAt: at },
     });
-    state.family = [];
+    const lineage = {
+      rootThreadId: captain.id,
+      parentThreadId: captain.id,
+      relationshipToParent: "subagent" as const,
+    };
+    const before = { rootThreadId: ThreadId.make("months"), parentThreadId: null };
+    state.family = [
+      {
+        ...v2ThreadShell,
+        id: ThreadId.make("months"),
+        title: "Months of talk",
+        projectId: ProjectId.make("shop"),
+        lineage,
+        takenOver: { at, lineage: { ...before, relationshipToParent: null } },
+      },
+    ];
     const question = { title: "Delete?", message: "It goes.", confirmText: "Delete" };
-    const asked = confirmDeletion([thread], question);
+    const asked = confirmDeletion([captain], question);
     await vi.advanceTimersByTimeAsync(1_500);
     await asked;
     expect(confirm.mock.lastCall![0].message.split("\n")).toEqual([
       "It goes.",
+      "Threads moved to the captain will be deleted too: Months of talk",
+      'To keep them, choose "Stop being captain" in the captain\'s menu first.',
       expect.stringMatching(/^Worktrees are deleted too if no other thread uses them\. ./),
       "Could not check for scheduled tasks and running programs. Those would be deleted or stopped too.",
     ]);

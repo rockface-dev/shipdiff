@@ -61,6 +61,7 @@ const snapshot: TerminalMetadataStreamEvent = {
     "stops-archive",
     "stops-unasked",
     "stops-delete",
+    "stops-captain",
     "stops-late",
     IDLE,
     FAMILY,
@@ -78,7 +79,10 @@ const tellTasks = () =>
   Deferred.doneUnsafe(
     tasks,
     Effect.succeed({
-      tasks: [{ threadId: "stops-late", title: "Weekly look" }],
+      tasks: [
+        { threadId: "stops-late", title: "Weekly look" },
+        { threadId: "stops-taken-over", title: "Nightly look" },
+      ],
     }),
   );
 
@@ -221,4 +225,31 @@ it("asks before an archive that may stop what the agent left running", async () 
   await expect.element(question).not.toMatchTextContent(/in a terminal/);
   await answer("Cancel");
   expect(archived()).toBe(0);
+});
+
+it("names a captain's taken-over threads and what they take along", async () => {
+  const captain = threadWithHistory("stops-captain", 1).id;
+  const { cleanup, choose } = await openBeside(
+    "stops-captain",
+    [
+      {
+        ...threadWithHistory("stops-taken-over", 1),
+        title: "Months of talk",
+        takenOverBy: captain,
+        olderSettled: true,
+      },
+    ],
+    { captain: true },
+  );
+  await using _cleanup = cleanup;
+  tellTasks();
+  await choose("Delete…");
+  await expect
+    .element(question)
+    .toMatchTextContent(/Threads moved to the captain will be deleted too: Months of talk/);
+  await expect.element(question).toMatchTextContent(/To keep them, choose "Stop being captain"/);
+  await expect
+    .element(question)
+    .toMatchTextContent(/Scheduled task that will be deleted: Nightly look/);
+  await answer("Cancel");
 });

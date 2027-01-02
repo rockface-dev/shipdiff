@@ -1,5 +1,5 @@
 // oxlint-disable effecttsgo/global-timers -- the question waits in a press, outside any Effect fiber.
-import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ProjectThreadElsewhere } from "@t3tools/contracts/projectThreadsElsewhere";
 import type { ServerConfig } from "@t3tools/contracts/server";
@@ -9,6 +9,7 @@ import { scopeThreadRef } from "../environment/scoped.ts";
 import { projectWorktreeNote } from "../worktreeDeletionNotes.ts";
 import type { EnvironmentProject } from "./models.ts";
 import type { AtomCommandResult } from "./runtime.ts";
+import { listPrograms } from "./runningPrograms.ts";
 import { SCRATCH_PROJECT_TITLE } from "./scratchProjectTitle.ts";
 
 /**
@@ -19,6 +20,8 @@ export interface ProjectThreadsElsewhere {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
   readonly threads: ReadonlyArray<ProjectThreadElsewhere> | "no-answer" | "cannot-say";
+  /** The project's own threads that a captain runs, which no list shows. */
+  readonly takenOverHere?: ReadonlyArray<ThreadId> | undefined;
 }
 
 /**
@@ -32,7 +35,13 @@ export function readThreadsElsewhere(
     readonly environmentId: EnvironmentId;
     readonly input: { readonly projectId: ProjectId };
   }) => Promise<
-    AtomCommandResult<{ readonly threads: ReadonlyArray<ProjectThreadElsewhere> }, unknown>
+    AtomCommandResult<
+      {
+        readonly threads: ReadonlyArray<ProjectThreadElsewhere>;
+        readonly takenOverHere?: ReadonlyArray<ThreadId> | undefined;
+      },
+      unknown
+    >
   >,
   timeoutMs = 3_000,
 ): Promise<ReadonlyArray<ProjectThreadsElsewhere>> {
@@ -43,14 +52,15 @@ export function readThreadsElsewhere(
         return { environmentId, projectId, threads: "cannot-say" };
       const timeout = new Promise<null>((resolve) => setTimeout(resolve, timeoutMs, null));
       const result = await Promise.race([read({ environmentId, input: { projectId } }), timeout]);
-      const threads = result?._tag === "Success" ? result.value.threads : "no-answer";
-      return { environmentId, projectId, threads };
+      return result?._tag === "Success"
+        ? { environmentId, projectId, ...result.value }
+        : { environmentId, projectId, threads: "no-answer" };
     }),
   );
 }
 
 export const COULD_NOT_CHECK_ELSEWHERE = msg(
-  "Could not check whether its agents started threads in other projects. Those would be deleted too.",
+  "Could not check for other threads that go with it, in this or other projects. Those would be deleted too.",
 );
 
 // A line break in a title would read as a line of the question.
@@ -58,6 +68,25 @@ export const elsewhereTitle = (projectTitle: string, resolve: M) =>
   projectTitle === SCRATCH_PROJECT_TITLE
     ? resolve(msg("No project"))
     : projectTitle.replace(/\s+/g, " ");
+
+/** The person's own threads that go with their captain, and the way to keep them. */
+export const takenOverLines = (
+  titles: ReadonlyArray<string>,
+  resolve: M,
+  isCaptainArchived = false,
+): string[] =>
+  titles.length === 0
+    ? []
+    : [
+        `${resolve(msg("Threads moved to the captain will be deleted too:"))} ${listPrograms(titles.map((title) => title.replace(/\s+/g, " ")))}`,
+        isCaptainArchived
+          ? resolve(
+              msg(
+                'To keep them, unarchive the captain first and choose "Stop being captain" in its menu.',
+              ),
+            )
+          : resolve(msg('To keep them, choose "Stop being captain" in the captain\'s menu first.')),
+      ];
 
 /** How many threads go in other projects, and in which: one title for each thread. */
 export const threadsElsewhereLine = (titles: ReadonlyArray<string>, resolve: M) =>
@@ -82,13 +111,20 @@ function threadsGoing(elsewhere: ReadonlyArray<ProjectThreadsElsewhere>) {
   return [...going.values()];
 }
 
-/** Those threads without their projects: a key made of a ref that has both is the project's. */
+/**
+ * Those threads, and the project's own that no list holds, without their projects: a key made of a
+ * ref that has both is the project's.
+ */
 export const threadRefsElsewhere = (
   elsewhere: ReadonlyArray<ProjectThreadsElsewhere>,
-): ReadonlyArray<ScopedThreadRef> =>
-  threadsGoing(elsewhere).map(({ environmentId, threadId }) =>
+): ReadonlyArray<ScopedThreadRef> => [
+  ...threadsGoing(elsewhere).map(({ environmentId, threadId }) =>
     scopeThreadRef(environmentId, threadId),
-  );
+  ),
+  ...elsewhere.flatMap(({ environmentId, takenOverHere = [] }) =>
+    takenOverHere.map((threadId) => scopeThreadRef(environmentId, threadId)),
+  ),
+];
 
 /** Whether removing them may delete threads in a project that stays. */
 export const removalMayReach = (
@@ -108,6 +144,7 @@ export function threadsElsewhereNotes(
   resolve: M,
 ): { readonly lines: ReadonlyArray<string>; readonly filesMayGo: boolean } {
   const threads = threadsGoing(elsewhere);
+  const startedByAgents = threads.filter((thread) => thread.takenOverTitle === undefined);
   const unanswered = elsewhere.some((entry) => entry.threads === "no-answer");
   const cannotSay = elsewhere.some((entry) => entry.threads === "cannot-say");
   const projects = [
@@ -124,11 +161,16 @@ export function threadsElsewhereNotes(
   );
   return {
     lines: [
-      ...(threads.length === 0
+      ...takenOverLines(
+        threads.flatMap((thread) => thread.takenOverTitle ?? []),
+        resolve,
+        threads.some((thread) => thread.captainArchived),
+      ),
+      ...(startedByAgents.length === 0
         ? []
         : [
             threadsElsewhereLine(
-              threads.map((thread) => elsewhereTitle(thread.projectTitle, resolve)),
+              startedByAgents.map((thread) => elsewhereTitle(thread.projectTitle, resolve)),
               resolve,
             ),
           ]),

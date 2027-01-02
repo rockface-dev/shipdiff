@@ -44,7 +44,12 @@ export function planProjectRemoval<
   // Side chats and subagents go with their parent but never show in thread lists.
   const threadCount =
     projectThreads.filter((thread) => isListedThreadLineage(thread.lineage)).length +
-    (options.unloadedThreadCount ?? 0);
+    (options.unloadedThreadCount ?? 0) +
+    // A person's own, though a captain runs them.
+    (options.elsewhere ?? []).reduce(
+      (sum, { takenOverHere = [] }) => sum + takenOverHere.length,
+      0,
+    );
   const isWholeGroup = members.length === groupMemberCount;
   const targetKind = hasOtherMembers || !isWholeGroup ? "checkout" : "project";
   const singleMember = members.length === 1 ? members[0]! : null;

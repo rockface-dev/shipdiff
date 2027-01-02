@@ -66,6 +66,7 @@ function ask(
     /** Another checkout of the same project, which stays. */
     readonly staying?: { readonly id: ProjectId; readonly environmentId: EnvironmentId };
     readonly serverConfigs?: ReadonlyMap<EnvironmentId, ServerConfig>;
+    readonly takenOverHere?: ReadonlyArray<ThreadId>;
   } = {},
 ) {
   const members = (options.removed ?? [A]).map((id) => ({
@@ -83,7 +84,12 @@ function ask(
     threads: [],
     snapshotSequence: () => 7,
     serverConfigs: options.serverConfigs ?? serverThatDeletes([]),
-    elsewhere: members.map(({ id }) => ({ environmentId, projectId: id, threads })),
+    elsewhere: members.map(({ id }) => ({
+      environmentId,
+      projectId: id,
+      threads,
+      takenOverHere: options.takenOverHere,
+    })),
   });
   return {
     lines: plan.confirmationMessage.split("\n"),
@@ -103,6 +109,31 @@ it("says how many threads go in which other projects, and sends which ones it co
   );
   expect(lines).toContain(ONLY_ENTRIES);
   expect(sent).toMatchObject({ expectedThreadIdsElsewhere: ["1", "2", "3"] });
+});
+
+it("names a person's own threads that go with their captain, and counts those in the project", () => {
+  const { lines, sent } = ask(
+    [child("1", B), child("2", C, { takenOverTitle: "Months of talk" })],
+    {
+      takenOverHere: [ThreadId.make("3"), ThreadId.make("4")],
+    },
+  );
+  expect(lines[0]).toBe('Remove project "A" and delete its 2 threads?');
+  expect(lines).toContain("Threads moved to the captain will be deleted too: Months of talk");
+  expect(lines).toContain(
+    'To keep them, choose "Stop being captain" in the captain\'s menu first.',
+  );
+  expect(lines).toContain(
+    "Threads its agents started in other projects will be deleted too: 1 (B)",
+  );
+  expect(sent).toMatchObject({ expectedThreadIdsElsewhere: ["1", "2"] });
+});
+
+it("says to unarchive the captain first, as an archived one's menu cannot give a thread back", () => {
+  const { lines } = ask([child("1", B, { takenOverTitle: "Months", captainArchived: true })]);
+  expect(lines).toContain(
+    'To keep them, unarchive the captain first and choose "Stop being captain" in its menu.',
+  );
 });
 
 it("adds nothing when none go", () => {
@@ -143,7 +174,7 @@ it("keeps a title on one line, and calls the project for threads without one by 
 it.each([
   {
     threads: "no-answer",
-    line: "Could not check whether its agents started threads in other projects. Those would be deleted too.",
+    line: "Could not check for other threads that go with it, in this or other projects. Those would be deleted too.",
   },
   {
     threads: "cannot-say",
@@ -174,6 +205,12 @@ it("asks each server that can answer, and says which one cannot", async () => {
   const answer = await readThreadsElsewhere([member], serverThatDeletes([]), read);
   expect(answer).toEqual([{ environmentId, projectId: A, threads: [child("1", B)] }]);
   expect(threadRefsElsewhere(answer)).toEqual([{ environmentId, threadId: "1" }]);
+  // What runs in the terminal of one that a captain of the project runs is asked about too.
+  const takenOverHere = [ThreadId.make("2")];
+  expect(threadRefsElsewhere([{ ...answer[0]!, takenOverHere }])).toEqual([
+    { environmentId, threadId: "1" },
+    { environmentId, threadId: "2" },
+  ]);
 
   read.mockClear();
   const old = EnvironmentId.make("old");

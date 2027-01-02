@@ -46,6 +46,7 @@ const state = vi.hoisted(() => ({
       sideChat?: boolean;
     };
     session: { status: "ready" | "stopped" } | null;
+    source?: object;
     runtime?: null;
     pendingBackgroundTasks?: never[];
     latestTurn: null;
@@ -485,6 +486,7 @@ describe("thread action permissions", () => {
       state.threads.push({
         ...state.threads[0]!,
         id: ThreadId.make("side-chat"),
+        source: {},
         lineage: { ...state.threads[0]!.lineage, parentThreadId: target.threadId, sideChat: true },
       });
       expect(await ask(other, bound, { title: "Aside", threadId: "side-chat" })).toEqual([
@@ -654,6 +656,10 @@ describe("thread action permissions", () => {
   });
 
   it("offers to delete an exclusive worktree when deleting an archived thread", async () => {
+    Object.assign(state.serverConfig, {
+      settings: DEFAULT_SERVER_SETTINGS,
+      environment: { capabilities: {} },
+    });
     state.threads = [];
     state.scopes
       .get(secondary)!

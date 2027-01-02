@@ -1,3 +1,4 @@
+import { endedWatchLines } from "@t3tools/client-runtime/state/deleted-tasks";
 import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
 import {
   agentProgramNames,
@@ -46,6 +47,7 @@ export async function confirmArchive(
     ...(agents.length === 0
       ? []
       : [`${m(msg("Still running in the background, may be stopped:"))} ${listPrograms(agents)}`]),
+    ...endedWatchLines(archived, shells, m),
   ];
   if (lines.length === 0) return true;
   return new Promise((resolve) => {
