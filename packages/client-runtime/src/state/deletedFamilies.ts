@@ -5,7 +5,7 @@ import type { ServerConfig } from "@t3tools/contracts/server";
 import type * as AsyncResult from "effect/reactivity/AsyncResult";
 import type * as Atom from "effect/reactivity/Atom";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
-import type { M } from "gt-i18n";
+import { type M, msg } from "gt-i18n";
 
 import { scopedThreadKey, scopeThreadRef } from "../environment/scoped.ts";
 import { projectWorktreeNote } from "../worktreeDeletionNotes.ts";
@@ -63,7 +63,7 @@ export async function readDeletedFamilies(
     readonly serverConfigs: ReadonlyMap<EnvironmentId, ServerConfig>;
     readonly family: (target: {
       readonly environmentId: EnvironmentId;
-      readonly input: { readonly threadId: ThreadId };
+      readonly input: { readonly threadId: ThreadId; readonly withArchived: true };
     }) => Atom.Atom<AsyncResult.AsyncResult<OrchestrationV2ThreadFamily, unknown>>;
   },
   timeoutMs = 3_000,
@@ -83,7 +83,7 @@ export async function readDeletedFamilies(
         left > 0
           ? await readWithin(
               source.registry,
-              source.family({ environmentId, input: { threadId } }),
+              source.family({ environmentId, input: { threadId, withArchived: true } }),
               left,
             )
           : null;
@@ -128,12 +128,22 @@ export function deletedThreadLines(
   const worktreeLines = new Set<string>();
   for (const thread of asked) {
     const root = shells.get(scopedThreadKey(thread));
+    const ownNote =
+      root === undefined || root.worktreePath === null
+        ? null
+        : projectWorktreeNote(serverConfigs.get(root.environmentId), root.projectId, m);
+    if (ownNote !== null)
+      worktreeLines.add(
+        `${m(msg("Worktrees are deleted too if no other thread uses them."))} ${ownNote}`,
+      );
     for (const key of withNestedThreads([thread], lists.threads)) {
       const nested = shells.get(key);
       if (nested === undefined || askedKeys.has(key)) continue;
       const { environmentId, projectId, worktreePath } = nested;
       if (root !== undefined && projectId !== root.projectId) elsewhere.set(key, nested);
       if (worktreePath === null || worktreePath === root?.worktreePath) continue;
+      // The line about the thread's own worktree says it for these too.
+      if (ownNote !== null && projectId === root?.projectId) continue;
       const note = projectWorktreeNote(serverConfigs.get(environmentId), projectId, m);
       if (note === null) continue;
       worktreeLines.add(elsewhereWorktreeLine(titleOf(environmentId, projectId), note, m));

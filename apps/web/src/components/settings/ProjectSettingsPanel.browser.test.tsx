@@ -130,6 +130,11 @@ vi.mock(import("../ui/toast"), async (original) => {
   const actual = await original();
   return { ...actual, toastManager: { ...actual.toastManager, add: state.toast } };
 });
+// No server answers here, and the question before a removal would wait for what goes with the project.
+vi.mock(import("../../state/deletedTasks"), async (original) => ({
+  ...(await original()),
+  readListsForDeletion: async () => ({ threads: [], tasks: () => [], terminals: () => [] }),
+}));
 // These sections have separate data sources and their own tests.
 vi.mock(import("./ProjectDefaultsSettings"), async (original) => ({
   ...(await original()),

@@ -73,9 +73,23 @@ it("names what goes with a project, its threads in other projects too", async ()
   ]);
 });
 
-it("names nothing of a list that does not come, and does not ask for terminals it may not read", async () => {
+it("says that it could not check a list that does not come, and asks for none it may not read", async () => {
   const never = Atom.make(AsyncResult.initial<never>());
-  const silent = { ...feeds([], []), tasks: () => never, terminals: () => null };
-  const lists = await readDeletionLists(silent, [here], 0);
-  expect(deletedTaskLines([ref("parent")], lists, mSource)).toEqual([]);
+  const unchecked =
+    "Could not check for scheduled tasks and running programs. Those would be deleted or stopped too.";
+  const lines = async (
+    tasks: Atom.Atom<AsyncResult.AsyncResult<never>> | null,
+    terminals: null | typeof never,
+  ) => {
+    const quiet = feeds([], []);
+    const source = { ...quiet, tasks: () => tasks ?? quiet.tasks(), terminals: () => terminals };
+    const lists = await readDeletionLists(source, [here], 0);
+    return [
+      deletedTaskLines([ref("parent")], lists, mSource),
+      deletedProjectTaskLines([{ environmentId: here, id: A }], [], lists, mSource),
+    ];
+  };
+  expect(await lines(never, null)).toEqual([[unchecked], [unchecked]]);
+  expect(await lines(null, never)).toEqual([[unchecked], [unchecked]]);
+  expect(await lines(null, null)).toEqual([[], []]);
 });

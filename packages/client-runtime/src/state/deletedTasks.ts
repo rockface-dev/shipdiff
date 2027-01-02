@@ -22,6 +22,8 @@ export interface DeletionLists {
   readonly tasks: (environmentId: EnvironmentId) => ReadonlyArray<ScheduledTask>;
   /** None where this device may not read them. */
   readonly terminals: (environmentId: EnvironmentId) => ReadonlyArray<TerminalSummary>;
+  /** Whether a server did not say what it schedules or runs. */
+  readonly unread?: boolean;
 }
 
 /** The feeds of a client that keeps neither list open. */
@@ -36,7 +38,7 @@ export interface DeletionFeeds {
   ) => Atom.Atom<AsyncResult.AsyncResult<ReadonlyArray<TerminalSummary>, unknown>> | null;
 }
 
-/** Reads those feeds for one question. What does not come in time is not named. */
+/** Reads those feeds for one question. What does not come in time is not waited for. */
 export async function readDeletionLists(
   { registry, threads, tasks, terminals }: DeletionFeeds,
   environmentIds: ReadonlyArray<EnvironmentId>,
@@ -50,7 +52,11 @@ export async function readDeletionLists(
           readWithin(registry, tasks(environmentId), timeoutMs),
           terminalsAtom && readWithin(registry, terminalsAtom, timeoutMs),
         ]);
-        return [environmentId, { tasks: taskList?.tasks, terminals: terminalList }] as const;
+        const unread = taskList === null || (terminalsAtom !== null && terminalList === null);
+        return [
+          environmentId,
+          { tasks: taskList?.tasks, terminals: terminalList, unread },
+        ] as const;
       }),
     ),
   );
@@ -58,8 +64,20 @@ export async function readDeletionLists(
     threads: registry.get(threads),
     tasks: (environmentId) => lists.get(environmentId)?.tasks ?? [],
     terminals: (environmentId) => lists.get(environmentId)?.terminals ?? [],
+    unread: [...lists.values()].some(({ unread }) => unread),
   };
 }
+
+const unreadLines = (lists: DeletionLists, m: M) =>
+  lists.unread === true
+    ? [
+        m(
+          msg(
+            "Could not check for scheduled tasks and running programs. Those would be deleted or stopped too.",
+          ),
+        ),
+      ]
+    : [];
 
 function taskLines(
   environmentIds: ReadonlyArray<EnvironmentId>,
@@ -140,6 +158,7 @@ export function deletedTaskLines(
       lists,
       m,
     ),
+    ...unreadLines(lists, m),
   ];
 }
 
@@ -174,5 +193,6 @@ export function deletedProjectTaskLines(
       lists,
       m,
     ),
+    ...unreadLines(lists, m),
   ];
 }

@@ -41,6 +41,10 @@ vi.mock("./server", async () => {
 });
 vi.mock("./session", () => ({ readEnvironmentScope: () => false }));
 vi.mock("./terminal", () => ({ terminalEnvironment: {} }));
+vi.mock("./threads", async () => {
+  const { Atom } = await import("effect/reactivity");
+  return { environmentThreadShells: { threadShellsAtom: Atom.make([]) } };
+});
 
 import { confirmDeletion } from "./deletedTasks";
 
@@ -72,5 +76,6 @@ it("measures what goes with an archived thread by the thread itself", async () =
   expect(confirm.mock.lastCall![0].split("\n")).toEqual([
     "Delete?",
     "Threads its agents started in other projects will be deleted too: 1 (Shop)",
+    expect.stringMatching(/^Worktrees are deleted too if no other thread uses them\. ./),
   ]);
 });

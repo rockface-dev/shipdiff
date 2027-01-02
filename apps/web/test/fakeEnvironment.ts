@@ -583,6 +583,9 @@ const handlers: Record<string, RpcHandler> = {
       };
     }),
   [WS_METHODS.subscribeServerConfig]: subscribeConfig,
+  // A server answers at once, and a question before a deletion waits for it.
+  [WS_METHODS.scheduledTasksSubscribe]: () =>
+    Stream.concat(Stream.make({ tasks: [] }), Stream.never),
 };
 
 // Unanswered calls stay pending, like a server that has not replied yet.

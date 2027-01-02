@@ -4151,6 +4151,18 @@ it.effect(
         compactDecoded.threads.map((thread) => thread.id).toSorted(),
         [activeChildId, rootId].toSorted(),
       );
+
+      // A deletion takes archived ones along, so the question before it asks for them too.
+      const whole = yield* decodeWireThreadFamily(
+        yield* call(ORCHESTRATION_V2_WS_METHODS.getThreadFamily, {
+          threadId: rootId,
+          withArchived: true,
+        }),
+      );
+      assert.deepEqual(
+        whole.threads.map((thread) => thread.id).toSorted(),
+        [activeChildId, archivedChildId, rootId].toSorted(),
+      );
     }).pipe(Effect.provide(Layer.fresh(ReplayTestLayer)), Effect.scoped),
 );
 

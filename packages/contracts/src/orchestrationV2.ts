@@ -5075,6 +5075,8 @@ export type OrchestrationV2SubscribeShellInput = typeof OrchestrationV2Subscribe
 
 export const OrchestrationV2GetThreadFamilyInput = Schema.Struct({
   threadId: ThreadId,
+  /** Archived threads too: a deletion takes them along. Older servers leave them out. */
+  withArchived: Schema.optionalKey(Schema.Boolean),
   compactShell: Schema.optionalKey(Schema.Boolean),
   compactIds: Schema.optionalKey(Schema.Boolean),
 });

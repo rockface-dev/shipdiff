@@ -1,10 +1,11 @@
 // oxlint-disable t3code/no-mock-soup-in-tests -- the native window and the connection exist only in the app.
 import { scopeThreadShell } from "@t3tools/client-runtime/state/shell";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { expect, it, vi } from "vite-plus/test";
 
 const confirm = vi.hoisted(() => vi.fn(async (_question: { readonly message: string }) => true));
-const state = vi.hoisted(() => ({ family: null as unknown[] | null }));
+const state = vi.hoisted(() => ({ family: null as unknown[] | null, silent: false }));
 
 vi.mock("../../ui/uikit.ts", () => ({ confirm }));
 vi.mock("../../state/registry.ts", async () => ({
@@ -15,7 +16,10 @@ vi.mock("../../state/server.ts", async () => {
   const tasks = [{ threadId: "site", projectId: null, title: "Nightly report" }];
   return {
     readEnvironmentScope: () => true,
-    serverEnvironment: { scheduledTasksLive: () => Atom.make(AsyncResult.success({ tasks })) },
+    serverEnvironment: {
+      scheduledTasksLive: () =>
+        Atom.make(() => (state.silent ? AsyncResult.initial() : AsyncResult.success({ tasks }))),
+    },
   };
 });
 vi.mock("../../state/terminal.ts", async () => {
@@ -32,7 +36,13 @@ vi.mock("../../state/threads.ts", async () => {
 });
 vi.mock("../../state/threadList.ts", async () => {
   const { Atom } = await import("effect/reactivity");
-  const configs = new Map([["here", { shellThreadFamilies: true }]]);
+  const storageCleanup = { ...DEFAULT_SERVER_SETTINGS.storageCleanup, worktreeOnDelete: true };
+  const config = {
+    shellThreadFamilies: true,
+    settings: { ...DEFAULT_SERVER_SETTINGS, storageCleanup },
+    environment: { capabilities: {} },
+  };
+  const configs = new Map([["here", config]]);
   return { environmentServerConfigsAtom: Atom.make(configs) };
 });
 vi.mock("../../state/orchestration.ts", async () => {
@@ -88,4 +98,29 @@ it("names what an idle subagent runs, and that it goes in another project", asyn
     "Still running in a terminal, will be stopped: vite",
     "Scheduled task that will be deleted: Nightly report",
   ]);
+});
+
+it("names the thread's own worktree, and says what it could not check", async () => {
+  vi.useFakeTimers();
+  state.silent = true;
+  try {
+    const thread = scopeThreadShell(EnvironmentId.make("here"), {
+      ...v2ThreadShell,
+      id: ThreadId.make("with-worktree"),
+      worktreePath: "/srv/person/site-1",
+    });
+    state.family = [];
+    const question = { title: "Delete?", message: "It goes.", confirmText: "Delete" };
+    const asked = confirmDeletion([thread], question);
+    await vi.advanceTimersByTimeAsync(1_500);
+    await asked;
+    expect(confirm.mock.lastCall![0].message.split("\n")).toEqual([
+      "It goes.",
+      expect.stringMatching(/^Worktrees are deleted too if no other thread uses them\. ./),
+      "Could not check for scheduled tasks and running programs. Those would be deleted or stopped too.",
+    ]);
+  } finally {
+    state.silent = false;
+    vi.useRealTimers();
+  }
 });

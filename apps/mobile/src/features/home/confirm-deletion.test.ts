@@ -1,11 +1,17 @@
 // oxlint-disable t3code/no-mock-soup-in-tests -- the native window and the connection exist only in the app.
 import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { mSource } from "gt-react-native";
 import { expect, it, vi } from "vite-plus/test";
 
 import { makeRawThreadShell, makeThreadShellFixture } from "../../test-fixtures";
 
-const state = vi.hoisted(() => ({ threadId: "", family: [] as unknown[], confirm: vi.fn() }));
+const state = vi.hoisted(() => ({
+  threadId: "",
+  family: [] as unknown[],
+  silent: false,
+  confirm: vi.fn(),
+}));
 
 vi.mock("../../components/ui/Dialog", () => ({ confirm: state.confirm }));
 vi.mock("../../state/session", () => ({ readEnvironmentScope: () => true }));
@@ -15,11 +21,20 @@ vi.mock("../../state/atom-registry", async () => ({
 vi.mock("../../state/server", async () => {
   const { AsyncResult, Atom } = await import("effect/reactivity");
   const tasks = () => [{ threadId: state.threadId, projectId: null, title: "Nightly report" }];
-  const configs = new Map([["environment-test", { shellThreadFamilies: true }]]);
+  const storageCleanup = { ...DEFAULT_SERVER_SETTINGS.storageCleanup, worktreeOnDelete: true };
+  const config = {
+    shellThreadFamilies: true,
+    settings: { ...DEFAULT_SERVER_SETTINGS, storageCleanup },
+    environment: { capabilities: {} },
+  };
+  const configs = new Map([["environment-test", config]]);
   return {
     environmentServerConfigsAtom: Atom.make(configs),
     serverEnvironment: {
-      scheduledTasksLive: () => Atom.make(() => AsyncResult.success({ tasks: tasks() })),
+      scheduledTasksLive: () =>
+        Atom.make(() =>
+          state.silent ? AsyncResult.initial() : AsyncResult.success({ tasks: tasks() }),
+        ),
     },
   };
 });
@@ -91,8 +106,37 @@ it("names what goes with the thread and its idle subagent below the app's own qu
     message: [
       "It goes.",
       "Threads its agents started in other projects will be deleted too: 1 (shop)",
+      "Worktrees are deleted too if no other thread uses them. Keeps edits and untracked files. Deletes ignored files, including .env.",
       "Still running in a terminal, will be stopped: vite",
       "Scheduled task that will be deleted: Nightly report",
     ].join("\n"),
   });
+});
+
+it("names the thread's own worktree, and says what it could not check", async () => {
+  vi.useFakeTimers();
+  state.silent = true;
+  try {
+    const thread = makeThreadShellFixture({
+      id: ThreadId.make("with-worktree"),
+      worktreePath: "/srv/person/site-1",
+    });
+    state.family = [];
+    const question = { title: "Delete?", message: "It goes.", confirmText: "Delete" };
+    const asked = confirmDeletion([thread], mSource, {
+      ...question,
+      onConfirm: vi.fn(),
+      onCancel: vi.fn(),
+    });
+    await vi.advanceTimersByTimeAsync(1_500);
+    await asked;
+    expect(state.confirm.mock.lastCall![0].message.split("\n")).toEqual([
+      "It goes.",
+      expect.stringMatching(/^Worktrees are deleted too if no other thread uses them\. ./),
+      "Could not check for scheduled tasks and running programs. Those would be deleted or stopped too.",
+    ]);
+  } finally {
+    state.silent = false;
+    vi.useRealTimers();
+  }
 });

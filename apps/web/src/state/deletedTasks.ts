@@ -4,7 +4,7 @@ import * as DeletedFamilies from "@t3tools/client-runtime/state/deleted-families
 import * as DeletedTasks from "@t3tools/client-runtime/state/deleted-tasks";
 import { archivedSideChats } from "@t3tools/client-runtime/state/running-programs";
 import { AuthTerminalReadScope } from "@t3tools/contracts/auth";
-import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { LocalApi } from "@t3tools/contracts/ipc";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -20,6 +20,7 @@ import { environmentSummaries } from "./presentation";
 import { environmentServerConfigsAtom, serverEnvironment } from "./server";
 import { environmentSession, readEnvironmentScope, sessionHasScope } from "./session";
 import { terminalEnvironment } from "./terminal";
+import { environmentThreadShells } from "./threads";
 
 const tasksAtom = (environmentId: EnvironmentId) =>
   serverEnvironment.scheduledTasksLive({ environmentId, input: {} });
@@ -51,6 +52,21 @@ const readLists = (): DeletedTasks.DeletionLists => ({
       : [],
 });
 
+/** The same for a question, which in a page that has just been opened waits for them. */
+export const readListsForDeletion = (environmentIds: ReadonlyArray<EnvironmentId>) =>
+  DeletedTasks.readDeletionLists(
+    {
+      registry: appAtomRegistry,
+      threads: environmentThreadShells.threadShellsAtom,
+      tasks: tasksAtom,
+      terminals: (environmentId) =>
+        readEnvironmentScope(environmentId, AuthTerminalReadScope)
+          ? terminalsAtom(environmentId)
+          : null,
+    },
+    environmentIds,
+  );
+
 /** The programs that an archive of this thread ends, its side chats' too. */
 export function archivedProgramLines(thread: ScopedThreadRef, m: M): string[] {
   const { environmentId, threadId } = thread;
@@ -74,15 +90,18 @@ export async function confirmDeletion(
   m: M,
 ): Promise<boolean> {
   const serverConfigs = appAtomRegistry.get(environmentServerConfigsAtom);
-  const families = await DeletedFamilies.readForNewestQuestion(threads, () =>
-    DeletedFamilies.readDeletedFamilies(threads, {
-      registry: appAtomRegistry,
-      serverConfigs,
-      family: orchestrationEnvironment.threadFamily,
-    }),
+  const read = await DeletedFamilies.readForNewestQuestion(threads, () =>
+    Promise.all([
+      readListsForDeletion(threads.map((thread) => thread.environmentId)),
+      DeletedFamilies.readDeletedFamilies(threads, {
+        registry: appAtomRegistry,
+        serverConfigs,
+        family: orchestrationEnvironment.threadFamily,
+      }),
+    ]),
   );
-  if (families === null) return false;
-  const lists = readLists();
+  if (read === null) return false;
+  const [lists, families] = read;
   // An archived thread is in neither answer, and what goes with it is measured by its own shell.
   const archived = threads.flatMap((thread) =>
     readThreadShell(thread) === null ? (readArchivedThreadShell(thread) ?? []) : [],
@@ -97,10 +116,3 @@ export async function confirmDeletion(
   );
   return api.dialogs.confirm([...question, ...lines].join("\n"), { variant: "destructive" });
 }
-
-/** The same for removed projects. `elsewhere` are the threads in other projects that go too. */
-export const deletedProjectTaskLines = (
-  projects: ReadonlyArray<{ readonly environmentId: EnvironmentId; readonly id: ProjectId }>,
-  elsewhere: ReadonlyArray<ScopedThreadRef>,
-  m: M,
-): string[] => DeletedTasks.deletedProjectTaskLines(projects, elsewhere, readLists(), m);

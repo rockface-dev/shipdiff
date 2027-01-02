@@ -60,6 +60,10 @@ const held: DeletionLists = {
 const answer = (threads: ReadonlyArray<typeof v2ThreadShell>) =>
   Atom.make(AsyncResult.success({ snapshotSequence: 1, threads } as OrchestrationV2ThreadFamily));
 
+const ownWorktree = expect.stringMatching(
+  /^Worktrees are deleted too if no other thread uses them\. ./,
+);
+
 it("names what idle subagents take along, which only the server knows", async () => {
   const configs = serverConfigs(true);
   const family = vi.fn(() =>
@@ -76,12 +80,12 @@ it("names what idle subagents take along, which only the server knows", async ()
   const families = await readDeletedFamilies([ref("parent")], source);
   expect(family).toHaveBeenCalledExactlyOnceWith({
     environmentId: here,
-    input: { threadId: "parent" },
+    input: { threadId: "parent", withArchived: true },
   });
   const lines = deletedThreadLines([ref("parent")], families, held, projects, configs, mSource);
   expect(lines).toEqual([
     "Threads its agents started in other projects will be deleted too: 1 (Shop)",
-    expect.stringMatching(/^Unused worktrees of its threads in Site are deleted\. ./),
+    ownWorktree,
     "Still running in a terminal, will be stopped: vite",
     "Scheduled task that will be deleted: Nightly report",
   ]);
@@ -99,6 +103,7 @@ it("says that it could not check when the server is silent or fails", async () =
   const families = await readDeletedFamilies([ref("parent")], source, 0);
   expect(deletedThreadLines([ref("parent")], families, held, projects, configs, mSource)).toEqual([
     "Could not check whether its agents started threads in other projects. Those would be deleted too.",
+    ownWorktree,
   ]);
 });
 
@@ -108,9 +113,9 @@ it("does not ask a server whose list leaves no thread out", async () => {
   const source = { registry: AtomRegistry.make(), serverConfigs: configs, family };
   const families = await readDeletedFamilies([ref("parent")], source);
   expect(family).not.toHaveBeenCalled();
-  expect(deletedThreadLines([ref("parent")], families, held, projects, configs, mSource)).toEqual(
-    [],
-  );
+  expect(deletedThreadLines([ref("parent")], families, held, projects, configs, mSource)).toEqual([
+    ownWorktree,
+  ]);
 });
 
 it("asks for a few families at a time, and for none that an answer already holds", async () => {
@@ -138,4 +143,21 @@ it("waits for all families together no longer than for one", async () => {
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("names what hangs below an archived subagent", async () => {
+  const source = {
+    registry: AtomRegistry.make(),
+    serverConfigs: serverConfigs(true, false),
+    family: () =>
+      answer([
+        parent,
+        raw("archived", "parent", { archivedAt: parent.createdAt }),
+        raw("below", "archived", { projectId: B }),
+      ]),
+  };
+  const families = await readDeletedFamilies([ref("parent")], source);
+  expect(
+    deletedThreadLines([ref("parent")], families, held, projects, source.serverConfigs, mSource),
+  ).toContain("Threads its agents started in other projects will be deleted too: 1 (Shop)");
 });

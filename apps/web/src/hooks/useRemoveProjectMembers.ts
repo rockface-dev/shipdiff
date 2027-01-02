@@ -1,4 +1,5 @@
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { deletedProjectTaskLines } from "@t3tools/client-runtime/state/deleted-tasks";
 import {
   planProjectRemoval,
   readThreadsElsewhere,
@@ -14,10 +15,10 @@ import { releaseProjectDraftUploads } from "../lib/composerDraftUploads";
 import { readLocalApi } from "../localApi";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import type { SidebarProjectGroupMember, SidebarProjectSnapshot } from "../sidebarProjectGrouping";
+import { readListsForDeletion } from "../state/deletedTasks";
 import { readThreadShells, waitForProjectRemoval } from "../state/entities";
 import { readUnloadedThreadCount } from "../state/olderSettledShelf";
 import { projectEnvironment } from "../state/projects";
-import { deletedProjectTaskLines } from "../state/deletedTasks";
 import { environmentServerConfigsAtom } from "../state/server";
 import { environmentShell } from "../state/shell";
 import { useAtomCommand } from "../state/use-atom-command";
@@ -57,11 +58,12 @@ export function useRemoveProjectMembers() {
 
     reading.current = true;
     const serverConfigs = appAtomRegistry.get(environmentServerConfigsAtom);
-    const elsewhere = await readThreadsElsewhere(members, serverConfigs, readElsewhere).finally(
-      () => {
-        reading.current = false;
-      },
-    );
+    const [elsewhere, lists] = await Promise.all([
+      readThreadsElsewhere(members, serverConfigs, readElsewhere),
+      readListsForDeletion(members.map((member) => member.environmentId)),
+    ]).finally(() => {
+      reading.current = false;
+    });
     const hasOtherMembers = group.memberProjects.length < allMembers.length;
     const threads = readThreadShells();
     const { projectThreads, isWholeGroup, confirmationMessage, confirmedThreads, draftMoves } =
@@ -87,7 +89,12 @@ export function useRemoveProjectMembers() {
       api.dialogs.confirm(
         [
           confirmationMessage,
-          ...deletedProjectTaskLines(members, threadRefsElsewhere(elsewhere), resolveMessage),
+          ...deletedProjectTaskLines(
+            members,
+            threadRefsElsewhere(elsewhere),
+            lists,
+            resolveMessage,
+          ),
         ].join("\n"),
         { variant: "destructive" },
       ),

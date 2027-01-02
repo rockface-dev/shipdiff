@@ -1,6 +1,8 @@
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import type { TerminalMetadataStreamEvent } from "@t3tools/contracts/terminal";
 import type * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -59,6 +61,7 @@ const snapshot: TerminalMetadataStreamEvent = {
     "stops-archive",
     "stops-unasked",
     "stops-delete",
+    "stops-late",
     IDLE,
     FAMILY,
     AGENT,
@@ -68,6 +71,16 @@ const snapshot: TerminalMetadataStreamEvent = {
     `${HIDDEN}-subagent`,
   ].map(terminal),
 };
+
+// The same for the scheduled tasks. The first test has to be the one that opens the page without them.
+const tasks = Deferred.makeUnsafe<{ readonly tasks: ReadonlyArray<object> }>();
+const tellTasks = () =>
+  Deferred.doneUnsafe(
+    tasks,
+    Effect.succeed({
+      tasks: [{ threadId: "stops-late", title: "Weekly look" }],
+    }),
+  );
 
 /** Opens the app beside a thread whose terminal runs `vite`, or only waits at its prompt. */
 async function openBeside(
@@ -82,6 +95,11 @@ async function openBeside(
   cleanup.use(
     answerRpc(WS_METHODS.subscribeTerminalMetadata, () =>
       Stream.concat(Stream.make(snapshot), Stream.never),
+    ),
+  );
+  cleanup.use(
+    answerRpc(WS_METHODS.scheduledTasksSubscribe, () =>
+      Stream.concat(Stream.fromEffect(Deferred.await(tasks)), Stream.never),
     ),
   );
   await page.viewport(1400, 900);
@@ -107,6 +125,18 @@ async function answer(name: "Cancel" | "Confirm") {
   await userEvent.click(question.getByRole("button", { name }));
   await expect.element(question).not.toBeInTheDocument();
 }
+
+it("waits before a deletion for the scheduled tasks that a page just opened has not got yet", async () => {
+  const { cleanup, choose } = await openBeside("stops-late");
+  await using _cleanup = cleanup;
+  await choose("Delete…");
+  await expect.element(question).not.toBeInTheDocument();
+  tellTasks();
+  await expect
+    .element(question)
+    .toMatchTextContent(/Scheduled task that will be deleted: Weekly look/);
+  await answer("Cancel");
+});
 
 it("asks before an archive that stops a program, and Cancel archives nothing", async () => {
   const { cleanup, choose, archived } = await openBeside("stops-archive");
