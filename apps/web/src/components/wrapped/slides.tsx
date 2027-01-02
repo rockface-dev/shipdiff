@@ -196,10 +196,10 @@ export const LOOKS: Record<Exclude<SlideId, "finale">, SlideLook> = {
 export const ENDING: SlideLook = {
   id: "finale",
   dur: 5000,
-  bg: "#D5C4FF",
-  ink: "#1C1036",
-  dim: "rgba(28,16,54,.72)",
-  accent: "#3B1A9E",
+  bg: "#FFC21A",
+  ink: "#17140D",
+  dim: "rgba(23,20,13,.72)",
+  accent: "#17140D",
   dark: false,
 };
 

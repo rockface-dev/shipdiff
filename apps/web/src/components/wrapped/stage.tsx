@@ -322,7 +322,7 @@ export function CardStage({
       {(
         [
           ["dark", "#0B0D12", gt({ context: "share card colour" })`Dark`],
-          ["light", "#F4F2EC", gt({ context: "share card colour" })`Light`],
+          ["light", "#FFC21A", gt({ context: "share card colour" })`Light`],
         ] as const
       ).map(([id, swatch, label]) => (
         <button

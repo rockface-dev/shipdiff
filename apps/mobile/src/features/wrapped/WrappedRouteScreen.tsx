@@ -54,7 +54,7 @@ function SlideButton(props: {
       onPress={props.onPress}
       className="min-h-12 items-center justify-center rounded-full px-6 active:opacity-70"
       style={{
-        backgroundColor: props.primary ? START.accent : "rgba(28,16,54,0.1)",
+        backgroundColor: props.primary ? START.accent : "rgba(23,20,13,0.12)",
         opacity: props.disabled ? 0.45 : 1,
       }}
     >
@@ -343,7 +343,7 @@ export function WrappedRouteScreen() {
           fontSize: 48,
           lineHeight: 50,
           letterSpacing: -2.2,
-          maxWidth: 310,
+          maxWidth: 356,
           paddingHorizontal: 24,
         }}
       >

@@ -38,30 +38,30 @@ import { ENDING } from "./slides";
 import { cssVars } from "./stage";
 import { WrappedStory } from "./WrappedStory";
 
-const MARK_BOX = `${T3_WORDMARK_VIEWBOX.x} ${T3_WORDMARK_VIEWBOX.y} ${T3_WORDMARK_VIEWBOX.width} ${T3_WORDMARK_VIEWBOX.height}`;
+// Our ship is as wide as it is tall, at the left edge of the letters' box.
+const MARK_BOX = `${T3_WORDMARK_VIEWBOX.x} ${T3_WORDMARK_VIEWBOX.y} ${T3_WORDMARK_VIEWBOX.height} ${T3_WORDMARK_VIEWBOX.height}`;
 
 const START_CSS = `
 .wr-mark{animation:wrMark 720ms cubic-bezier(.22,1,.36,1) both}
-.wr-mirror{animation:wrMirror 720ms cubic-bezier(.22,1,.36,1) both}
 @keyframes wrMark{from{transform:translate3d(0,100%,0)}to{transform:translate3d(0,0,0)}}
-@keyframes wrMirror{from{transform:translate3d(0,-100%,0) scaleY(-1)}to{transform:translate3d(0,0,0) scaleY(-1)}}
-@media (prefers-reduced-motion:reduce){.wr-mark,.wr-mirror{animation-duration:1ms}}
+@media (prefers-reduced-motion:reduce){.wr-mark{animation-duration:1ms}}
 `;
 
-function Mark({ className }: { readonly className: string }) {
+/** The ship, as wide as our name in the sentence above it, or as large as the room below that allows. */
+function Mark() {
   return (
     <svg
       viewBox={MARK_BOX}
       preserveAspectRatio="xMinYMax meet"
       aria-hidden="true"
-      className={cn("block h-[clamp(132px,33vh,420px)] w-auto max-w-full fill-current", className)}
+      className="wr-mark block h-[min(42vh,6.7*clamp(40px,min(8.2vw,15vh),150px))] max-h-full w-auto max-w-full fill-current"
     >
       <path d={T3_WORDMARK_PATH} />
     </svg>
   );
 }
 
-/** The first slide: a sentence, the T3 on its own reflection, and what to do next. */
+/** The first slide: a sentence, the ship, and what to do next. */
 function StartSlide({
   title,
   machines,
@@ -73,13 +73,13 @@ function StartSlide({
 }) {
   return (
     <div
-      className="absolute inset-0 overflow-hidden px-[clamp(24px,4.4vw,88px)] font-sans"
+      className="absolute inset-0 flex flex-col overflow-hidden px-[clamp(24px,4.4vw,88px)] font-sans"
       style={{
         background: ENDING.bg,
         color: ENDING.ink,
         ...cssVars({
           "--contrast-foreground": ENDING.ink,
-          "--contrast-accent": "rgba(28,16,54,.1)",
+          "--contrast-accent": "rgba(23,20,13,.12)",
           "--primary": ENDING.accent,
           "--contrast-primary-foreground": "#FFFFFF",
           "--primary-foreground": "#FFFFFF",
@@ -95,18 +95,13 @@ function StartSlide({
       >
         {title}
       </h1>
-      <div className="absolute inset-x-0 bottom-[32vh] flex items-end justify-between gap-8 overflow-hidden px-[inherit]">
-        <Mark className="wr-mark text-[#3B1A9E]" />
+      <div className="flex min-h-0 flex-1 items-end justify-between gap-8 overflow-hidden pt-6">
+        <Mark />
         <div className="hidden max-h-[36vh] overflow-y-auto pb-5 text-right sm:block">
           {machines}
         </div>
       </div>
-      <div className="absolute inset-x-0 top-[68vh] bottom-0 overflow-hidden border-t-[3px] border-[#3B1A9E] bg-[#C6B1FA] px-[inherit]">
-        <div className="mask-[linear-gradient(rgb(0_0_0/0.42),transparent_44%)] sm:mask-[linear-gradient(rgb(0_0_0/0.42),transparent_72%)]">
-          <Mark className="wr-mirror text-[#3B1A9E]" />
-        </div>
-      </div>
-      <div className="absolute inset-x-0 bottom-0 flex flex-col gap-4 px-[inherit] pb-[clamp(20px,4vh,44px)]">
+      <div className="flex flex-col gap-4 pt-5 pb-[clamp(20px,4vh,44px)]">
         <div className="max-h-[24vh] overflow-y-auto sm:hidden">{machines}</div>
         {actions}
       </div>

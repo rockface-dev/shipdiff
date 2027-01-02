@@ -36,7 +36,7 @@ export interface ShareCardCopy {
 
 const SANS_TRACK = -0.05;
 const NAME_TRACK = -0.045;
-/** Inter's capitals as a part of the font size, to set "Code" as tall as the T3 beside it. */
+/** Inter's capitals as a part of the font size, to set the name beside the ship. */
 const CAP_HEIGHT = 0.727;
 
 /** The image people post. It names public models only: no projects, computers or money. */
@@ -82,27 +82,27 @@ export function buildShareCard(
     w: W,
     h: H,
     r: 0,
-    fill: frame === "light" ? "#F4F2EC" : "#07080B",
+    fill: frame === "light" ? "#FFC21A" : "#07080B",
   });
 
   /* The name along the top, so a stranger knows what the numbers are about. */
   const band = port ? 92 : 72;
   const capH = port ? 45 : 36;
-  const nameInk = frame === "light" ? "#0B0D12" : "#F4EFE6";
-  const nameDim = frame === "light" ? "rgba(11,13,18,.62)" : "rgba(244,239,230,.66)";
+  const nameInk = frame === "light" ? "#17140D" : "#FFFFFF";
+  const nameDim = frame === "light" ? "rgba(23,20,13,.72)" : "rgba(244,239,230,.66)";
   const nameSize = capH / CAP_HEIGHT;
   const nameBase = edge + (band - capH) / 2 - 7 + capH;
-  const markScale = capH / T3_MARK.h;
-  const codeX = edge + 8 + T3_MARK.w * markScale + capH * 0.3;
+  const shipH = capH * 1.4;
+  const codeX = edge + 8 + shipH + capH * 0.34;
   o.push({
     k: "mark",
     mark: T3_MARK,
     x: edge + 8,
-    y: nameBase - capH,
-    scale: markScale,
-    fill: nameInk,
+    y: nameBase - (capH + shipH) / 2,
+    scale: shipH / T3_MARK.h,
+    fill: frame === "light" ? nameInk : "#FFC21A",
   });
-  o.push(text(codeX, nameBase, "Code", nameSize, 600, nameInk, { track: NAME_TRACK }));
+  o.push(text(codeX, nameBase, "T3 Code", nameSize, 600, nameInk, { track: NAME_TRACK }));
   o.push(
     text(W - edge - 8, nameBase, copy.wrapped, port ? 40 : 34, 600, nameDim, {
       anchor: "end",
