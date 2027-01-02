@@ -1,65 +1,66 @@
-# Running T3 Code in the background
+# Running Ship Different in the background
 
 ## Manage the service
 
-Install the `t3` CLI first ([Command line](./install.md#command-line)), then run these commands on the host machine:
+Install the `shipdiff` CLI first ([Command line](./install.md#command-line)), then run these commands on the host machine:
 
-| Task                                    | Command                                                   |
-| --------------------------------------- | --------------------------------------------------------- |
-| Set up access from other devices        | `t3 up`                                                   |
-| Check how other devices reach it        | `t3 status`                                               |
-| Install and start (or repair)           | `t3 service install`                                      |
-| Check status and log path               | `t3 service status`                                       |
-| Update to a newer release               | `t3 update`                                               |
-| Restart                                 | `t3 service restart`                                      |
-| Stop and remove from startup            | `t3 service uninstall`                                    |
-| Remove service, launcher, and downloads | `t3 uninstall` (keeps `~/.t3/userdata` and `service.env`) |
+| Task                                    | Command                                                                                   |
+| --------------------------------------- | ----------------------------------------------------------------------------------------- |
+| Open the app on this computer           | `shipdiff pair`, then open the **Pairing URL** it prints                                  |
+| Set up access from other devices        | `shipdiff up`                                                                             |
+| Check how other devices reach it        | `shipdiff status`                                                                         |
+| Install and start (or repair)           | `shipdiff service install`                                                                |
+| Check status and log path               | `shipdiff service status`                                                                 |
+| Update to a newer release               | `shipdiff update`                                                                         |
+| Restart                                 | `shipdiff service restart`                                                                |
+| Stop and remove from startup            | `shipdiff service uninstall`                                                              |
+| Remove service, launcher, and downloads | `shipdiff uninstall` (keeps your threads, settings and projects, and says where they are) |
 
-- Pairing codes are never written to logs; run `t3 pair` or `t3 up` on the host to connect a device.
-- `t3 update` asks before restarting (pass `--yes` in scripts). Pin a version with `t3 update 0.0.42`, switch tracks with `--channel nightly`, or downgrade with `--allow-downgrade`.
+- Pairing codes are never written to logs; run `shipdiff pair` or `shipdiff up` on the host to connect a device.
+- `shipdiff update` asks before restarting (pass `--yes` in scripts). Pin a version with `shipdiff update <version>`, switch tracks with `--channel nightly`, or downgrade with `--allow-downgrade`.
 
 ## Use the desktop app on the same computer
 
-Only one server can use a T3 home at a time. If the service is already running when you open the desktop app, choose **Turn off and open**. This turns off **Settings → Environments → Local environment** and leaves the service running.
+Only one server can use a ShipDiff home at a time. If the service is already running when you open the desktop app, choose **Turn off and open**. This turns off **Settings → Environments → Local environment** and leaves the service running.
 
-If your projects don't appear, sign in to T3 Connect, or run `t3 pair` and add the link in **Settings → Environments**. To go back to the app's own server, run `t3 service uninstall`, then turn **Local environment** back on.
+If your projects don't appear, sign in to Ship Different Connect, or run `shipdiff pair` and add the link in **Settings → Environments**. To go back to the app's own server, run `shipdiff service uninstall`, then turn **Local environment** back on.
 
 ## Local network access
 
-See [remote pairing](./remote-access.md#pair-over-a-lan-or-private-network). Linux VMs automatically expose only Tailscale for direct access. Use `t3 up --lan` to enable LAN or `t3 up --no-lan` to stop. On untrusted networks set `T3CODE_HOST=127.0.0.1` in `service.env` to keep traffic inside Connect. It overrides `T3CODE_LAN`.
+See [remote pairing](./remote-access.md#pair-over-a-lan-or-private-network). Unless you open it, the service answers on this computer only, also with Ship Different Connect on: your signed-in devices then reach it through Ship Different Connect. To let devices on your LAN or tailnet connect directly, run `shipdiff up --lan`, or `shipdiff up --no-lan` to stop. Direct connections use plain HTTP, so others on that network can read them: turn this on only on a network you trust. A service from before this setting existed stays open to the network until you choose; `shipdiff status` shows it. `SHIPDIFF_HOST` in `service.env` overrides `SHIPDIFF_LAN`, and Tailscale Serve stays on if you set it up.
 
 ## Configure the service environment
 
-Add `KEY=VALUE` entries to `service.env` in your T3 home directory (`~/.t3/service.env` by default). Values are literal (quote spaces or `#`; no shell expansion) and survive installs and updates.
+Add `KEY=VALUE` entries to `service.env` in your ShipDiff home directory (`~/.shipdiff/service.env` by default). Values are literal (quote spaces or `#`; no shell expansion) and survive installs and updates.
 
 ```dotenv
-T3CODE_PORT=3773
-T3CODE_HOST=127.0.0.1
+SHIPDIFF_PORT=4773
+SHIPDIFF_HOST=127.0.0.1
 ```
 
-- `PATH`, `T3CODE_HOME`, `T3_BOOT_SERVICE_UNIT`, and `T3_SERVICE_LAUNCHER_CONTEXT` cannot be overridden here.
-- Run `t3 service restart` after editing (and `chmod 600 ~/.t3/service.env` if it holds secrets).
+- `PATH`, `SHIPDIFF_HOME`, `SHIPDIFF_BOOT_SERVICE_UNIT`, and `SHIPDIFF_SERVICE_LAUNCHER_CONTEXT` cannot be overridden here.
+- Run `shipdiff service restart` after editing (and `chmod 600 ~/.shipdiff/service.env` if it holds secrets).
 
-If an agent is missing, set **Settings → Providers → Command** to its absolute path on the host. After restarting, check `t3 service status` and refresh the provider.
+If an agent is missing, set **Settings → Providers → Command** to its absolute path on the host. After restarting, check `shipdiff service status` and refresh the provider.
 
 ## Keep running after logout
 
-- Linux needs systemd user services and lingering. For memory pressure run `t3 service protect` as your user, review the changes before granting sudo, then restart the service. Reverse with `t3 service protect --undo`.
-- On macOS and Windows stay logged in and lock the screen. On macOS, if protected folders fail, grant Full Disk Access to the `t3` path in `~/Library/LaunchAgents/com.t3tools.t3code.service.plist`.
+- Linux needs systemd user services and lingering. For memory pressure run `shipdiff service protect` as your user, review the changes before granting sudo, then restart the service. Reverse with `shipdiff service protect --undo`.
+- On macOS and Windows stay logged in and lock the screen. On macOS, if protected folders fail, grant Full Disk Access to the `shipdiff` path in `~/Library/LaunchAgents/dev.shipdifferent.app.service.plist`.
 
 ## Troubleshooting
 
-Run `t3 service status` on the host to see the log path and health checks:
+Run `shipdiff service status` on the host to see the log path and health checks:
 
-| Status                                 | Fix                                                                                                                                             |
-| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| `linger-disabled`                      | Run `sudo loginctl enable-linger "$(id -un)"` (or `ssh -t your-server '...'`), then retry setup as your normal user. Never run T3 Code as root. |
-| `linger-unavailable`                   | Check `loginctl show-user "$(id -un)" --property=Linger` and verify `systemd-logind`.                                                           |
-| `user-manager-unavailable`             | Run `systemctl --user status` in a login session to verify systemd user support.                                                                |
-| `service-disabled` / `service-stopped` | Check the log and `systemctl --user status t3code.service`, then run `t3 service install`.                                                      |
-| `restart-pending`                      | Run `t3 service restart` to switch to the newly installed version.                                                                              |
+| Status                                 | Fix                                                                                                                                                    |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `linger-disabled`                      | Run `sudo loginctl enable-linger "$(id -un)"` (or `ssh -t your-server '...'`), then retry setup as your normal user. Never run Ship Different as root. |
+| `linger-unavailable`                   | Check `loginctl show-user "$(id -un)" --property=Linger` and verify `systemd-logind`.                                                                  |
+| `user-manager-unavailable`             | Run `systemctl --user status` in a login session to verify systemd user support.                                                                       |
+| `service-disabled` / `service-stopped` | Check the log and `systemctl --user status shipdiff.service`, then run `shipdiff service install`.                                                     |
+| `restart-pending`                      | Run `shipdiff service restart` to switch to the newly installed version.                                                                               |
 
-For T3 Connect issues, see [T3 Connect troubleshooting](./t3-connect-troubleshooting.md).
+For Ship Different Connect issues, see [Ship Different Connect troubleshooting](./t3-connect-troubleshooting.md).
 
 ## Reclaim database space
 
@@ -70,10 +71,10 @@ Space returns gradually. **Settings → Maintenance → Reclaim** forces compact
 For manually started servers (or CLI use), stop any hand-started server or desktop app and run:
 
 ```sh
-t3 doctor          # Interactive repair (auto-stops/restarts a background service)
-t3 doctor --dry-run
-t3 doctor --fix    # Non-interactive recommended repairs
+shipdiff doctor          # Interactive repair (auto-stops/restarts a background service)
+shipdiff doctor --dry-run
+shipdiff doctor --fix    # Non-interactive recommended repairs
 ```
 
 - Needs free disk space of ~2× active data size (in `TMPDIR`/`/var/tmp` and beside the database). Large databases can take over an hour.
-- `t3 doctor` optionally offers to remove the legacy pre-0.1.0 `state.sqlite` backup only when all active projects and threads exist in the current database (`--fix` never deletes it automatically).
+- `shipdiff doctor` optionally offers to remove the legacy pre-0.1.0 `state.sqlite` backup only when all active projects and threads exist in the current database (`--fix` never deletes it automatically).

@@ -1,6 +1,6 @@
 # Claude
 
-Choose **Set up** on Welcome or **Settings → Providers → Claude Code**. Choose **Claude subscription** or **Anthropic Console** and sign in at claude.ai. For a remote host paste the returned code into T3 Code. Alternatively run `claude auth login` there.
+Choose **Set up** on Welcome or **Settings → Providers → Claude Code**. Choose **Claude subscription** or **Anthropic Console** and sign in at claude.ai. For a remote host paste the returned code into Ship Different. Alternatively run `claude auth login` there.
 
 ## Multiple accounts and presets
 
@@ -29,7 +29,7 @@ For connectors added on claude.ai, sign in on claude.ai. For MCP servers in **Se
 
 ## Claude in Chrome
 
-Install [Claude in Chrome](https://code.claude.com/docs/en/chrome) on the host and sign in to the same direct Anthropic account. New sessions can use your signed-in browser. API keys, setup tokens, Bedrock, Vertex, WSL and some organizations don't support it.
+Install [Claude in Chrome](https://code.claude.com/docs/en/chrome) on the host and sign in to the same direct Anthropic account. New sessions can use your signed-in browser if you turned on **Enabled by default** in Claude Code's `/chrome` menu and **Agent browser access** is on in Ship Different. API keys, setup tokens, Bedrock, Vertex, WSL and some organizations don't support it.
 
 If detection fails add `--chrome` to **Launch arguments**. To disable, replace it with `--no-chrome` and restart the session. **Agent browser access** only controls automatic enablement.
 
@@ -47,5 +47,5 @@ Add unlisted OpenRouter models via **Add custom model** in the instance settings
 
 **CLIProxyAPI**: To keep Claude's prompt cache working through a [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) hub:
 
-1. Add `t3-code` to `upstream.claude.header-defaults.native-entrypoints` in the hub's config. Without it, the hub rewrites T3 Code's requests, and a thread can write most of its conversation to the cache again.
+1. Add `t3-code` to `upstream.claude.header-defaults.native-entrypoints` in the hub's config. Without it, the hub rewrites Ship Different's requests, and a thread can write most of its conversation to the cache again.
 2. Then add `ENABLE_PROMPT_CACHING_1H=1` to the Claude instance's **Environment variables**. Without it, the cache lasts 5 minutes instead of 1 hour.

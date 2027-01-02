@@ -11,6 +11,7 @@ import * as Etag from "effect/http/Etag";
 import * as HttpPlatform from "effect/http/HttpPlatform";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
+import * as OpenApi from "effect/http-api/OpenApi";
 
 import { RelayApi } from "@t3tools/contracts/relay";
 
@@ -48,6 +49,7 @@ import * as HeldHooks from "./hooks/HeldHooks.ts";
 import * as HookForwarder from "./hooks/HookForwarder.ts";
 import * as RelayHttpApi from "./http/Api.ts";
 import * as DocsPage from "./http/docsPage.ts";
+import { ownNames } from "../../../fork/brand/relay.ts";
 import { makeRefusedCallThinning } from "./http/refusedCalls.ts";
 import * as MobileTelemetry from "./mobileTelemetry/MobileTelemetry.ts";
 import * as Observability from "./observability.ts";
@@ -158,10 +160,12 @@ export const layerRelayHttpApp = Layer.mergeAll(
 
 type RelayHttpAppProvides = Layer.Success<typeof layerRelayHttpApp>;
 
+const namedApi = RelayApi.annotate(OpenApi.Transform, ownNames);
+
 export const makeRelayRoutes = <E, R>(layerApp: Layer.Layer<RelayHttpAppProvides, E, R>) =>
   Layer.merge(
     Layer.mergeAll(
-      HttpApiBuilder.layer(RelayApi, { openapiPath: "/openapi.json" }).pipe(
+      HttpApiBuilder.layer(namedApi, { openapiPath: "/openapi.json" }).pipe(
         Layer.provide(layerApp),
       ),
       DocsPage.layer,

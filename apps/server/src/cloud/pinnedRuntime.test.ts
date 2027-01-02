@@ -33,7 +33,7 @@ import type { ReleasePatchManifest } from "./releasePatch.ts";
 import { SERVICE_LAUNCHER_CONTEXT_ENV, SERVICE_LAUNCHER_PROTOCOL } from "./serviceProtocol.ts";
 
 const version = "1.2.3";
-const archiveName = `t3-${version}-linux-x64.tar.gz`;
+const archiveName = `shipdiff-${version}-linux-x64.tar.gz`;
 const archiveBytes = new TextEncoder().encode("not really a tarball");
 const archiveHex = (bytes: Uint8Array) =>
   Effect.promise(() => crypto.subtle.digest("SHA-256", bytes)).pipe(
@@ -466,7 +466,7 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
         const length = Buffer.alloc(4);
         length.writeUInt32LE(manifest.length);
         const patch = Buffer.concat([length, manifest, ...frames.map(({ bytes }) => bytes)]);
-        const patchName = `t3-${version}-linux-x64.from-1.2.2.patch`;
+        const patchName = `shipdiff-${version}-linux-x64.from-1.2.2.patch`;
         const assets = new Map<string, string | Uint8Array<ArrayBuffer>>([
           ["SHA256SUMS", `${yield* validChecksums}${yield* archiveHex(patch)}  ${patchName}\n`],
           [patchName, new Uint8Array(patch)],

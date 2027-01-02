@@ -61,8 +61,8 @@ export const installCli = Effect.fn("cli.install.install")(function* () {
   const windows = platform === "win32";
   if (Option.isNone(runtime)) {
     const script = windows
-      ? "irm https://t3.codes/install.ps1 | iex"
-      : "curl -fsSL https://t3.codes/install.sh | sh";
+      ? "irm https://github.com/rockface-dev/shipdiff/releases/download/update-feed/install.ps1 | iex"
+      : "curl -fsSL https://github.com/rockface-dev/shipdiff/releases/download/update-feed/install.sh | sh";
     return yield* new CliInstallError({
       reason: `Only the standalone t3 can install itself. Use \`${script}\`, or Settings in the desktop app.`,
     });
@@ -71,7 +71,7 @@ export const installCli = Effect.fn("cli.install.install")(function* () {
   // cmd.exe expands `%` and reads the shim in the OEM code page, so such a path would not run.
   if (windows && /[%\u0080-\uffff]/.test(executable)) {
     return yield* new CliInstallError({
-      reason: `A t3.cmd cannot run ${executable}, because the path has % or non-ASCII characters. Keep using npx t3.`,
+      reason: `A t3.cmd cannot run ${executable}, because the path has % or non-ASCII characters. Run it by its full path instead.`,
     });
   }
   // Absolute, so the PATH hint never adds a folder that changes with the working directory.
@@ -279,7 +279,7 @@ const reportInstalled = Effect.fn("cli.install.report")(function* (
   }
   yield* Console.log(`${installed.binDir} is not on your PATH yet. Add it with:`);
   yield* Console.log(`  ${installed.pathCommand}`);
-  yield* Console.log("Then open a new terminal and run `t3`.");
+  yield* Console.log("Then open a new terminal, go to your project folder and run `t3`.");
 });
 
 export const installCommand = Command.make("install").pipe(
