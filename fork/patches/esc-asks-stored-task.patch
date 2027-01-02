@@ -1,0 +1,155 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 14:45:45 +0000
+Subject: [PATCH] web: Esc asks before it drops changes to a scheduled task
+
+Intent: Esc in the window of an existing scheduled task closed it and threw away what was typed, without a word; a long prompt was gone. It now asks "Discard your changes to this task?" when something was changed, and closes at once when nothing was. Cancel and the X close as before, and an answer given after Back in the browser moves nobody. The form is not kept as that of a new task is: opened again, changes that were never saved would look like the stored task.
+
+Kind: temporary. Goes when upstream keeps or asks about unsaved changes itself.
+
+Upstream: none known.
+
+Check: 'asks before Esc drops what was typed into a stored task, and only then' in ScheduledTasksSettings.browser.test.tsx (apps/web/src/components/settings).
+
+Fork-Patch: esc-asks-stored-task.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/components/settings/ScheduledTasksSettings.browser.test.tsx b/apps/web/src/components/settings/ScheduledTasksSettings.browser.test.tsx
+index eee65ac87822f06407b1efb26be16e06f8b33053..fdb3341184f7f7ed739c4979d5e89531e99442d4 100644
+--- a/apps/web/src/components/settings/ScheduledTasksSettings.browser.test.tsx
++++ b/apps/web/src/components/settings/ScheduledTasksSettings.browser.test.tsx
+@@ -384,2 +384,57 @@ describe("ScheduledTasksSettings", () => {
+ 
++  it("asks before Esc drops what was typed into a stored task, and only then", async () => {
++    setup();
++    const form = (taskId?: ScheduledTaskId) => (
++      <>
++        <ScheduledTasksSettings taskId={taskId} />
++        <ConfirmDialogHost />
++      </>
++    );
++    await using screen = await render(form(task.id));
++    const prompt = page.getByRole("textbox", { name: "Prompt", exact: true });
++    const question = page.getByRole("alertdialog", { name: "Discard your changes to this task?" });
++
++    // Nothing typed, or typed and taken back: it closes as before.
++    await userEvent.fill(prompt, "Something else");
++    await userEvent.fill(prompt, task.prompt);
++    await userEvent.keyboard("{Escape}");
++    await expect.element(prompt).not.toBeInTheDocument();
++    expect(question.query()).toBeNull();
++
++    await screen.rerender(form());
++    await screen.rerender(form(task.id));
++    await userEvent.fill(prompt, "A long text");
++    await userEvent.keyboard("{Escape}");
++    await expect.element(question).toBeVisible();
++    // A second Esc answers the question, and no new one follows.
++    await userEvent.keyboard("{Escape}");
++    await expect.element(question).not.toBeInTheDocument();
++    await expect.element(prompt).toHaveValue("A long text");
++
++    await userEvent.click(prompt);
++    await userEvent.keyboard("{Escape}");
++    await page.getByRole("button", { name: "Confirm", exact: true }).click();
++    await expect.element(prompt).not.toBeInTheDocument();
++    expect(state.upsert).not.toHaveBeenCalled();
++
++    // Esc is left alone while the last question fades.
++    await expect.element(question).not.toBeInTheDocument();
++    // Back takes the page away under the question, whose answer then moves nobody.
++    await screen.rerender(form());
++    await screen.rerender(form(task.id));
++    await userEvent.fill(prompt, "A long text");
++    await userEvent.keyboard("{Escape}");
++    await expect.element(question).toBeVisible();
++    await act(() => screen.router?.navigate({ to: "/" }));
++    await screen.rerender(
++      <>
++        {null}
++        <ConfirmDialogHost />
++      </>,
++    );
++    await page.getByRole("button", { name: "Confirm", exact: true }).click();
++    await expect.element(question).not.toBeInTheDocument();
++    expect(screen.router?.state.location.pathname).toBe("/");
++  });
++
+   it("saves a changed effort and drops options when switching models", async () => {
+diff --git a/apps/web/src/components/settings/ScheduledTasksSettings.tsx b/apps/web/src/components/settings/ScheduledTasksSettings.tsx
+index d01d22b6b3c09fb13d22d8d5770e452f22491d88..f2b51420482a4a2407e8587ae5d9dda2a80554f4 100644
+--- a/apps/web/src/components/settings/ScheduledTasksSettings.tsx
++++ b/apps/web/src/components/settings/ScheduledTasksSettings.tsx
+@@ -147,3 +147,3 @@ import { SettingsGroup } from "./SettingsGroup";
+ import { settingsScopeEnvironmentLabel, settingsScopeEnvironmentLabels } from "./settingsScopeAxis";
+-import { draftToOpen, forgetNewTask, useKeepNewTask } from "./keptNewTask";
++import { closeTaskForm, draftToOpen, forgetNewTask, useKeepNewTask } from "./keptNewTask";
+ import {
+@@ -1501,2 +1501,3 @@ function ScheduledTaskEditorDialog({
+ }) {
++  const gt = useGT();
+   const [saving, setSaving] = useState(false);
+@@ -1509,3 +1510,4 @@ function ScheduledTaskEditorDialog({
+         if (!open && !saving && reason === "close-press") forgetNewTask(task, template);
+-        if (!open && !saving) onClose();
++        if (!open && !saving)
++          void closeTaskForm(reason, gt`Discard your changes to this task?`, onClose);
+       }}
+diff --git a/apps/web/src/components/settings/keptNewTask.ts b/apps/web/src/components/settings/keptNewTask.ts
+index e8a50d293f81cc4f0102770026889d1e05aac39f..4160cfb717c1f090b4b85c9c05cb62c6a332ae66 100644
+--- a/apps/web/src/components/settings/keptNewTask.ts
++++ b/apps/web/src/components/settings/keptNewTask.ts
+@@ -2,4 +2,7 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+ import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
++import * as Equal from "effect/Equal";
+ import { useEffect, useState } from "react";
+ 
++import { isConfirmDialogActive, requestConfirmDialog } from "~/confirmDialog";
++
+ import type { DraftState } from "./scheduledTasksSettings.logic";
+@@ -38,7 +41,13 @@ export function draftToOpen(
+ 
++interface Form {
++  readonly base: DraftState;
++  readonly draft: DraftState;
++}
++
++/** The open form of a stored task, and the task as it is stored. */
++let storedForm: Form | null = null;
++
+ /** Keeps a new task's form from its first change on, until `forgetNewTask`. */
+-export function useKeepNewTask(
+-  { task, template, environmentId }: Opened,
+-  { draft }: { readonly draft: DraftState },
+-): void {
++export function useKeepNewTask({ task, template, environmentId }: Opened, form: Form): void {
++  const { draft } = form;
+   // A form that opened with part of a kept one must not replace it before it is edited.
+@@ -49,2 +58,27 @@ export function useKeepNewTask(
+   }, [task, template, environmentId, openedWith, draft]);
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the dialog around the form, which closes it, whether it holds changes
++  useEffect(() => {
++    if (!task) return;
++    storedForm = form;
++    return () => {
++      storedForm = null;
++    };
++  }, [task, form]);
++}
++
++/**
++ * Closes the form. Esc asks first when a stored task has unsaved changes: kept like a new task's
++ * they would look like the stored task the next time.
++ */
++export async function closeTaskForm(reason: string, question: string, onClose: () => void) {
++  if (reason === "escape-key" && storedForm && !Equal.equals(storedForm.base, storedForm.draft)) {
++    // The same key press can reach this window and an open question.
++    if (isConfirmDialogActive()) return;
++    const discard =
++      (await requestConfirmDialog(question, { variant: "destructive" })) ??
++      window.confirm(question);
++    // Back in the browser took the form away meanwhile, and closing it would move the person.
++    if (!discard || !storedForm) return;
++  }
++  onClose();
+ }

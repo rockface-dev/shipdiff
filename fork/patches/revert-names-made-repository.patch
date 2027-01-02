@@ -1,0 +1,600 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 20:12:17 -0600
+Subject: [PATCH] server: a rewind names a repository that was made in the
+ folder later
+
+Intent: a thread knows the repositories that are in its folder's .gitmodules. One that is made there after the thread began, such as a clone, is in none of its lists, and a snapshot of the folder has at most its commit, never its files. When an agent then changed a file in it, "Revert files too" left that change, and neither the page nor the thread said so: a person took everything for undone. Now the server looks once every folder is back, and the rewind names such a repository among those that were not rewound, with the words that are there for the known ones: "had no snapshot from before these turns, so it keeps the changes". It names one in which a file, a folder that holds files, or the list of its commits and checkouts changed since the first turn that goes began, so also one from which a file was deleted that Git never had. It counts one that lies beside the folder's files, also deep in there or without a commit, and one that was committed into the folder's repository. In a thread with several folders the name begins with the folder's: "web/vendor".
+
+Nothing else about the rewind changes: this only reads, in one look after the whole restore, so a server that stops during it does not put back what was there before the rewind. It lists names and looks at times. It runs no status in there and fetches nothing, since both would run programs that a repository's own configuration names. It takes at most ten seconds, however many folders there are, then names what it found until then; a failure is only logged.
+
+Limits: what the person changed in there since counts as well, and so does a file that was written anew with the same text, or an ignored one that came or went beside listed files, such as the cache of a program that was run in there. Not named: a repository that Git ignores, whose files a rewind leaves alone everywhere, one inside another such repository, and one that cannot be read or takes too long; for the last two the server's log says so.
+
+Kind: temporary. Goes when upstream takes snapshots of such repositories, or names them.
+
+Upstream: none known.
+
+Check: apps/server/src/checkpointing/repositoriesLeft.test.ts, apps/server/stories/RevertNamesRepositories.story.ts and 'cut off while it looks for repositories' in apps/server/src/orchestration-v2/RestoreBeforeTurn.test.ts, all on real repositories.
+
+Fork-Patch: revert-names-made-repository.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/checkpointing/repositoriesLeft.test.ts b/apps/server/src/checkpointing/repositoriesLeft.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..cb317661e507eb6076fc54d50d495e70bebd3c99
+--- /dev/null
++++ b/apps/server/src/checkpointing/repositoriesLeft.test.ts
+@@ -0,0 +1,207 @@
++// oxlint-disable effecttsgo/node-builtin-import -- Real repositories, and files with real times.
++import * as NodeChildProcess from "node:child_process";
++import * as NodeFS from "node:fs";
++import * as NodePath from "node:path";
++
++import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
++import * as NodeServices from "@effect/platform-node/NodeServices";
++import { assert, expect, it } from "@effect/vitest";
++import { CheckpointRef } from "@t3tools/contracts/baseSchemas";
++import * as Effect from "effect/Effect";
++import * as Fiber from "effect/Fiber";
++import * as FileSystem from "effect/FileSystem";
++import * as Layer from "effect/Layer";
++import * as TestClock from "effect/testing/TestClock";
++
++import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
++import * as VcsProcess from "../vcs/VcsProcess.ts";
++import { findRepositoriesLeft } from "./repositoriesLeft.ts";
++
++const layer = VcsDriverRegistry.layer.pipe(
++  Layer.provide(VcsProcess.layer),
++  Layer.provideMerge(Layer.merge(NodeCrypto.layer, NodeServices.layer)),
++);
++
++it.live("tells of the repositories in which something changed since, and of no other", () =>
++  Effect.gen(function* () {
++    const fs = yield* FileSystem.FileSystem;
++    const cwd = yield* fs.realPath(
++      yield* fs.makeTempDirectoryScoped({ prefix: "repositories-left-" }),
++    );
++    const at = (path: string) => NodePath.join(cwd, path);
++    const git = (folder: string, ...args: ReadonlyArray<string>) =>
++      NodeChildProcess.execFileSync(
++        "git",
++        ["-C", at(folder), "-c", "user.name=Test", "-c", "user.email=test@example.test", ...args],
++        { encoding: "utf8", stdio: "pipe" },
++      );
++    const write = (path: string, text: string) => {
++      NodeFS.mkdirSync(NodePath.dirname(at(path)), { recursive: true });
++      NodeFS.writeFileSync(at(path), text);
++    };
++    const repository = (folder: string) => {
++      write(`${folder}/a.txt`, "start\n");
++      write(`${folder}/gone/b.txt`, "start\n");
++      git(folder, "init", "-b", "main");
++      git(folder, "add", "--all");
++      git(folder, "commit", "-m", "initial");
++    };
++    const names = [
++      "edited",
++      "deep/in/it/deleted from",
++      "new file",
++      "without its new file",
++      "committed in",
++      "taken in",
++      "ignored",
++      "put back",
++      "excluded",
++      "untouched",
++      "edited before",
++    ];
++    git(".", "init", "-b", "main");
++    write(".gitignore", "/ignored\n");
++    for (const name of names) repository(name);
++    repository("without a commit");
++    NodeFS.rmSync(at("without a commit/.git"), { recursive: true });
++    git("without a commit", "init", "-b", "main");
++    git(".", "add", ".gitignore", "taken in");
++    // A submodule that is not checked out: an empty folder.
++    const head = git("edited", "rev-parse", "HEAD").trim();
++    git(".", "update-index", "--add", "--cacheinfo", `160000,${head},empty`);
++    NodeFS.mkdirSync(at("empty"));
++    git(".", "commit", "-m", "initial");
++    write("edited before/a.txt", "before\n");
++    // A partial clone whose ignore file is neither on disk nor in its store: Git would fetch it, by
++    // the program that the configuration in there names.
++    write("edited before/.gitignore", "nothing\n");
++    git("edited before", "add", ".gitignore");
++    git("edited before", "commit", "-m", "rules");
++    const rules = git("edited before", "rev-parse", "HEAD:.gitignore").trim();
++    git("edited before", "update-index", "--skip-worktree", ".gitignore");
++    NodeFS.rmSync(at("edited before/.gitignore"));
++    NodeFS.rmSync(at(`edited before/.git/objects/${rules.slice(0, 2)}/${rules.slice(2)}`));
++    write("edited before/new.txt", "before\n");
++    // Git has neither of these, so no list of names tells that one of them went.
++    write("without its new file/gone/new.txt", "before\n");
++    write("untouched/gone/new.txt", "before\n");
++    for (const [key, value] of [
++      ["core.repositoryFormatVersion", "1"],
++      ["extensions.partialClone", "far"],
++      ["remote.far.promisor", "true"],
++      ["remote.far.url", at("edited")],
++      ["remote.far.uploadpack", `touch '${at("has run")}'; false`],
++    ] as const) {
++      git("edited before", "config", key, value);
++    }
++
++    // Until a new file gets a later time than any from before.
++    const later = (than: number) => {
++      const touch = () => {
++        write("now", "");
++        return NodeFS.statSync(at("now")).ctimeMs;
++      };
++      return Effect.promise(() => expect.poll(touch, { interval: 2 }).toBeGreaterThan(than)).pipe(
++        Effect.map(touch),
++      );
++    };
++    const since = yield* later(NodeFS.statSync(at("edited before/new.txt")).ctimeMs);
++    yield* later(since);
++    const { driver } = yield* (yield* VcsDriverRegistry.VcsDriverRegistry).resolve({ cwd });
++    const checkpoint = { cwd, checkpointRef: CheckpointRef.make("refs/t3/checkpoints/left/0") };
++    yield* driver.checkpoints.captureCheckpoint(checkpoint);
++    for (const name of ["edited", "taken in", "ignored", "put back", "excluded"]) {
++      write(`${name}/a.txt`, "after\n");
++    }
++    write("without a commit/a.txt", "after\n");
++    write("new file/new.txt", "after\n");
++    NodeFS.rmSync(at("deep/in/it/deleted from/gone"), { recursive: true });
++    NodeFS.rmSync(at("without its new file/gone/new.txt"));
++    write("committed in/a.txt", "after\n");
++    git("committed in", "commit", "-am", "after");
++    // The list of moves of the repository around the empty folder is newer as well.
++    git(".", "commit", "--allow-empty", "-m", "after");
++
++    // A program that the configuration in there names is not run by the look.
++    write("new file/.git/info/attributes", "* filter=own\n");
++    git("new file", "config", "filter.own.clean", `touch '${at("has run")}'; cat`);
++    write("new file/a.txt", "after\n");
++
++    // What a turn and a rewind do around a repository leaves its times alone.
++    write("a.txt", "after\n");
++    git(".", "stash", "--include-untracked");
++    git(".", "stash", "pop");
++    assert.isTrue(yield* driver.checkpoints.restoreCheckpoint(checkpoint));
++    assert.isFalse(NodeFS.existsSync(at("a.txt")));
++    const left = yield* findRepositoriesLeft({
++      restored: [{ driver, cwd, excludePaths: ["excluded"], submodules: [at("put back")] }],
++      scopes: [{ cwd }],
++      named: [],
++      since,
++    });
++    assert.isFalse(NodeFS.existsSync(at("has run")));
++    assert.deepEqual(left, [
++      "committed in",
++      "deep/in/it/deleted from",
++      "edited",
++      "new file",
++      "taken in",
++      "without a commit",
++      "without its new file",
++    ]);
++  }).pipe(Effect.scoped, Effect.provide(layer)),
++);
++
++it.live("knows what every folder of the rewind got back, and says in which folder one is", () =>
++  Effect.gen(function* () {
++    const fs = yield* FileSystem.FileSystem;
++    const parent = yield* fs.realPath(
++      yield* fs.makeTempDirectoryScoped({ prefix: "repositories-left-" }),
++    );
++    const at = (path: string) => NodePath.join(parent, path);
++    const folders = ["shop", "shop/api", "web"];
++    const clones = ["shop/vendor", "shop/api/vendor", "web/vendor", "web/named"];
++    for (const folder of [...folders, ...clones]) {
++      NodeFS.mkdirSync(at(folder), { recursive: true });
++      NodeChildProcess.execFileSync("git", ["-C", at(folder), "init"], { stdio: "pipe" });
++      NodeFS.writeFileSync(at(`${folder}/a.txt`), "after\n");
++    }
++    const registry = yield* VcsDriverRegistry.VcsDriverRegistry;
++    const { driver } = yield* registry.resolve({ cwd: at("shop") });
++    // The folder around it, which is back first, lists the one in it as well.
++    const restored = folders.map((folder) => ({ driver, cwd: at(folder), submodules: [] }));
++    const look = (scopes: Parameters<typeof findRepositoriesLeft>[0]["scopes"]) =>
++      findRepositoriesLeft({ restored, scopes, named: [{ cwd: at("web/named") }], since: 1 });
++    const scopes = [
++      { cwd: at("shop") },
++      { cwd: at("shop/api"), label: "api" },
++      { cwd: at("web"), label: "website" },
++    ];
++    assert.deepEqual(yield* look(scopes), ["api/vendor", "shop/vendor", "website/vendor"]);
++  }).pipe(Effect.scoped, Effect.provide(layer)),
++);
++
++it.effect("takes ten seconds at most, however many folders the thread has", () =>
++  Effect.gen(function* () {
++    const { driver } = yield* (yield* VcsDriverRegistry.VcsDriverRegistry).resolve({
++      cwd: process.cwd(),
++    });
++    const asked: Array<string> = [];
++    const silent = {
++      ...driver,
++      execute: ({ cwd }: { readonly cwd: string }) => {
++        asked.push(cwd);
++        return Effect.never;
++      },
++    };
++    const scopes = Array.from({ length: 9 }, (_, index) => ({ cwd: `/folder-${index}` }));
++    const restored = scopes.map(({ cwd }) => ({ driver: silent, cwd, submodules: [] }));
++    const look = yield* findRepositoriesLeft({ restored, scopes, named: [], since: 0 }).pipe(
++      Effect.forkChild({ startImmediately: true }),
++    );
++    yield* Effect.promise(() => expect.poll(() => asked.length).toBeGreaterThan(0));
++    yield* TestClock.adjust("10 seconds");
++    yield* Effect.promise(() => expect.poll(() => look.pollUnsafe() !== undefined).toBe(true));
++    assert.deepEqual(yield* Fiber.join(look), []);
++  }).pipe(Effect.provide(layer)),
++);
+diff --git a/apps/server/src/checkpointing/repositoriesLeft.ts b/apps/server/src/checkpointing/repositoriesLeft.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..746c5356b381585053ea4a670f5b7c3d32f2647a
+--- /dev/null
++++ b/apps/server/src/checkpointing/repositoriesLeft.ts
+@@ -0,0 +1,137 @@
++// oxlint-disable effecttsgo/node-builtin-import -- Effect's FileSystem has no time of the last change.
++import * as NodeFSP from "node:fs/promises";
++import * as NodePath from "node:path";
++
++import * as Effect from "effect/Effect";
++
++import { isRepositoryAt } from "../vcs/decidedSubmodules.ts";
++import * as VcsDriver from "../vcs/VcsDriver.ts";
++import { WORKSPACE_GIT_HARDENED_CONFIG_ARGS } from "../vcs/VcsProcess.ts";
++import { foldersAbove, type RestoredFolder } from "./restoreBeforeTurn.ts";
++
++const changedAt = (path: string) =>
++  Effect.promise(() =>
++    NodeFSP.lstat(path).then(
++      (info) => Math.max(info.mtimeMs, info.ctimeMs, info.birthtimeMs),
++      () => 0,
++    ),
++  );
++
++const realPath = (path: string) => Effect.promise(() => NodeFSP.realpath(path).catch(() => path));
++
++const lookIn = Effect.fn("findRepositoriesLeft.lookIn")(function* (
++  { driver, ...folder }: RestoredFolder,
++  known: ReadonlySet<string>,
++  since: number,
++  onLeft: (name: string) => void,
++) {
++  const git = (cwd: string, args: ReadonlyArray<string>, allowNonZeroExit = false) =>
++    driver
++      .execute({
++        operation: "CheckpointStore.findRepositoriesLeft",
++        cwd,
++        args: [...WORKSPACE_GIT_HARDENED_CONFIG_ARGS, ...args],
++        // No fetch of what a partial clone lacks: that runs the program its configuration names. An
++        // older Git knows only the last one.
++        env: { GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" },
++        allowNonZeroExit,
++        maxOutputBytes: VcsDriver.CHECKPOINT_DIFF_MAX_OUTPUT_BYTES,
++        // A list cut short would pass for a complete one.
++        outputMode: "error",
++      })
++      .pipe(Effect.map(({ stdout }) => stdout));
++  // Git ends the path of a repository with a slash, and goes into every other folder.
++  const untracked = (yield* git(folder.cwd, [
++    ..."ls-files -z --others --exclude-standard --".split(" "),
++    ".",
++  ]))
++    .split("\0")
++    .filter((path) => path.endsWith("/"))
++    .map((path) => path.slice(0, -1));
++  // Before the first commit there is no HEAD to read.
++  const committed = (yield* git(folder.cwd, ["ls-tree", "-r", "-d", "-z", "HEAD"], true))
++    .split("\0")
++    .filter((entry) => entry.startsWith("160000 "))
++    .map((entry) => entry.slice(entry.indexOf("\t") + 1));
++  const isExcluded = (path: string) =>
++    folder.excludePaths?.some((one) => path === one || path.startsWith(`${one}/`)) === true;
++
++  const look = Effect.fnUntraced(function* (name: string) {
++    const cwd = NodePath.join(folder.cwd, name);
++    // In the folder of a submodule that is not checked out, Git would answer for the one around it.
++    if (!(yield* isRepositoryAt(folder.cwd, NodePath.normalize(name)))) return;
++    if (known.has(yield* realPath(cwd))) return;
++    // Moved by a commit, a checkout or a clone, which can leave nothing uncommitted.
++    const moves = (yield* git(cwd, ["rev-parse", "--git-path", "logs/HEAD"])).replace(/\r?\n$/, "");
++    if ((yield* changedAt(NodePath.resolve(cwd, moves))) >= since) return onLeft(name);
++    // Names and times only: a status would run the filters that the configuration in there names.
++    const list = "ls-files -z --cached --others --exclude-standard --deduplicate".split(" ");
++    const files = (yield* git(cwd, list)).split("\0").filter(Boolean);
++    // A file that is gone, also one that Git never had, left its time at the folder it was in.
++    const paths = new Set(["", ...files, ...files.flatMap(foldersAbove)]);
++    const times = yield* Effect.forEach(paths, (path) => changedAt(NodePath.join(cwd, path)), {
++      concurrency: 32,
++    });
++    if (times.some((time) => time >= since)) onLeft(name);
++  });
++  yield* Effect.forEach(
++    [...untracked, ...committed].filter((name) => !isExcluded(name)),
++    (name) =>
++      look(name).pipe(
++        Effect.catch((cause) =>
++          Effect.logWarning("Could not look at a repository that stays as it is", { name, cause }),
++        ),
++      ),
++    { concurrency: 4, discard: true },
++  );
++});
++
++/**
++ * The repositories in the restored folders that stay as they are, though something changed in them
++ * since: no snapshot has the files of a clone made there. To be asked once every folder is back, when
++ * Git's lists are HEAD's again. Not those that Git ignores, whose files a restore never touches.
++ */
++export const findRepositoriesLeft = Effect.fn("findRepositoriesLeft")(function* (input: {
++  /** All that the rewind put back. */
++  readonly restored: ReadonlyArray<RestoredFolder>;
++  /** The thread's folders. */
++  readonly scopes: ReadonlyArray<{ readonly cwd: string; readonly label?: string }>;
++  /** Repositories that are named already. */
++  readonly named: ReadonlyArray<{ readonly cwd: string }>;
++  readonly since: number;
++}) {
++  const { restored, scopes, named, since } = input;
++  const left: Array<string> = [];
++  const prefix = (folder: string) => {
++    if (scopes.length < 2) return "";
++    const label = scopes.find(({ cwd }) => cwd === folder)?.label;
++    return `${label ?? NodePath.basename(folder)}/`;
++  };
++  yield* Effect.gen(function* () {
++    const folders = [...restored, ...named].map(({ cwd }) => cwd);
++    const submodules = restored.flatMap((folder) => folder.submodules);
++    const known = new Set(yield* Effect.forEach([...folders, ...submodules], realPath));
++    yield* Effect.forEach(
++      restored,
++      (folder) =>
++        lookIn(folder, known, since, (name) => {
++          if (name.trim() !== "") left.push(`${prefix(folder.cwd)}${name}`.trim());
++        }).pipe(
++          Effect.catch((cause) =>
++            Effect.logWarning("Could not look for repositories that stay", {
++              cwd: folder.cwd,
++              cause,
++            }),
++          ),
++        ),
++      { concurrency: 4, discard: true },
++    );
++  }).pipe(
++    // The files are back by now: this must neither fail the rewind nor hold it up for long.
++    Effect.timeout("10 seconds"),
++    Effect.catch((cause) =>
++      Effect.logWarning("Did not look at every repository that stays", { cause }),
++    ),
++  );
++  return left.toSorted();
++});
+diff --git a/apps/server/src/checkpointing/restoreBeforeTurn.ts b/apps/server/src/checkpointing/restoreBeforeTurn.ts
+index 225f057f028bf60f43735147902792db317573f0..cd26a481001e7da98573e9a1ea84d4675faf2eb5 100644
+--- a/apps/server/src/checkpointing/restoreBeforeTurn.ts
++++ b/apps/server/src/checkpointing/restoreBeforeTurn.ts
+@@ -23,2 +23,10 @@ import { turnStartRef } from "./turnStart.ts";
+ 
++/** A folder that is back, and its submodules that came back with it. */
++export interface RestoredFolder {
++  readonly driver: VcsDriver.VcsDriver["Service"];
++  readonly cwd: string;
++  readonly excludePaths?: ReadonlyArray<string> | undefined;
++  readonly submodules: ReadonlyArray<string>;
++}
++
+ export interface BeforeTurn {
+@@ -34,2 +42,4 @@ export interface BeforeTurn {
+   readonly currentCheckpointRef?: CheckpointRef;
++  /** Told of each folder once it is back. */
++  readonly onRestored?: (folder: RestoredFolder) => void;
+ }
+@@ -139,3 +149,3 @@ const line = ({ mode, blob, path }: Omit<Entry, "blobBefore">) => `${mode} ${blo
+ 
+-const foldersAbove = (path: string) =>
++export const foldersAbove = (path: string) =>
+   Array.from(path.matchAll(/\//g), ({ index }) => path.slice(0, index));
+@@ -631,2 +641,8 @@ export const restoreBeforeTurn = Effect.fn("restoreBeforeTurn")(function* (
+         Effect.ensuring(Effect.forEach(target.submodules.keys(), cleanUp, { discard: true })),
++        Effect.tap(() => {
++          const submodules = Array.from(target.submodules.keys());
++          return Effect.sync(() =>
++            beforeTurn.onRestored?.({ driver, cwd, excludePaths, submodules }),
++          );
++        }),
+       ),
+diff --git a/apps/server/src/orchestration-v2/CheckpointRollbackService.ts b/apps/server/src/orchestration-v2/CheckpointRollbackService.ts
+index 46ac2ff78988abee30084ab134a704c9d58a4e7d..edf69499cfdf1d0a02261cf4f6490365ee542746 100644
+--- a/apps/server/src/orchestration-v2/CheckpointRollbackService.ts
++++ b/apps/server/src/orchestration-v2/CheckpointRollbackService.ts
+@@ -25,3 +25,4 @@ import * as Schema from "effect/Schema";
+ 
+-import { firstStart } from "../checkpointing/restoreBeforeTurn.ts";
++import { findRepositoriesLeft } from "../checkpointing/repositoriesLeft.ts";
++import { firstStart, type RestoredFolder } from "../checkpointing/restoreBeforeTurn.ts";
+ import * as GitWorkflowService from "../git/GitWorkflowService.ts";
+@@ -602,14 +603,22 @@ export const layer: Layer.Layer<
+               });
++      // Such as a repository made in the folder since the thread began: no list above has it.
++      let alsoLeft: ReadonlyArray<string> = [];
+       if (restoreFiles) {
++        const scopes = [scope, ...ownTargets];
++        const restored: Array<RestoredFolder> = [];
++        const beforeTurn = yield* firstStart(
++          context,
++          checkpoint,
++          projections.getThreadRecords(input.threadId, ["runs", "attempts"]),
++        );
+         yield* checkpoints.restore({
+           targets: restoreTargets,
+-          scopes: [scope, ...ownTargets],
++          scopes,
+           ...(input.requestId === undefined ? {} : { requestId: input.requestId }),
+           ...(input.requestedAt === undefined ? {} : { requestedAt: input.requestedAt }),
+-          beforeTurn: yield* firstStart(
+-            context,
+-            checkpoint,
+-            projections.getThreadRecords(input.threadId, ["runs", "attempts"]),
+-          ),
++          beforeTurn: { ...beforeTurn, onRestored: (folder) => restored.push(folder) },
+         });
++        // Not before: until then, a server that stops puts back what it found.
++        const since = beforeTurn.startedAt;
++        alsoLeft = yield* findRepositoriesLeft({ restored, scopes, named: unrestorable, since });
+       }
+@@ -650,3 +659,3 @@ export const layer: Layer.Layer<
+           // First, so a client that sees the runs rolled back already knows what was left.
+-          if (input.requestId !== undefined && unrestorable.length > 0) {
++          if (input.requestId !== undefined && unrestorable.length + alsoLeft.length > 0) {
+             events.push(
+@@ -661,5 +670,6 @@ export const layer: Layer.Layer<
+                     requestId: input.requestId,
+-                    repositories: unrestorable.map(
+-                      (repository) => repository.label ?? path.basename(repository.cwd),
+-                    ),
++                    repositories: [
++                      ...unrestorable.map(({ label, cwd }) => label ?? path.basename(cwd)),
++                      ...alsoLeft,
++                    ],
+                   },
+diff --git a/apps/server/src/orchestration-v2/RestoreBeforeTurn.test.ts b/apps/server/src/orchestration-v2/RestoreBeforeTurn.test.ts
+index f6ec2bd00c6f4fab65afbb8c836dd14fb23189f7..5b5fc5ac7c579fd770127fa25074c42af9c46a7d 100644
+--- a/apps/server/src/orchestration-v2/RestoreBeforeTurn.test.ts
++++ b/apps/server/src/orchestration-v2/RestoreBeforeTurn.test.ts
+@@ -1,2 +1,3 @@
+ // oxlint-disable effecttsgo/node-builtin-import -- Effect's FileSystem has no time of the last change.
++import * as NodeChildProcess from "node:child_process";
+ import * as NodeFSP from "node:fs/promises";
+@@ -23,2 +24,3 @@ import * as DateTime from "effect/DateTime";
+ import * as Effect from "effect/Effect";
++import * as Fiber from "effect/Fiber";
+ import * as FileSystem from "effect/FileSystem";
+@@ -469,2 +471,38 @@ it.live.each([
+ 
++it.live("a rewind that is cut off while it looks for repositories that stay is not undone", () =>
++  withWorktree(({ cwd, repoDir, scope, git, write, files }) =>
++    Effect.gen(function* () {
++      const checkpointId = CheckpointId.make("before-turn-checkpoint");
++      yield* write("vendor/b.txt", "theirs\n");
++      yield* git("init", "-b", "main", "vendor");
++      yield* pause;
++      const startedAt = yield* DateTime.now;
++      yield* pause;
++      yield* write("app.py", "turn\n");
++      yield* recordThread({ cwd, repoDir, scope }, checkpointId, startedAt, [
++        { startedAt, endedAt: startedAt, turn: "started" },
++      ]);
++      // Git waits for its rules from there until someone writes, and only the look asks for them.
++      const rules = `${cwd}/vendor/.git/info/exclude`;
++      yield* Effect.promise(() => NodeFSP.rm(rules, { force: true }));
++      NodeChildProcess.execFileSync("mkfifo", [rules]);
++
++      const service = yield* CheckpointRollbackService.CheckpointRollbackServiceV2;
++      const rewind = yield* service
++        .execute({ threadId, providerThreadId, checkpointId, scopeId, restoreFiles: true })
++        .pipe(Effect.forkChild);
++      // It opens only when there is a reader.
++      const flags = NodeFSP.constants.O_WRONLY | NodeFSP.constants.O_NONBLOCK;
++      const handles: Array<NodeFSP.FileHandle> = [];
++      const open = () => NodeFSP.open(rules, flags).then((handle) => handles.push(handle));
++      yield* Effect.promise(() => expect.poll(open, { timeout: 20_000 }).toBe(1));
++      yield* Fiber.interrupt(rewind);
++      yield* Effect.promise(() => handles[0]!.close());
++
++      assert.equal((yield* files)["app.py"], "start");
++      assert.notInclude(yield* git("for-each-ref"), "pre-rewind");
++    }),
++  ),
++);
++
+ it.live.each(["lib/a.txt", "lib"])("a revert does not go through a link made where %s was", (was) =>
+diff --git a/apps/server/stories/RevertNamesRepositories.story.ts b/apps/server/stories/RevertNamesRepositories.story.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..62c3924e689b0430d1a85137423e19845106d801
+--- /dev/null
++++ b/apps/server/stories/RevertNamesRepositories.story.ts
+@@ -0,0 +1,78 @@
++// oxlint-disable effecttsgo/node-builtin-import -- A story's steps are not effects.
++import * as NodeChildProcess from "node:child_process";
++import * as NodeFS from "node:fs";
++
++import * as NodeServices from "@effect/platform-node/NodeServices";
++import { assert, describe, it } from "@effect/vitest";
++import * as Effect from "effect/Effect";
++import * as FileSystem from "effect/FileSystem";
++
++import { Provider, Story, Thread } from "../testkit/story/Story.ts";
++
++const story = Story.make({ name: "revert-names-repositories" });
++
++describe("Spec: a repository made in the folder after the thread began", () => {
++  it.effect.each(["left beside it", "committed with it"])(
++    "a revert leaves it as it is and names it, %s",
++    (how) =>
++      Effect.gen(function* () {
++        const fs = yield* FileSystem.FileSystem;
++        const worktreePath = yield* fs.realPath(
++          yield* fs.makeTempDirectoryScoped({ prefix: "revert-names-repositories-" }),
++        );
++        const at = (file: string) => `${worktreePath}/${file}`;
++        const identity = ["-c", "user.name=Test", "-c", "user.email=test@example.test"];
++        const git = (folder: string, ...args: ReadonlyArray<string>) =>
++          NodeChildProcess.execFileSync("git", ["-C", folder, ...identity, ...args], {
++            encoding: "utf8",
++            stdio: "pipe",
++          });
++        const commitAll = (folder: string) => {
++          git(folder, "add", "--all");
++          git(folder, "commit", "-m", "all");
++        };
++        git(worktreePath, "init", "-b", "main");
++        NodeFS.writeFileSync(at("a.txt"), "start\n");
++        commitAll(worktreePath);
++
++        const t1 = Thread.ref(`revert-names-repositories-${how.slice(0, 4)}`);
++        const turn = (text: string, work: () => void) => [
++          Story.advance("1 minute"),
++          Story.when(Thread.send(t1, text)),
++          ...Story.turnStarts(t1, text),
++          Story.projection(t1, work),
++          Story.emit(Provider.turnCompleted(t1)),
++        ];
++        const names = (repositories: ReadonlyArray<string>) =>
++          Story.projection(t1, ({ thread }) => {
++            assert.deepEqual(thread.rollbackUnrestored?.repositories, repositories);
++            assert.equal(thread.rollbackUnrestored?.requestId, thread.rollbackRequestId);
++            assert.equal(NodeFS.readFileSync(at("a.txt"), "utf8"), "one\n");
++            assert.equal(NodeFS.readFileSync(at("libs/mine/b.txt"), "utf8"), "two\n");
++          });
++        yield* story(
++          Story.when(Thread.create(t1, { worktreePath })),
++          ...turn("one", () => NodeFS.writeFileSync(at("a.txt"), "one\n")),
++          Story.projection(t1, () => {
++            NodeFS.mkdirSync(at("libs/mine"), { recursive: true });
++            NodeFS.writeFileSync(at("libs/mine/b.txt"), "mine\n");
++            git(at("libs/mine"), "init", "-b", "main");
++            commitAll(at("libs/mine"));
++          }),
++          ...turn("two", () => {
++            NodeFS.writeFileSync(at("a.txt"), "two\n");
++            NodeFS.writeFileSync(at("libs/mine/b.txt"), "two\n");
++            if (how === "committed with it") commitAll(worktreePath);
++          }),
++          Story.when(Thread.rollback(t1, 1)),
++          Story.call(Provider.rollbackThread, { threadId: t1 }),
++          Story.succeed(Provider.rollbackThread),
++          names(["libs/mine"]),
++          // Asked again, as from a second device that still shows the message.
++          Story.advance("1 minute"),
++          Story.when(Thread.rollback(t1, 1)),
++          names(["libs/mine"]),
++        );
++      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
++  );
++});

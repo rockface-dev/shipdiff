@@ -1,0 +1,115 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 00:00:52 +0000
+Subject: [PATCH] client-runtime: a computer that is off is not taken for
+ another install
+
+Intent: the app learns a computer's address in the local network by itself. When that computer was off and the router had given its address to another computer with the app, the other one answered, and the app said that the address "now runs a different T3 Code install", told the person to remove the connection, and never tried again, not even when the computer was back. A learned address that answers with another identity now counts as no answer, so the computer shows as not reachable and is tried again. The identity is still checked before anything secret is sent, and an address that a person typed still stops with the same message.
+
+Kind: temporary. Goes when upstream merges #68597 or repairs #68580 in another way.
+
+Upstream: #68580, #68597.
+
+Check: packages/client-runtime/stories/ReassignedAddress.story.ts
+Fork-Patch: learned-address-moves-on.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/packages/client-runtime/src/connection/driver.ts b/packages/client-runtime/src/connection/driver.ts
+index 7f581a78971cb303ad71e15fdbb5431ac613fbc7..eab455736a3c4d026de36c8b878b86b343a21125 100644
+--- a/packages/client-runtime/src/connection/driver.ts
++++ b/packages/client-runtime/src/connection/driver.ts
+@@ -31,2 +31,3 @@ import {
+   connectionRoutes,
++  isLearned,
+   routeEntry,
+@@ -188,3 +189,5 @@ const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")(functi
+         relayRefused ??= result.failure;
+-      else blocked ??= result.failure;
++      // The network gave this learned address to another computer; the host may just be off.
++      else if (!(isLearned(route) && result.failure.environmentMismatch === true))
++        blocked ??= result.failure;
+       if (isHostCredentialRefusal(result.failure))
+diff --git a/packages/client-runtime/src/connection/errors.ts b/packages/client-runtime/src/connection/errors.ts
+index 3fafb74dfecbc30824cf0eb6e49cb371041ce967..a7c52c8b6f8ee1e7c54aa38371f9d7358fef0907 100644
+--- a/packages/client-runtime/src/connection/errors.ts
++++ b/packages/client-runtime/src/connection/errors.ts
+@@ -52,2 +52,3 @@ export function environmentMismatchError(input: {
+     reason: "configuration",
++    environmentMismatch: true,
+     ...translatableDetail(
+diff --git a/packages/client-runtime/src/connection/model.ts b/packages/client-runtime/src/connection/model.ts
+index c3a4c523d66f0629d7c755133190a0a69789139e..2b28b249bdc5d770a60583b085b4035814dde695 100644
+--- a/packages/client-runtime/src/connection/model.ts
++++ b/packages/client-runtime/src/connection/model.ts
+@@ -143,2 +143,3 @@ export class ConnectionBlockedError extends Schema.TaggedError<ConnectionBlocked
+     serverUpdateRequired: Schema.optionalKey(Schema.Boolean),
++    environmentMismatch: Schema.optionalKey(Schema.Boolean),
+   },
+diff --git a/packages/client-runtime/stories/ReassignedAddress.story.ts b/packages/client-runtime/stories/ReassignedAddress.story.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..b4b11fdabc0d4fba6fdd1bc4160520d8de6934ae
+--- /dev/null
++++ b/packages/client-runtime/stories/ReassignedAddress.story.ts
+@@ -0,0 +1,62 @@
++import { describe, it } from "@effect/vitest";
++
++import * as Story from "../testkit/story/Story.ts";
++
++const { Auth, Connection } = Story;
++
++describe("Spec: a saved address that now belongs to another computer", () => {
++  it.effect("keeps retrying when the address was found automatically, and reconnects", () => {
++    const lan = "http://172.16.20.71:3773";
++    const saved = "http://studio.example.test:3773";
++    const box = Story.Host.define("env-reassigned", {
++      label: "Studio",
++      httpBaseUrl: saved,
++      aliasOrigins: [lan],
++    });
++    const off = { httpSilent: true, socketSilent: true };
++
++    return Story.make({ name: "learned-address-reassigned", hosts: [box] })(
++      Story.Client.registerBearer(box, { httpBaseUrl: saved, connectionId: "bearer:studio" }),
++      Story.Client.awaitConnected(box, { minGeneration: 1 }),
++      Connection.pushDiscovery(box, { directEndpoints: [{ httpBaseUrl: lan, kind: "lan" }] }),
++      Connection.stepUntil(box, { step: "100 millis", maxSteps: 20, preparedUrlIncludes: lan }),
++      Connection.expectState(box, { phase: "connected", prepared: { httpBaseUrlContains: lan } }),
++      // A session that lasted keeps its address first in line.
++      Story.advance("31 seconds"),
++
++      // The computer goes off, and the router gives its address to another one.
++      Auth.setIdentity(box, "env-other-computer", { origin: lan }),
++      Connection.setEndpoint(box, { origin: saved, ...off }),
++      Auth.rememberCounts(box, { origin: lan }),
++      Story.Host.dropSockets(box),
++      Story.Client.awaitPhase(box, "backoff"),
++      ...Array.from({ length: 12 }, () => Story.advance("5 seconds")),
++      Auth.expectCounts(box, { wsTicketFetchesDelta: 0, origin: lan }),
++
++      // "blocked" is never retried, so only a computer that was still being tried comes back.
++      Connection.setEndpoint(box, { origin: saved, httpSilent: false, socketSilent: false }),
++      Connection.stepUntil(box, {
++        step: "5 seconds",
++        maxSteps: 20,
++        preparedUrlIncludes: saved,
++        connected: true,
++      }),
++      Connection.expectState(box, { phase: "connected", prepared: { httpBaseUrlContains: saved } }),
++    );
++  });
++
++  it.effect("still stops, and says why, when a person typed the address", () => {
++    const typed = "http://172.16.20.72:3773";
++    const box = Story.Host.define("env-typed", { label: "Typed", httpBaseUrl: typed });
++
++    return Story.make({ name: "typed-address-reassigned", hosts: [box] })(
++      Auth.setIdentity(box, "env-other-computer", { origin: typed }),
++      Story.Client.registerBearer(box, { httpBaseUrl: typed, connectionId: "bearer:typed" }),
++      Story.Client.awaitPhase(box, "blocked"),
++      Connection.expectState(box, {
++        phase: "blocked",
++        failure: { tag: "ConnectionBlockedError", reason: "configuration" },
++      }),
++    );
++  });
++});

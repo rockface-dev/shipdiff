@@ -1,0 +1,214 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 12:22:40 -0600
+Subject: [PATCH] web: a large or read-only file comes back at the line you
+ were reading each time
+
+Intent: a file over 1 MB, and any other that the read-only viewer shows, came back about ten lines further down at each return, so after a few looks at the Diff tab the place was lost. The place was measured on the screen while the viewer was being taken down. By then its view already has no height, and the viewer keeps its rows in a sticky box that moves up when that happens, so the row at the top edge was a later one than the reader saw. The line is now taken from the viewer's own layout, which does not move, less the space that the styles put above the first row. When the layout does not know the line, it is measured as before. Small files that can be edited have another viewer and are unchanged.
+
+Kind: temporary. Goes when upstream notes the place before the rows move.
+
+Upstream: none known.
+
+Check: apps/web/src/components/files/viewerLine.browser.test.tsx, in the whole app.
+Fork-Patch: large-file-comes-back.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/components/files/FilePreviewPanel.tsx b/apps/web/src/components/files/FilePreviewPanel.tsx
+index 9e05bc3efe397ae59d6773129aba3f308b37e888..dc53bf25996b399970d961a6c56f0c375ac99f97 100644
+--- a/apps/web/src/components/files/FilePreviewPanel.tsx
++++ b/apps/web/src/components/files/FilePreviewPanel.tsx
+@@ -129,2 +129,3 @@ import { markdownPieces } from "./markdownPieces";
+ import { createPositionMemory, PreviewPositionKey, previewPositionKey } from "./previewPosition";
++import { lineInViewer } from "./viewerLine";
+ import {
+@@ -876,3 +877,6 @@ function useFileLineReveal(
+       if (scrollContainer && !restorePending) {
+-        state.position = readingPosition(fileContainer, scrollContainer);
++        state.position =
++          (scroller === "codeView" && instance instanceof VirtualizedFile
++            ? lineInViewer(instance, fileContainer, scrollContainer.scrollTop)
++            : null) ?? readingPosition(fileContainer, scrollContainer);
+       }
+diff --git a/apps/web/src/components/files/viewerLine.browser.test.tsx b/apps/web/src/components/files/viewerLine.browser.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..3b42b7e9a39e340aaba21ac7fe8757c94921d771
+--- /dev/null
++++ b/apps/web/src/components/files/viewerLine.browser.test.tsx
+@@ -0,0 +1,136 @@
++import type { VirtualizedFile } from "@pierre/diffs";
++import { scopeThreadRef } from "@t3tools/client-runtime/environment";
++import { WS_METHODS } from "@t3tools/contracts/rpc";
++import type * as Context from "effect/Context";
++import * as Effect from "effect/Effect";
++import { expect, it, vi } from "vite-plus/test";
++import { page } from "vite-plus/test/browser";
++
++// Loads the lazy chat route and Diff page before the test's own time starts.
++import "~/components/ChatView";
++import "~/components/DiffPanel";
++import "~/index.css";
++import { useRightPanelStore } from "~/rightPanelStore";
++import {
++  ENVIRONMENT_ID,
++  answerRpc,
++  installFakeEnvironment,
++  threadWithHistory,
++  type FakeDriver,
++} from "../../../test/fakeEnvironment";
++import { openApp } from "../../../test/openApp";
++import { act } from "../../../test/render";
++import { lineInViewer } from "./viewerLine";
++
++// The socket is the only fake layer, as in upstream's own tests of the whole app.
++// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- the fake environment is reached only so.
++vi.mock("../../../../../packages/client-runtime/src/connection/driver.ts", async (original) => {
++  const [actual, { fakeDriver }, Layer] = await Promise.all([
++    original<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
++    import("../../../test/fakeEnvironment"),
++    import("effect/Layer"),
++  ]);
++  return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
++});
++
++const scroller = () => document.querySelector<HTMLElement>(".file-preview-virtualizer");
++
++/** The first line whose end is below the top edge, once the panel shows the file. */
++function firstLineInView() {
++  const view = scroller();
++  if (view === null || view.style.opacity === "0") return undefined;
++  const top = view.getBoundingClientRect().top;
++  const rows = view
++    .querySelector("diffs-container")
++    ?.shadowRoot?.querySelectorAll<HTMLElement>("[data-line]");
++  const first = [...(rows ?? [])].find((row) => row.getBoundingClientRect().bottom > top);
++  return first && Number(first.dataset.line);
++}
++
++/** The app with a file in its panel that the read-only viewer shows, as it does one over 1 MB. */
++async function openReadOnlyFile(name: string) {
++  const cleanup = new AsyncDisposableStack();
++  const thread = threadWithHistory(name, 1);
++  // Lines of several lengths, so that some wrap.
++  const line = (at: number) => `Line ${at} ${"notes that wrap ".repeat((at * 7) % 12)}`;
++  const contents = Array.from({ length: 3000 }, (_, at) => line(at + 1)).join("\n");
++  cleanup.use(installFakeEnvironment([thread]));
++  cleanup.use(
++    answerRpc(WS_METHODS.projectsReadFile, ({ relativePath }: { readonly relativePath: string }) =>
++      Effect.succeed({
++        relativePath,
++        contents,
++        byteLength: contents.length,
++        truncated: false,
++        exists: true,
++        readOnly: true,
++      }),
++    ),
++  );
++  await page.viewport(1400, 900);
++  cleanup.use(await openApp(`/${ENVIRONMENT_ID}/${thread.id}`));
++  await expect.element(page.getByTestId("composer-editor")).toBeVisible();
++  const ref = scopeThreadRef(ENVIRONMENT_ID, thread.id);
++  const panel = useRightPanelStore.getState();
++  return {
++    showFile: () => act(() => panel.openFile(ref, "app.log")),
++    showDiff: () => act(() => panel.open(ref, "diff")),
++    [Symbol.asyncDispose]: () => cleanup.disposeAsync(),
++  };
++}
++
++/** The first line in view once it has stayed the same for a while, so that no scroll is under way. */
++async function settledLine() {
++  let line: number | undefined;
++  let looks = 0;
++  await vi.waitFor(() => {
++    const now = firstLineInView();
++    looks = now !== undefined && now > 1 && now === line ? looks + 1 : 0;
++    line = now;
++    expect(looks).toBeGreaterThan(8);
++  }, 3000);
++  return line;
++}
++
++it("comes back from the Diff tab to the same line each time", async () => {
++  await using app = await openReadOnlyFile("reading-place");
++  await app.showFile();
++  await vi.waitFor(() => expect(scroller()?.scrollHeight).toBeGreaterThan(30_000), 5000);
++  scroller()!.scrollTop = 20_000;
++  const line = await settledLine();
++  expect(line).toBeGreaterThan(500);
++  const seen: (number | undefined)[] = [];
++  for (let round = 0; round < 4; round += 1) {
++    await app.showDiff();
++    await vi.waitFor(() => expect(scroller()).toBeNull());
++    await app.showFile();
++    seen.push(await settledLine());
++  }
++  expect(seen).toEqual([line, line, line, line]);
++});
++
++it("tells the line that is cut by the top edge, and nothing when the layout does not fit", () => {
++  const viewer = {
++    top: 100,
++    getLinePosition: (line: number) => ({ top: (line - 1) * 20, height: 20 }),
++    getNumericScrollAnchor: (top: number) => {
++      const lineNumber = Math.max(Math.ceil(top / 20), 0) + 1;
++      return { lineNumber, top: (lineNumber - 1) * 20 };
++    },
++  } satisfies Pick<VirtualizedFile<unknown>, "top" | "getLinePosition" | "getNumericScrollAnchor">;
++  const file = document.createElement("div");
++  file.style.paddingTop = "8px";
++  document.body.append(file);
++  using _file = { [Symbol.dispose]: () => file.remove() };
++  expect(lineInViewer(viewer, file, 515)).toBeNull();
++  file.append(document.createElement("p"));
++  file.firstElementChild!.setAttribute("data-line", "15");
++  (file.firstElementChild as HTMLElement).style.margin = "0";
++  expect(lineInViewer(viewer, file, 0)).toBeNull();
++  expect(lineInViewer(viewer, file, 515)).toEqual({ line: 21, offset: 7 });
++  expect(lineInViewer(viewer, file, 508)).toEqual({ line: 21, offset: 0 });
++  const elsewhere = { ...viewer, getNumericScrollAnchor: () => ({ lineNumber: 90, top: 1780 }) };
++  expect(lineInViewer(elsewhere, file, 515)).toBeNull();
++  const unknown = { ...viewer, getNumericScrollAnchor: () => undefined };
++  expect(lineInViewer(unknown, file, 515)).toBeNull();
++});
+diff --git a/apps/web/src/components/files/viewerLine.ts b/apps/web/src/components/files/viewerLine.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..aa184a961e6d75c5e78b604c02b07100f5f2275c
+--- /dev/null
++++ b/apps/web/src/components/files/viewerLine.ts
+@@ -0,0 +1,34 @@
++import type { VirtualizedFile } from "@pierre/diffs";
++
++type Viewer = Pick<
++  VirtualizedFile<unknown, undefined>,
++  "top" | "getLinePosition" | "getNumericScrollAnchor"
++>;
++
++/**
++ * The first line in view and how far the view is scrolled past its top, by the viewer's own
++ * layout. When a CodeView is taken down its rows can already stand elsewhere on the screen than
++ * where the reader saw them. Null when the layout does not tell, as before the first render.
++ */
++export function lineInViewer(
++  viewer: Viewer,
++  fileContainer: HTMLElement,
++  scrollTop: number,
++): { readonly line: number; readonly offset: number } | null {
++  if (scrollTop <= 0) return null;
++  const firstRow = (fileContainer.shadowRoot ?? fileContainer).querySelector("[data-line]");
++  if (firstRow === null) return null;
++  // The layout leaves out the space the styles put above the rows, which moves along with them.
++  const space = firstRow.getBoundingClientRect().top - fileContainer.getBoundingClientRect().top;
++  const viewportTop = scrollTop - (viewer.top ?? 0) - space;
++  // The first line that begins in view; the one above it may still show its end.
++  const next = viewer.getNumericScrollAnchor(viewportTop);
++  if (next === undefined) return null;
++  for (const line of [next.lineNumber - 1, next.lineNumber]) {
++    const position = line < 1 ? undefined : viewer.getLinePosition(line);
++    if (position === undefined) continue;
++    const offset = viewportTop - position.top;
++    if (offset >= 0 && offset < position.height) return { line, offset };
++  }
++  return null;
++}

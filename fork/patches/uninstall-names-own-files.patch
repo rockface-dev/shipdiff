@@ -1,0 +1,168 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 21:21:32 +0000
+Subject: [PATCH] "shipdiff uninstall" names the folders with your own files
+
+Intent: before it asks, "t3 uninstall" said that projects are kept under userdata. New project makes them in the folder "projects" beside it; worktrees, the files of threads without a project and the workflows a person wrote have folders of their own too, and nobody named them. A person who then deleted the whole T3 home lost the code of every project that exists nowhere else. It now names those of the four folders that hold something, and says to copy first. What is removed is the same as before.
+
+Limits: it goes by whether a folder is empty, so an empty folder left inside "worktrees" is named too.
+
+Kind: temporary. Goes when upstream names the folders with projects and worktrees there.
+
+Upstream: none known.
+
+Check: apps/server/src/cli/uninstallKeeps.test.ts
+
+Fork-Patch: uninstall-names-own-files.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/cli/uninstall.ts b/apps/server/src/cli/uninstall.ts
+index 45abf6858dc20590ae7d3d4331fad62251e76409..3ee412664e1e1d25b15001b58e66fa021c5ff122 100644
+--- a/apps/server/src/cli/uninstall.ts
++++ b/apps/server/src/cli/uninstall.ts
+@@ -31,2 +31,3 @@ import { awaitDetachedSpawn } from "../process/windowsVerbatimSpawn.ts";
+ import { windowsSystem32Path } from "@t3tools/shared/windowsSystem";
++import { describeKeptFiles } from "./uninstallKeeps.ts";
+ import { findWindowsShim } from "./update.ts";
+@@ -297,3 +298,3 @@ const runUninstall = Effect.fn("cli.uninstall.run")(function* (input: {
+   yield* Console.log(
+-    `Your projects, threads, and settings under ${plan.userdataDir} are kept. Delete that directory yourself if you want them gone too.`,
++    yield* describeKeptFiles({ baseDir: input.baseDir, userdataDir: plan.userdataDir }),
+   );
+diff --git a/apps/server/src/cli/uninstallKeeps.test.ts b/apps/server/src/cli/uninstallKeeps.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..8244cad8e0e6d6f096f4845f28ae175da6e5f8a1
+--- /dev/null
++++ b/apps/server/src/cli/uninstallKeeps.test.ts
+@@ -0,0 +1,95 @@
++import * as NodeServices from "@effect/platform-node/NodeServices";
++import { assert, it } from "@effect/vitest";
++import * as ConfigProvider from "effect/ConfigProvider";
++import * as Effect from "effect/Effect";
++import * as FileSystem from "effect/FileSystem";
++import * as Layer from "effect/Layer";
++import * as FetchHttpClient from "effect/http/FetchHttpClient";
++import * as Path from "effect/Path";
++import * as TestConsole from "effect/testing/TestConsole";
++import * as Command from "effect/cli/Command";
++import * as HostProcess from "@t3tools/shared/HostProcess";
++import * as NetService from "@t3tools/shared/Net";
++
++import packageJson from "../../package.json" with { type: "json" };
++import * as BootService from "../cloud/bootService.ts";
++import * as ProcessRunner from "../processRunner.ts";
++import { uninstallCommand } from "./uninstall.ts";
++import { describeKeptFiles } from "./uninstallKeeps.ts";
++
++const layerTest = Layer.mergeAll(NodeServices.layer, NetService.layer, FetchHttpClient.layer);
++
++it.layer(layerTest)("what t3 uninstall keeps", (it) => {
++  it.effect("names the folders with a person's projects and workflows, and leaves them", () =>
++    Effect.gen(function* () {
++      const fs = yield* FileSystem.FileSystem;
++      const path = yield* Path.Path;
++      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-uninstall-keeps-" });
++      const page = path.join(baseDir, "projects", "my-first-page", "index.html");
++      yield* fs.makeDirectory(path.dirname(page), { recursive: true });
++      yield* fs.writeFileString(page, "mine");
++      const workflow = path.join(baseDir, "workflows", "release.ts");
++      yield* fs.makeDirectory(path.dirname(workflow));
++      yield* fs.writeFileString(workflow, "mine too");
++      yield* fs.makeDirectory(path.join(baseDir, "worktrees"));
++      yield* fs.makeDirectory(path.join(baseDir, "runtime", "versions"), { recursive: true });
++
++      const layerBootService = BootService.layer({
++        baseDir,
++        logsDir: path.join(baseDir, "userdata", "logs"),
++        cliVersion: packageJson.version,
++      }).pipe(
++        Layer.provide(
++          Layer.mergeAll(
++            ProcessRunner.layer,
++            // No service manager here, so none of this computer's is asked.
++            Layer.succeed(HostProcess.Platform, "freebsd"),
++            ConfigProvider.layer(ConfigProvider.fromEnv({ env: { HOME: baseDir } })),
++          ),
++        ),
++      );
++      const lines = yield* Command.runWith(uninstallCommand, { version: packageJson.version })([
++        "--base-dir",
++        baseDir,
++        "--yes",
++      ]).pipe(
++        Effect.andThen(TestConsole.logLines),
++        Effect.map((logged) => logged.join("\n").split("\n")),
++        Effect.provide(layerBootService),
++        Effect.provideService(HostProcess.Environment, {}),
++        Effect.provideService(HostProcess.HomeDirectory, baseDir),
++        Effect.provideService(HostProcess.IsExecutable, false),
++        Effect.provide(
++          Layer.mergeAll(
++            ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
++            Layer.fresh(TestConsole.layer),
++          ),
++        ),
++      );
++
++      const said = lines.findIndex((line) => line.includes(path.join(baseDir, "projects")));
++      const removed = lines.findIndex((line) => line.startsWith("Removed "));
++      assert.isAtLeast(said, 0);
++      assert.isAbove(removed, said);
++      assert.include(lines[said], path.dirname(workflow));
++      // Empty, so there is nothing to copy from it.
++      assert.notInclude(lines[said], path.join(baseDir, "worktrees"));
++      assert.isFalse(yield* fs.exists(path.join(baseDir, "runtime")));
++      assert.equal(yield* fs.readFileString(page), "mine");
++      assert.equal(yield* fs.readFileString(workflow), "mine too");
++    }),
++  );
++
++  it.effect("speaks only of threads and settings when there are no such files", () =>
++    Effect.gen(function* () {
++      const fs = yield* FileSystem.FileSystem;
++      const path = yield* Path.Path;
++      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-uninstall-keeps-" });
++      const userdataDir = path.join(baseDir, "userdata");
++      assert.equal(
++        yield* describeKeptFiles({ baseDir, userdataDir }),
++        `Your threads and settings under ${userdataDir} are kept. Delete that directory yourself if you want them gone too.`,
++      );
++    }),
++  );
++});
+diff --git a/apps/server/src/cli/uninstallKeeps.ts b/apps/server/src/cli/uninstallKeeps.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..3f7aefba646b31724c4545a3ccaf9449950c6bc3
+--- /dev/null
++++ b/apps/server/src/cli/uninstallKeeps.ts
+@@ -0,0 +1,30 @@
++import * as Effect from "effect/Effect";
++import * as FileSystem from "effect/FileSystem";
++import * as Path from "effect/Path";
++
++// Beside userdata: what "New project" makes, worktrees, the folders of threads without a project,
++// and the workflows a person wrote.
++const OWN_FILES = ["projects", "worktrees", "scratch", "workflows"];
++
++/** What `t3 uninstall` leaves in a T3 home, for somebody who deletes the rest by hand. */
++export const describeKeptFiles = Effect.fn("cli.uninstall.describe_kept_files")(function* (input: {
++  readonly baseDir: string;
++  readonly userdataDir: string;
++}) {
++  const fs = yield* FileSystem.FileSystem;
++  const path = yield* Path.Path;
++  const kept = yield* Effect.filter(
++    OWN_FILES.map((name) => path.join(input.baseDir, name)),
++    (folder) =>
++      fs.readDirectory(folder).pipe(
++        Effect.map((entries) => entries.length > 0),
++        Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(false)),
++        // One that cannot be read may hold something.
++        Effect.orElseSucceed(() => true),
++      ),
++  );
++  const threads = `Your threads and settings under ${input.userdataDir} are kept. Delete that directory yourself if you want them gone too.`;
++  return kept.length === 0
++    ? threads
++    : `${threads}\nFiles of your own are kept too: ${kept.join(", ")}. They may exist nowhere else, so copy what you need before you delete ${input.baseDir}.`;
++});

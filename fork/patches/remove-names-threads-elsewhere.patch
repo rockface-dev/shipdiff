@@ -1,0 +1,2066 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 11:43:17 +0000
+Subject: [PATCH] Removing a project names the threads that go with it in other
+ projects
+
+Intent: since T3 Code's #70330 an agent can hand a task to another project (it says itself that the question is unchanged and that a warning would need new server data), and "Remove project" deletes those threads too. The question did not say so. It was silent about how many go and where, about their scheduled tasks and running programs, and about their worktrees, which go by the other project's cleanup rule; it could even promise that no files are touched. The page cannot know, as the server leaves idle subagents out of its list. So it asks the server now (`projects.threadsElsewhere`, only where the server says that it can answer), names count, projects and files, and counts their tasks and programs in the lines that were there. Without an answer within three seconds the question says that it could not check. The ids it counted go with the removal, and the server refuses when one more has come since. Web, desktop and both phone apps.
+
+Kind: temporary. Goes when upstream's question counts the threads in other projects.
+
+Upstream: none known.
+
+Check: apps/server/src/project/threadsElsewhere.test.ts, packages/client-runtime/src/state/threadsElsewhere.test.ts, apps/web/src/components/removedProjectElsewhere.browser.test.tsx, apps/mobile/src/features/settings/removedProjectElsewhere.test.tsx
+
+Fork-Patch: remove-names-threads-elsewhere.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/mobile-nitro/src/features/settings/ProjectsScreen.tsx b/apps/mobile-nitro/src/features/settings/ProjectsScreen.tsx
+index 2cc15681e678cd65102765551bcd1afac1dc0cf2..73534736bb2aa30c4e05c01555218765e6b68c6e 100644
+--- a/apps/mobile-nitro/src/features/settings/ProjectsScreen.tsx
++++ b/apps/mobile-nitro/src/features/settings/ProjectsScreen.tsx
+@@ -7,3 +7,3 @@ import {
+ } from "@t3tools/client-runtime/state/project-grouping";
+-import { planProjectRemoval } from "@t3tools/client-runtime/state/projects";
++import { planProjectRemoval, readThreadsElsewhere } from "@t3tools/client-runtime/state/projects";
+ import {
+@@ -21,3 +21,3 @@ import * as Atom from "effect/reactivity/Atom";
+ import { msg, plural, part } from "gt-i18n";
+-import { useRef, useState } from "react";
++import { useState } from "react";
+ import { useNavigation, useRoute } from "nitro-ui-navigation";
+@@ -48,2 +48,3 @@ import {
+ } from "./controls.tsx";
++import type { RowQuestion } from "./confirmRow.logic.ts";
+ import { ProjectRepositoriesSection } from "./ProjectRepositoriesSection.tsx";
+@@ -75,9 +76,18 @@ const removableEnvironmentIdsAtom = Atom.make(
+ 
+-function planRemoval(
++type Removal = ReturnType<typeof planProjectRemoval<EnvironmentThreadShell>>;
++
++/** Asks the servers what goes in other projects, then plans with the threads held by then. */
++async function planRemoval(
+   group: ProjectGroup<EnvironmentProject>,
+   targets: ReadonlyArray<EnvironmentProject>,
+-  presentations: Presentations,
+-  threads: ReadonlyArray<EnvironmentThreadShell>,
+   m: MessageResolver,
+-) {
++): Promise<Removal> {
++  const serverConfigs = appAtomRegistry.get(environmentServerConfigsAtom);
++  const elsewhere = await readThreadsElsewhere(targets, serverConfigs, (target) =>
++    runAtomCommand(appAtomRegistry, projectEnvironment.threadsElsewhere, target, {
++      reportFailure: false,
++    }),
++  );
++  const presentations = appAtomRegistry.get(environmentPresentations.presentationsAtom);
++  const threads = appAtomRegistry.get(environmentThreadShells.threadShellsAtom);
+   const members = group.members.map((member) => member.project);
+@@ -98,3 +108,4 @@ function planRemoval(
+       threads,
+-      serverConfigs: appAtomRegistry.get(environmentServerConfigsAtom),
++      elsewhere,
++      serverConfigs,
+       unloadedThreadCount: readUnloadedThreadCount(targets, threads),
+@@ -109,3 +120,3 @@ function planRemoval(
+ async function removeMembers(
+-  removal: ReturnType<typeof planRemoval>,
++  removal: Removal,
+   deleteAll: (
+@@ -138,11 +149,5 @@ async function confirmRemoveProject(group: ProjectGroup<EnvironmentProject>): Pr
+   const members = group.members.map((member) => member.project);
+-  const removal = planRemoval(
+-    group,
+-    members,
+-    appAtomRegistry.get(environmentPresentations.presentationsAtom),
+-    appAtomRegistry.get(environmentThreadShells.threadShellsAtom),
+-    mNow,
+-  );
+   removing = true;
+   try {
++    const removal = await planRemoval(group, members, mNow);
+     const confirmed = await confirmAlert({
+@@ -286,3 +291,2 @@ function ProjectOverview(props: { readonly group: ProjectGroup<EnvironmentProjec
+   const presentations = useAtomValue(environmentPresentations.presentationsAtom);
+-  const threads = useAtomValue(environmentThreadShells.threadShellsAtom);
+   const members = props.group.members.map((member) => member.project);
+@@ -335,26 +339,22 @@ function ProjectOverview(props: { readonly group: ProjectGroup<EnvironmentProjec
+     );
+-  const plan = (targets: ReadonlyArray<EnvironmentProject>) =>
+-    planRemoval(props.group, targets, presentations, threads, m);
+-  // The plan each row was armed with: later renders may hold threads its prompt never counted.
+-  const armedRemovals = useRef(new Map<string, ReturnType<typeof plan>>());
+-  const removalRow = (key: string, targets: ReadonlyArray<EnvironmentProject>) => {
+-    const removal = plan(targets);
+-    return {
+-      confirmTitle: removal.confirmationMessage,
+-      onArm: () => armedRemovals.current.set(key, removal),
+-      onConfirm: () => {
+-        const armed = armedRemovals.current.get(key) ?? removal;
+-        void removeMembers(armed, (deleteMember) => runAll(targets, deleteMember)).then(
+-          (removed) => {
+-            if (!removed || targets.length !== members.length) return;
+-            // goBack() closes whichever page is on top, and the user may have left this one.
+-            const top = navigation.getState().routes.at(-1);
+-            if (top?.name !== "Project") return;
+-            const { groupKey } = top.params as SettingsRoutes["Project"];
+-            if (groupKey === props.group.key) navigation.goBack();
+-          },
+-        );
+-      },
+-    };
+-  };
++  // All of it is of the first tap: later renders may hold checkouts and threads nobody asked about.
++  const removalOf = (targets: ReadonlyArray<EnvironmentProject>) => ({
++    ask: async (): Promise<RowQuestion> => {
++      const removal = await planRemoval(props.group, targets, m);
++      return {
++        confirmTitle: removal.confirmationMessage,
++        onConfirm: () =>
++          void removeMembers(removal, (deleteMember) => runAll(targets, deleteMember)).then(
++            (removed) => {
++              if (!removed || !removal.isWholeGroup) return;
++              // goBack() closes whichever page is on top, and the user may have left this one.
++              const top = navigation.getState().routes.at(-1);
++              if (top?.name !== "Project") return;
++              const { groupKey } = top.params as SettingsRoutes["Project"];
++              if (groupKey === props.group.key) navigation.goBack();
++            },
++          ),
++      };
++    },
++  });
+   const trimmed = name.trim();
+@@ -426,3 +426,3 @@ function ProjectOverview(props: { readonly group: ProjectGroup<EnvironmentProjec
+                   disabled={pending || !connected(member)}
+-                  {...removalRow(`${member.environmentId}:${member.id}`, [member])}
++                  {...removalOf([member])}
+                 />,
+@@ -449,3 +449,3 @@ function ProjectOverview(props: { readonly group: ProjectGroup<EnvironmentProjec
+           disabled={pending || !members.every(connected)}
+-          {...removalRow("project", members)}
++          {...removalOf(members)}
+         />
+diff --git a/apps/mobile-nitro/src/features/settings/confirmRow.logic.test.ts b/apps/mobile-nitro/src/features/settings/confirmRow.logic.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..559a383d9cad9f96faf695b32ccc05fb77926a67
+--- /dev/null
++++ b/apps/mobile-nitro/src/features/settings/confirmRow.logic.test.ts
+@@ -0,0 +1,92 @@
++import { expect, it, vi } from "vite-plus/test";
++
++import { type ConfirmRowState, makeConfirmRow, type RowQuestion } from "./confirmRow.logic.ts";
++
++/** A row whose question comes from a server; `answer` gives the answers in the order asked. */
++function makeRow() {
++  const shown: ConfirmRowState[] = [];
++  const answers: Array<PromiseWithResolvers<RowQuestion>> = [];
++  const ask = vi.fn(() => {
++    const answer = Promise.withResolvers<RowQuestion>();
++    answers.push(answer);
++    return answer.promise;
++  });
++  const row = makeConfirmRow((state) => shown.push(state));
++  return {
++    row,
++    ask,
++    tap: () => row.tap({ ask }),
++    answer: async (index: number, question: RowQuestion) => {
++      answers[index]!.resolve(question);
++      await answers[index]!.promise;
++    },
++    state: () => shown.at(-1) ?? "idle",
++  };
++}
++
++const makeQuestion = (confirmTitle = "Remove it?") => ({ confirmTitle, onConfirm: vi.fn() });
++
++it("asks once, and no tap made while it waits confirms", async () => {
++  const { row, ask, tap, answer, state } = makeRow();
++  const question = makeQuestion();
++  tap();
++  expect(state()).toBe("waiting");
++  tap();
++  await answer(0, question);
++  expect(ask).toHaveBeenCalledOnce();
++  expect(state()).toBe(question);
++  expect(question.onConfirm).not.toHaveBeenCalled();
++
++  row.drawn();
++  tap();
++  expect(question.onConfirm).toHaveBeenCalledOnce();
++  expect(state()).toBe("idle");
++  tap();
++  expect(question.onConfirm).toHaveBeenCalledOnce();
++});
++
++it("takes no confirming tap before the question is drawn, also the second time", async () => {
++  const { row, tap, answer, state } = makeRow();
++  for (const index of [0, 1]) {
++    const question = makeQuestion();
++    tap();
++    await answer(index, question);
++    tap();
++    expect(question.onConfirm).not.toHaveBeenCalled();
++    expect(state()).toBe(question);
++    row.drawn();
++    row.cancel();
++  }
++});
++
++it("does nothing with an answer that comes after Cancel, even when asked again", async () => {
++  const { row, tap, answer, state } = makeRow();
++  tap();
++  row.cancel();
++  await answer(0, makeQuestion("the first"));
++  expect(state()).toBe("idle");
++
++  tap();
++  row.cancel();
++  tap();
++  await answer(1, makeQuestion("given up"));
++  expect(state()).toBe("waiting");
++  const last = makeQuestion("the last");
++  await answer(2, last);
++  expect(state()).toBe(last);
++});
++
++it("removes the checkouts the question was made from, not one that joined since", async () => {
++  const removed: string[][] = [];
++  const { row, answer, tap } = makeRow();
++  const removalOf = (checkouts: string[]): RowQuestion => ({
++    confirmTitle: `Remove ${checkouts.join(" and ")}?`,
++    onConfirm: () => removed.push(checkouts),
++  });
++  tap();
++  await answer(0, removalOf(["laptop"]));
++  row.drawn();
++  // The row is drawn anew with what is there now, and hands that to the tap.
++  row.tap(removalOf(["laptop", "server"]));
++  expect(removed).toEqual([["laptop"]]);
++});
+diff --git a/apps/mobile-nitro/src/features/settings/confirmRow.logic.ts b/apps/mobile-nitro/src/features/settings/confirmRow.logic.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..a75f9a80d7335aa903836ee4475abdf8c634b8f3
+--- /dev/null
++++ b/apps/mobile-nitro/src/features/settings/confirmRow.logic.ts
+@@ -0,0 +1,62 @@
++/** What the second tap confirms: the text that is shown, and what it runs. */
++export interface RowQuestion {
++  readonly confirmTitle: string;
++  readonly onConfirm: () => void;
++}
++
++/** A row that knows its question, or one that must ask for it on the first tap. */
++export type RowAction = RowQuestion | { readonly ask: () => Promise<RowQuestion> };
++
++export type ConfirmRowState = "idle" | "waiting" | RowQuestion;
++
++/**
++ * The taps of a `ConfirmRow`. The second tap runs the question that was shown, whatever the row
++ * has become since, and only once that question has been drawn.
++ */
++export function makeConfirmRow(show: (state: ConfirmRowState) => void) {
++  let state: ConfirmRowState = "idle";
++  let isDrawn = false;
++  const become = (next: ConfirmRowState) => {
++    state = next;
++    isDrawn = false;
++    show(next);
++  };
++  // Each wait has its own number: an answer to one that was given up finds another.
++  let waits = 0;
++  const cancel = () => {
++    waits += 1;
++    if (state !== "idle") become("idle");
++  };
++  return {
++    tap: (action: RowAction) => {
++      if (state === "waiting") return;
++      if (state !== "idle") {
++        if (!isDrawn) return;
++        const { onConfirm } = state;
++        cancel();
++        onConfirm();
++        return;
++      }
++      if (!("ask" in action)) {
++        become(action);
++        return;
++      }
++      waits += 1;
++      const wait = waits;
++      become("waiting");
++      const answer = (next: ConfirmRowState) => {
++        if (wait === waits) become(next);
++      };
++      void action.ask().then(answer, (error: unknown) => {
++        answer("idle");
++        throw error;
++      });
++    },
++    /** The frame with the question is on the screen. */
++    drawn: () => {
++      isDrawn = true;
++    },
++    /** Cancel was tapped, or the row was disabled or left. */
++    cancel,
++  };
++}
+diff --git a/apps/mobile-nitro/src/features/settings/controls.tsx b/apps/mobile-nitro/src/features/settings/controls.tsx
+index f4b9c037ae7fbeae837e5f99cbe9d4ce806347fb..18119e8c8a8d02f9b93f378fa287742fd76b382e 100644
+--- a/apps/mobile-nitro/src/features/settings/controls.tsx
++++ b/apps/mobile-nitro/src/features/settings/controls.tsx
+@@ -4,3 +4,3 @@ import type { ScopedSwitch } from "@t3tools/client-runtime/scoped-switch";
+ import { plainTypedText } from "@t3tools/client-runtime/typed-text";
+-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
++import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+ import { type RefreshControl, Text, TextInput, View } from "nitro-ui-renderer";
+@@ -19,2 +19,3 @@ import { useTheme } from "../../ui/theme.ts";
+ import { alert } from "../../ui/uikit.ts";
++import { makeConfirmRow, type ConfirmRowState, type RowAction } from "./confirmRow.logic.ts";
+ 
+@@ -284,23 +285,34 @@ export function ScopedToggleRow(props: {
+  * A row for an action that changes or deletes something. alpha.17 has no alert host, so the first
+- * tap arms it and the second runs it.
++ * tap arms it and the second runs it. With `ask`, the row arms once the promise has resolved.
+  */
+-export function ConfirmRow(props: {
+-  readonly icon: string;
+-  readonly title: string;
+-  readonly confirmTitle: string;
+-  readonly detail?: string;
+-  readonly disabled?: boolean;
+-  readonly destructive?: boolean;
+-  /** Runs on the first tap, for an action that must confirm exactly what was shown then. */
+-  readonly onArm?: () => void;
+-  readonly onConfirm: () => void;
+-}) {
++export function ConfirmRow(
++  props: {
++    readonly icon: string;
++    readonly title: string;
++    readonly detail?: string;
++    readonly disabled?: boolean;
++    readonly destructive?: boolean;
++  } & RowAction,
++) {
+   const theme = useTheme();
+   const m = useMessages();
+-  const [armed, setArmed] = useState(false);
+-  if (props.disabled === true && armed) setArmed(false);
+-  const iconTint =
+-    props.disabled === true ? theme.tertiary : props.destructive ? theme.danger : theme.icon;
+-  const textTint =
+-    props.disabled === true ? theme.tertiary : props.destructive ? theme.danger : theme.foreground;
++  const isDisabled = props.disabled === true;
++  const [shown, setShown] = useState<ConfirmRowState>("idle");
++  const [row] = useState(() => makeConfirmRow(setShown));
++  // Disabling the row or leaving the page gives up its question, asked or awaited.
++  useEffect(() => {
++    if (isDisabled) row.cancel();
++    return row.cancel;
++  }, [row, isDisabled]);
++  const state = isDisabled ? "idle" : shown;
++  const question = typeof state === "string" ? null : state;
++  useEffect(() => {
++    if (question === null) return;
++    // The next animation frame comes after the one with the question is committed.
++    const frame = requestAnimationFrame(row.drawn);
++    return () => cancelAnimationFrame(frame);
++  }, [row, question]);
++  const isInert = isDisabled || state === "waiting";
++  const iconTint = isInert ? theme.tertiary : props.destructive ? theme.danger : theme.icon;
++  const textTint = isInert ? theme.tertiary : props.destructive ? theme.danger : theme.foreground;
+   const content = (
+@@ -318,6 +330,7 @@ export function ConfirmRow(props: {
+       <Text fontSize={17} color={textTint} numberOfLines={0} layout={{ flex: 1 }}>
+-        {armed ? props.confirmTitle : props.title}
++        {question?.confirmTitle ?? (state === "waiting" ? `${props.title}…` : props.title)}
+       </Text>
+-      {armed ? (
+-        <Pressable onPress={() => setArmed(false)}>
++      {state === "waiting" ? <ActivityIndicator /> : null}
++      {state !== "idle" ? (
++        <Pressable onPress={row.cancel}>
+           <Text fontSize={15} color={theme.secondary}>
+@@ -333,18 +346,4 @@ export function ConfirmRow(props: {
+   );
+-  if (props.disabled === true) return content;
+-  return (
+-    <Pressable
+-      onPress={() => {
+-        if (!armed) {
+-          props.onArm?.();
+-          setArmed(true);
+-          return;
+-        }
+-        setArmed(false);
+-        props.onConfirm();
+-      }}
+-    >
+-      {content}
+-    </Pressable>
+-  );
++  // Without a Pressable, so a finger that is down while the row waits cannot confirm.
++  return isInert ? content : <Pressable onPress={() => row.tap(props)}>{content}</Pressable>;
+ }
+diff --git a/apps/mobile/src/features/settings/SettingsProjectOverviewRouteScreen.tsx b/apps/mobile/src/features/settings/SettingsProjectOverviewRouteScreen.tsx
+index c5fac7d98ed064130839325d1ee50426df0dfb0f..65ffb2521c5925d4a7c9e3c477d6eaccb70bac17 100644
+--- a/apps/mobile/src/features/settings/SettingsProjectOverviewRouteScreen.tsx
++++ b/apps/mobile/src/features/settings/SettingsProjectOverviewRouteScreen.tsx
+@@ -8,3 +8,3 @@ import * as Dialog from "../../components/ui/Dialog";
+ import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+-import { planProjectRemoval } from "@t3tools/client-runtime/state/projects";
++import { planProjectRemoval, readThreadsElsewhere } from "@t3tools/client-runtime/state/projects";
+ import {
+@@ -65,2 +65,3 @@ export function SettingsProjectOverviewRouteScreen() {
+     removalPending.current = true;
++    setIsRemoving(true);
+     return true;
+@@ -125,3 +126,2 @@ export function SettingsProjectOverviewRouteScreen() {
+             isRemoving={isRemoving}
+-            setIsRemoving={setIsRemoving}
+             startRemoval={startRemoval}
+@@ -145,3 +145,2 @@ function ProjectOverviewContent(props: {
+   readonly isRemoving: boolean;
+-  readonly setIsRemoving: (isRemoving: boolean) => void;
+   readonly startRemoval: () => boolean;
+@@ -153,3 +152,3 @@ function ProjectOverviewContent(props: {
+   const gt = useGT();
+-  const { isRemoving, setIsRemoving, startRemoval, finishRemoval } = props;
++  const { isRemoving, startRemoval, finishRemoval } = props;
+   const representative = props.members[0]!;
+@@ -168,2 +167,5 @@ function ProjectOverviewContent(props: {
+   const deleteProject = useAtomCommand(projectEnvironment.delete, { reportFailure: false });
++  const readElsewhere = useAtomCommand(projectEnvironment.threadsElsewhere, {
++    reportFailure: false,
++  });
+   const updateProject = useAtomCommand(projectEnvironment.update, {
+@@ -240,5 +242,7 @@ function ProjectOverviewContent(props: {
+ 
+-  const removeMembers = (members: readonly EnvironmentProject[]) => {
++  const removeMembers = async (members: readonly EnvironmentProject[]) => {
+     if (!checkRemovalAccess(members) || !startRemoval()) return;
+     const projectKey = props.projectKey;
++    const serverConfigs = appAtomRegistry.get(environmentServerConfigsAtom);
++    const elsewhere = await readThreadsElsewhere(members, serverConfigs, readElsewhere);
+     const threads = appAtomRegistry.get(environmentThreadShells.threadShellsAtom);
+@@ -257,3 +261,4 @@ function ProjectOverviewContent(props: {
+         threads,
+-        serverConfigs: appAtomRegistry.get(environmentServerConfigsAtom),
++        serverConfigs,
++        elsewhere,
+         unloadedThreadCount: readUnloadedThreadCount(members, threads),
+@@ -274,3 +279,2 @@ function ProjectOverviewContent(props: {
+         void (async () => {
+-          setIsRemoving(true);
+           if (!checkRemovalAccess(members)) return;
+@@ -467,3 +471,3 @@ function ProjectOverviewContent(props: {
+                   disabled={isRemoving}
+-                  onPress={() => removeMembers([member])}
++                  onPress={() => void removeMembers([member])}
+                 />
+@@ -515,3 +519,3 @@ function ProjectOverviewContent(props: {
+           loading={isRemoving}
+-          onPress={() => removeMembers(props.members)}
++          onPress={() => void removeMembers(props.members)}
+         />
+diff --git a/apps/mobile/src/features/settings/removedProjectElsewhere.test.tsx b/apps/mobile/src/features/settings/removedProjectElsewhere.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..f8da3598643ef172c3ef92dde57d165869aff7e9
+--- /dev/null
++++ b/apps/mobile/src/features/settings/removedProjectElsewhere.test.tsx
+@@ -0,0 +1,156 @@
++// oxlint-disable t3code/no-mock-soup-in-tests -- the native views and the connection exist only in the app.
++import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
++import { act, type ReactNode } from "react";
++import { createRoot } from "react-dom/client";
++import { expect, it, vi } from "vite-plus/test";
++
++const Children = vi.hoisted(
++  () =>
++    ({ children }: { children?: ReactNode }) =>
++      children,
++);
++const nothing = vi.hoisted(() => () => null);
++const mocks = vi.hoisted(() => ({
++  confirm: vi.fn(),
++  deleteProject: vi.fn(),
++  readElsewhere: vi.fn(),
++  configs: new Map<string, object>(),
++}));
++const project = vi.hoisted(() => ({
++  environmentId: "here",
++  id: "project-a",
++  title: "A",
++  workspaceRoot: "/srv/person/a",
++  scripts: [],
++}));
++
++vi.mock("react-native", () => ({ Platform: { OS: "ios" }, Pressable: Children, View: Children }));
++vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
++vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({ isFocused: () => false }) }));
++vi.mock("../../components/ui/ScreenScrollView", () => ({ ScreenScrollView: Children }));
++vi.mock("../../components/ui/AppText", () => ({ AppText: Children, AppTextInput: nothing }));
++vi.mock("../../components/ui/Button", () => ({ Button: nothing }));
++vi.mock("../../components/ProjectFavicon", () => ({ ProjectFavicon: nothing }));
++vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn(), confirm: mocks.confirm }));
++vi.mock("../../components/ui/ListActionRow", () => ({
++  ListActionRow: (props: { label: string; loading?: boolean; onPress: () => void }) => (
++    <button type="button" data-loading={props.loading} onClick={props.onPress}>
++      {props.label}
++    </button>
++  ),
++}));
++vi.mock("./components/SettingsScreen", () => ({ SettingsScreen: Children }));
++vi.mock("./components/SettingsSection", () => ({ SettingsSection: Children }));
++vi.mock("./components/SettingsSwitchRow", () => ({ SettingsSwitchRow: nothing }));
++vi.mock("./ProjectRepositoriesSection", () => ({ ProjectRepositoriesSection: nothing }));
++vi.mock("./components/SettingsEnvironmentFilterHeader", () => ({
++  useSettingsEnvironmentMenu: () => null,
++}));
++vi.mock("./settings-environment-filter", () => {
++  const serverConfig = { environment: { capabilities: {} } };
++  const targets = [{ environmentId: "here", label: "Here", serverConfig }];
++  const filter = {
++    availableTargets: targets,
++    selectedTargets: targets,
++    projectGroups: [{ key: "a", label: "A", members: [{ project }] }],
++    selectedProjectKey: "a",
++    selectProject: vi.fn(),
++    getSelectedProjectKey: () => "a",
++  };
++  return { useSettingsEnvironmentFilter: () => filter };
++});
++vi.mock("./settings-navigation", () => ({ leaveSettingsPage: vi.fn() }));
++vi.mock("../layout/workspace/workspace-selection-store", () => ({ workspaceHasColumns: vi.fn() }));
++vi.mock("../layout/workspace/workspace-tab-navigation", () => ({ DEFAULT_SETTINGS_PAGE: "x" }));
++vi.mock("../../state/projects", () => ({
++  projectEnvironment: { delete: mocks.deleteProject, threadsElsewhere: mocks.readElsewhere },
++}));
++vi.mock("../../state/use-atom-command", () => ({
++  useAtomCommand: (command: unknown) => command ?? vi.fn(),
++}));
++vi.mock("../../state/server", async () => {
++  const { make } = await import("effect/reactivity/Atom");
++  return { environmentServerConfigsAtom: make(() => mocks.configs) };
++});
++vi.mock("../../state/shell", async () => {
++  const { make } = await import("effect/reactivity/Atom");
++  const none = make(null);
++  return { environmentShell: { stateValueAtom: () => none } };
++});
++vi.mock("../../state/threads", async () => {
++  const { make } = await import("effect/reactivity/Atom");
++  return { environmentThreadShells: { threadShellsAtom: make([]) } };
++});
++vi.mock("../../state/olderSettledShelf", () => ({ readUnloadedThreadCount: () => 0 }));
++vi.mock("../../state/use-composer-drafts", async () => {
++  const { make } = await import("effect/reactivity/Atom");
++  return {
++    composerDraftsAtom: make({}),
++    waitForComposerDraftsLoaded: () => Promise.resolve(),
++    findNewTaskDraftKeys: () => [],
++  };
++});
++vi.mock("../../state/session", () => ({
++  readEnvironmentScope: () => true,
++  useEnvironmentScope: () => true,
++  useEnvironmentsWithScope: () => new Set(["here"]),
++}));
++vi.mock("@t3tools/client-runtime/state/shell", () => ({ shellSnapshotSequence: () => 7 }));
++
++import { SettingsProjectOverviewRouteScreen } from "./SettingsProjectOverviewRouteScreen";
++
++it("names the threads in other projects, once, and sends which ones it counted", async () => {
++  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
++  const B = ProjectId.make("project-b");
++  const handedOver = ThreadId.make("handed-over");
++  mocks.configs = new Map([
++    [
++      EnvironmentId.make("here"),
++      {
++        settings: DEFAULT_SERVER_SETTINGS,
++        environment: { capabilities: { projectThreadsElsewhere: true } },
++      },
++    ],
++  ]);
++  const answer = Promise.withResolvers<object>();
++  mocks.readElsewhere.mockReturnValue(answer.promise);
++  mocks.deleteProject.mockResolvedValue({ _tag: "Success", value: {} });
++  const container = document.createElement("div");
++  const root = createRoot(container);
++  await act(async () => root.render(<SettingsProjectOverviewRouteScreen />));
++  const remove = [...container.querySelectorAll("button")].find(
++    ({ textContent }) => textContent === "Remove project",
++  )!;
++
++  expect(remove.dataset.loading).toBe("false");
++  act(() => remove.click());
++  expect(remove.dataset.loading).toBe("true");
++  act(() => remove.click());
++  const thread = { threadId: handedOver, projectId: B, projectTitle: "B" };
++  await act(async () => answer.resolve({ _tag: "Success", value: { threads: [thread] } }));
++
++  expect(mocks.readElsewhere).toHaveBeenCalledExactlyOnceWith({
++    environmentId: "here",
++    input: { projectId: "project-a" },
++  });
++  expect(mocks.confirm).toHaveBeenCalledOnce();
++  const question = mocks.confirm.mock.calls[0]![0] as {
++    message: string;
++    onCancel: () => void;
++    onConfirm: () => void;
++  };
++  expect(question.message.split("\n")).toContain(
++    "Threads its agents started in other projects will be deleted too: 1 (B)",
++  );
++
++  act(() => question.onCancel());
++  expect(remove.dataset.loading).toBe("false");
++  await act(async () => remove.click());
++  const askedAgain = mocks.confirm.mock.lastCall![0] as typeof question;
++  await act(async () => askedAgain.onConfirm());
++  expect(mocks.deleteProject.mock.calls[0]![0]).toMatchObject({
++    input: { projectId: "project-a", expectedThreadIdsElsewhere: [handedOver] },
++  });
++  act(() => root.unmount());
++});
+diff --git a/apps/mobile/vite.config.ts b/apps/mobile/vite.config.ts
+index ab6fe521b5a3d1c74386c9bf2fcf1a346f0b81bb..d41be04f4a7aa807571d8671e5dd8269d3cc59fb 100644
+--- a/apps/mobile/vite.config.ts
++++ b/apps/mobile/vite.config.ts
+@@ -52,2 +52,3 @@ const reactTests = [
+   "src/features/settings/SettingsScheduledTasksRouteScreen.test.tsx",
++  "src/features/settings/removedProjectElsewhere.test.tsx",
+   "src/features/settings/components/BranchNamingSettings.test.tsx",
+diff --git a/apps/server/src/auth/RpcAuthorization.ts b/apps/server/src/auth/RpcAuthorization.ts
+index 5892bd3310a8cee8a8fc7d62fff760dc070cb88c..c6b49d374c5d32c06b789570032d3aa08da82bf2 100644
+--- a/apps/server/src/auth/RpcAuthorization.ts
++++ b/apps/server/src/auth/RpcAuthorization.ts
+@@ -31,2 +31,3 @@ import {
+ import { ProjectMutation } from "@t3tools/contracts/project";
++import { PROJECT_THREADS_ELSEWHERE } from "@t3tools/contracts/projectThreadsElsewhere";
+ import { ProviderInstanceMutation } from "@t3tools/contracts/providerInstance";
+@@ -74,2 +75,3 @@ export const RPC_REQUIRED_SCOPES = {
+   [WS_METHODS.projectsMutate]: AuthOrchestrationOperateScope,
++  [PROJECT_THREADS_ELSEWHERE]: AuthOrchestrationReadScope,
+   [WS_METHODS.serverProbe]: AuthOrchestrationReadScope,
+diff --git a/apps/server/src/environment/ServerEnvironment.test.ts b/apps/server/src/environment/ServerEnvironment.test.ts
+index 9a6092f78a6d4aad464655736f9a6054dfebf2ca..55e086013964cfe865730b310e1fe19cc429a921 100644
+--- a/apps/server/src/environment/ServerEnvironment.test.ts
++++ b/apps/server/src/environment/ServerEnvironment.test.ts
+@@ -124,2 +124,3 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
+           keepsOwnEnvFiles: true,
++          projectThreadsElsewhere: true,
+           projectWorktreeCleanup: true,
+diff --git a/apps/server/src/environment/ServerEnvironment.ts b/apps/server/src/environment/ServerEnvironment.ts
+index 469ddd02dda3174c2a25aa3ca8aa6066f9bb1d89..0ca446344a6eb3e65db7d0a52fde4153128d92eb 100644
+--- a/apps/server/src/environment/ServerEnvironment.ts
++++ b/apps/server/src/environment/ServerEnvironment.ts
+@@ -258,2 +258,3 @@ export const make = Effect.gen(function* () {
+       keepsOwnEnvFiles: true,
++      projectThreadsElsewhere: true,
+       deleteOldToolCalls: true,
+diff --git a/apps/server/src/observability/RpcInstrumentation.ts b/apps/server/src/observability/RpcInstrumentation.ts
+index 6ff570bc8191da176218024b513c1daf2919a210..4f91a32846b57d609659a8a03c70ee6b86dd5a1b 100644
+--- a/apps/server/src/observability/RpcInstrumentation.ts
++++ b/apps/server/src/observability/RpcInstrumentation.ts
+@@ -1,2 +1,3 @@
+ import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
++import { PROJECT_THREADS_ELSEWHERE } from "@t3tools/contracts/projectThreadsElsewhere";
+ import { WS_METHODS, WsRpcGroup } from "@t3tools/contracts/rpc";
+@@ -40,2 +41,3 @@ const RPC_AGGREGATES = {
+   [WS_METHODS.projectsMutate]: "orchestration",
++  [PROJECT_THREADS_ELSEWHERE]: "orchestration",
+   [WS_METHODS.serverProbe]: "server",
+diff --git a/apps/server/src/project/ProjectMutation.ts b/apps/server/src/project/ProjectMutation.ts
+index 9abaf7b16a18a31cf9312efbeafac1cc5d656a14..86b3b67d64b1be9c2244f3a042f55bcf09b5f736 100644
+--- a/apps/server/src/project/ProjectMutation.ts
++++ b/apps/server/src/project/ProjectMutation.ts
+@@ -69,2 +69,5 @@ export const projectMutationOperation = Effect.fn("projectMutationOperation")(fu
+           : { snapshotSequence: mutation.snapshotSequence }),
++        ...(mutation.expectedThreadIdsElsewhere === undefined
++          ? {}
++          : { expectedThreadIdsElsewhere: mutation.expectedThreadIdsElsewhere }),
+       });
+diff --git a/apps/server/src/project/ProjectService.ts b/apps/server/src/project/ProjectService.ts
+index 9eef5d7ce368844db3b3574957ffeed3001044ef..33fe5660cceb98bac2c62bc0adc8b0184ec3322e 100644
+--- a/apps/server/src/project/ProjectService.ts
++++ b/apps/server/src/project/ProjectService.ts
+@@ -27,2 +27,3 @@ import * as Schema from "effect/Schema";
+ import * as Semaphore from "effect/Semaphore";
++import * as SqlClient from "effect/sql/SqlClient";
+ 
+@@ -47,2 +48,3 @@ import * as ProcessRunner from "../processRunner.ts";
+ import * as ProjectEnrichmentService from "./ProjectEnrichmentService.ts";
++import { readThreadsElsewhere } from "./threadsElsewhere.ts";
+ import { makeIsWorktreeContainer } from "./worktreeContainer.ts";
+@@ -81,2 +83,3 @@ export interface ProjectDeleteInput {
+   readonly snapshotSequence?: number;
++  readonly expectedThreadIdsElsewhere?: ReadonlyArray<ThreadId>;
+ }
+@@ -128,2 +131,4 @@ export class ProjectInvalidError extends Schema.TaggedError<ProjectInvalidError>
+ 
++const isProjectInvalidError = Schema.is(ProjectInvalidError);
++
+ export class ProjectOperationError extends Schema.TaggedError<ProjectOperationError>()(
+@@ -220,2 +225,3 @@ export const make = Effect.gen(function* () {
+   const threadProjections = yield* ProjectionStore.ProjectionStoreV2;
++  const sql = yield* SqlClient.SqlClient;
+   const eventSink = yield* EventSink.EventSinkV2;
+@@ -943,2 +949,8 @@ export const make = Effect.gen(function* () {
+ 
++  const threadsSinceConfirmed = (projectId: ProjectId) =>
++    new ProjectInvalidError({
++      projectId,
++      detail: "The project has new threads since removal was confirmed. Review them and try again.",
++    });
++
+   // Subagents in other projects, or started after removal listed this project's threads, go with
+@@ -951,3 +963,6 @@ export const make = Effect.gen(function* () {
+     claimed: Set<ThreadId>,
+-  ): Effect.fn.Return<void, Effect.Error<ReturnType<typeof deleteChildThread>>> {
++  ): Effect.fn.Return<
++    void,
++    Effect.Error<ReturnType<typeof deleteChildThread>> | ProjectInvalidError
++  > {
+     for (const child of yield* threadProjections.listLiveNestedThreads(parentId)) {
+@@ -956,2 +971,8 @@ export const make = Effect.gen(function* () {
+       if (child.sideChat) continue;
++      // Handed over since the check below, so the person was never asked about it.
++      if (
++        child.projectId !== input.projectId &&
++        input.expectedThreadIdsElsewhere?.includes(child.threadId) === false
++      )
++        return yield* threadsSinceConfirmed(input.projectId);
+       claimed.add(child.threadId);
+@@ -999,7 +1020,3 @@ export const make = Effect.gen(function* () {
+         if (sequence > input.snapshotSequence) {
+-          return yield* new ProjectInvalidError({
+-            projectId,
+-            detail:
+-              "The project has new threads since removal was confirmed. Review them and try again.",
+-          });
++          return yield* threadsSinceConfirmed(projectId);
+         }
+@@ -1007,2 +1024,13 @@ export const make = Effect.gen(function* () {
+     }
++    if (input.expectedThreadIdsElsewhere !== undefined) {
++      const expected = new Set(input.expectedThreadIdsElsewhere);
++      const elsewhere = yield* readThreadsElsewhere(sql, projectId).pipe(
++        Effect.mapError(
++          (cause) => new ProjectOperationError({ operation: "list-threads", projectId, cause }),
++        ),
++      );
++      if (elsewhere.some(({ threadId }) => !expected.has(threadId))) {
++        return yield* threadsSinceConfirmed(projectId);
++      }
++    }
+     const claimed = new Set(projectThreads.map((thread) => thread.id));
+@@ -1025,5 +1053,6 @@ export const make = Effect.gen(function* () {
+           .pipe(
+-            Effect.mapError(
+-              (cause) =>
+-                new ProjectOperationError({ operation: "delete-thread", projectId, cause }),
++            Effect.mapError((cause) =>
++              isProjectInvalidError(cause)
++                ? cause
++                : new ProjectOperationError({ operation: "delete-thread", projectId, cause }),
+             ),
+diff --git a/apps/server/src/project/threadsElsewhere.test.ts b/apps/server/src/project/threadsElsewhere.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..1b4757b5118f3a35a5d1ba2885506620127ed0fe
+--- /dev/null
++++ b/apps/server/src/project/threadsElsewhere.test.ts
+@@ -0,0 +1,344 @@
++import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
++import * as NodeServices from "@effect/platform-node/NodeServices";
++import { assert, it, vi } from "@effect/vitest";
++import { CommandId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import type { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
++import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
++import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
++import * as DateTime from "effect/DateTime";
++import * as Effect from "effect/Effect";
++import * as Layer from "effect/Layer";
++import * as SqlClient from "effect/sql/SqlClient";
++
++import { makeThread, threadCreatedEvent } from "../../testkit/PersistenceFixtures.ts";
++import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
++import * as ServerConfig from "../config.ts";
++import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
++import * as EventSink from "../orchestration-v2/EventSink.ts";
++import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
++import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
++import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
++import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
++import * as RuntimeLayer from "../orchestration-v2/runtimeLayer.ts";
++import { omitIdleSubagentShells } from "../orchestration-v2/ShellStream.ts";
++import * as SqlitePersistence from "../persistence/Sqlite.ts";
++import * as ServerSettings from "../serverSettings.ts";
++import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
++import * as ProjectEnrichmentService from "./ProjectEnrichmentService.ts";
++import * as ProjectService from "./ProjectService.ts";
++import { readThreadsElsewhere } from "./threadsElsewhere.ts";
++
++const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
++const adapter = {
++  instanceId: modelSelection.instanceId,
++  driver: ProviderDriverKind.make("codex"),
++  getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
++  planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
++  openSession: () => Effect.die("no agent runs here"),
++} as ProviderAdapter.ProviderAdapter["Service"];
++
++const unresolved = {
++  repositoryIdentity: null,
++  faviconPath: null,
++  repositoryIdentityResolved: false,
++};
++const layerProjects = RuntimeLayer.layerProjectService.pipe(
++  Layer.provide(
++    Layer.succeed(ProjectEnrichmentService.ProjectEnrichmentService, {
++      peek: () => Effect.succeed(unresolved),
++      request: () => Effect.void,
++      readRepositoryIdentity: () => Effect.succeed(null),
++      getAvailable: () => Effect.succeed(unresolved),
++      invalidate: () => Effect.void,
++      refreshRepositoryIdentity: () => Effect.void,
++      subscribeChanges: Effect.never,
++    }),
++  ),
++  Layer.provide(
++    Layer.succeed(WorkspacePaths.WorkspacePaths, {
++      normalizeWorkspaceRoot: (workspaceRoot) => Effect.succeed(workspaceRoot),
++      resolveRelativePathWithinRoot: ({ workspaceRoot, relativePath }) =>
++        Effect.succeed({ absolutePath: `${workspaceRoot}/${relativePath}`, relativePath }),
++    }),
++  ),
++  Layer.provide(ServerSettings.layerTest()),
++);
++
++const layerDatabase = SqlitePersistence.layerMemory;
++const layerTest = Layer.mergeAll(
++  ProviderReplayHarness.layerWithRegistry(
++    { name: "threads-elsewhere" },
++    ProviderAdapterRegistry.layerFromAdapters([adapter]),
++    { databaseLayer: layerDatabase, runEffectWorker: false },
++  ),
++  layerProjects,
++  ThreadCommandExecutor.layer,
++).pipe(
++  Layer.provideMerge(layerDatabase),
++  Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "threads-elsewhere-" })),
++  Layer.provide(NodeCrypto.layer),
++  Layer.provide(NodeServices.layer),
++);
++
++const makeProjects = Effect.fnUntraced(function* <Name extends string>(
++  family: string,
++  names: ReadonlyArray<Name>,
++) {
++  const projects = yield* ProjectService.ProjectService;
++  const ids = {} as Record<Name, ProjectId>;
++  for (const name of names) {
++    ids[name] = ProjectId.make(`${family}-${name}`);
++    yield* projects.create({
++      commandId: CommandId.make(`create:${family}-${name}`),
++      projectId: ids[name],
++      title: `The ${name}`,
++      workspaceRoot: `/srv/person/${family}-${name}`,
++    });
++  }
++  return ids;
++});
++
++const isDeleted = (threadId: ThreadId) =>
++  Effect.flatMap(Orchestrator.OrchestratorV2, (orchestrator) =>
++    Effect.map(
++      orchestrator.getThreadProjection(threadId),
++      ({ thread }) => thread.deletedAt !== null,
++    ),
++  );
++
++const makeIdleThread = Effect.fnUntraced(function* (threadId: ThreadId, projectId: ProjectId) {
++  const orchestrator = yield* Orchestrator.OrchestratorV2;
++  yield* orchestrator.dispatch({
++    type: "thread.create",
++    commandId: CommandId.make(threadId),
++    threadId,
++    projectId,
++    title: threadId,
++    modelSelection,
++    runtimeMode: "full-access",
++    interactionMode: "default",
++    branch: null,
++    worktreePath: null,
++    createdBy: "user",
++    creationSource: "web",
++  });
++});
++
++/** A thread with a turn, in which its agent can hand tasks over. */
++const makeWorkingThread = Effect.fnUntraced(function* (threadId: ThreadId, projectId: ProjectId) {
++  const orchestrator = yield* Orchestrator.OrchestratorV2;
++  yield* makeIdleThread(threadId, projectId);
++  yield* orchestrator.dispatch({
++    type: "message.dispatch",
++    commandId: CommandId.make(`start:${threadId}`),
++    threadId,
++    messageId: MessageId.make(`start:${threadId}`),
++    text: "Hand it over.",
++    attachments: [],
++    dispatchMode: { type: "start_immediately" },
++    createdBy: "user",
++    creationSource: "web",
++  });
++});
++
++const handOver = Effect.fnUntraced(function* (from: ThreadId, projectId: ProjectId) {
++  const orchestrator = yield* Orchestrator.OrchestratorV2;
++  const run = (yield* orchestrator.getThreadProjection(from)).runs[0]!;
++  const { storedEvents } = yield* orchestrator.dispatch({
++    type: "delegated_task.request",
++    commandId: CommandId.make(`hand-over:${from}:${projectId}`),
++    parentThreadId: from,
++    projectId,
++    parentRunId: run.id,
++    parentNodeId: run.rootNodeId!,
++    task: "Work there.",
++    modelSelection,
++    runtimeMode: "full-access",
++    interactionMode: "default",
++    createdBy: "agent",
++    creationSource: "mcp",
++  });
++  return storedEvents.find(({ event }) => event.type === "thread.created")!.event.threadId;
++});
++
++const remove = Effect.fnUntraced(function* (
++  commandId: string,
++  projectId: ProjectId,
++  counted: ReadonlyArray<ThreadId>,
++) {
++  const projects = yield* ProjectService.ProjectService;
++  return yield* projects.delete({
++    commandId: CommandId.make(commandId),
++    projectId,
++    force: true,
++    expectedThreadIdsElsewhere: counted,
++  });
++});
++
++it.layer(layerTest)("threads in other projects", (it) => {
++  it.effect("names the tasks that agents handed over, and refuses a removal that missed one", () =>
++    Effect.gen(function* () {
++      const sql = yield* SqlClient.SqlClient;
++      const { home, away, third } = yield* makeProjects("handed", ["home", "away", "third"]);
++      const parentId = ThreadId.make("handed-parent");
++      const bystanderId = ThreadId.make("handed-bystander");
++      yield* makeWorkingThread(parentId, home);
++      yield* makeIdleThread(bystanderId, away);
++      const childId = yield* handOver(parentId, away);
++      const siblingId = yield* handOver(parentId, third);
++      const grandchildId = yield* handOver(childId, third);
++
++      const elsewhere = yield* readThreadsElsewhere(sql, home);
++      const inThird = { projectId: third, projectTitle: "The third" };
++      assert.deepEqual(elsewhere, [
++        { threadId: childId, projectId: away, projectTitle: "The away" },
++        ...[siblingId, grandchildId].sort().map((threadId) => ({ threadId, ...inThird })),
++      ]);
++      // Its parent stays, so a removal of the other project takes only what hangs below it there.
++      assert.deepEqual(
++        (yield* readThreadsElsewhere(sql, away)).map(({ threadId }) => threadId),
++        [grandchildId],
++      );
++
++      // The one it missed comes after one it counted, and still that one stays as well.
++      const missed = [childId, siblingId].sort()[1];
++      const counted = elsewhere.map(({ threadId }) => threadId);
++      const refused = yield* Effect.flip(
++        remove(
++          "handed-missed",
++          home,
++          counted.filter((threadId) => threadId !== missed),
++        ),
++      );
++      assert.equal(refused._tag, "ProjectInvalidError");
++      for (const threadId of [parentId, ...counted]) assert.isFalse(yield* isDeleted(threadId));
++
++      yield* remove("handed-counted", home, counted);
++      for (const threadId of [parentId, ...counted]) assert.isTrue(yield* isDeleted(threadId));
++      assert.isFalse(yield* isDeleted(bystanderId));
++    }),
++  );
++
++  it.effect("stops at a task handed over after its check, and takes it once it was counted", () =>
++    Effect.gen(function* () {
++      const { home, away, third } = yield* makeProjects("late", ["home", "away", "third"]);
++      const parentId = ThreadId.make("late-parent");
++      yield* makeWorkingThread(parentId, home);
++      const childId = yield* handOver(parentId, away);
++
++      // The removal has made its check by the time it takes this lock for the parent.
++      const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
++      const { withDeletionLock } = threadCommands;
++      const orchestrator = yield* Orchestrator.OrchestratorV2;
++      let lateId = childId;
++      const handOverLate = handOver(parentId, third).pipe(
++        Effect.tap((threadId) => Effect.sync(() => (lateId = threadId))),
++        Effect.orDie,
++        Effect.provideService(Orchestrator.OrchestratorV2, orchestrator),
++      );
++      const handOverFirst: typeof withDeletionLock = (effect) =>
++        Effect.andThen(handOverLate, withDeletionLock(effect));
++      const turn = vi
++        .spyOn(threadCommands, "withDeletionLock")
++        .mockImplementationOnce(handOverFirst);
++      const refused = yield* Effect.flip(remove("late-missed", home, [childId]));
++      turn.mockRestore();
++      assert.notEqual(lateId, childId);
++      assert.equal(
++        refused.message,
++        "The project has new threads since removal was confirmed. Review them and try again.",
++      );
++      assert.isFalse(yield* isDeleted(lateId));
++      assert.isFalse(yield* isDeleted(parentId));
++
++      yield* remove("late-counted", home, [childId, lateId]);
++      for (const threadId of [parentId, childId, lateId]) assert.isTrue(yield* isDeleted(threadId));
++    }),
++  );
++
++  it.effect("names exactly the threads that the removal deletes, also those no page holds", () =>
++    Effect.gen(function* () {
++      const sql = yield* SqlClient.SqlClient;
++      const projects = yield* ProjectService.ProjectService;
++      const eventSink = yield* EventSink.EventSinkV2;
++      const projections = yield* ProjectionStore.ProjectionStoreV2;
++      const { home, away } = yield* makeProjects("shapes", ["home", "away"]);
++      const at = DateTime.makeUnsafe("2026-01-01T00:00:00.000Z");
++      const ids: ThreadId[] = [];
++      const thread = Effect.fnUntraced(function* (
++        name: string,
++        projectId: ProjectId,
++        parentThreadId: ThreadId | null = null,
++        overrides: Partial<OrchestrationV2AppThread> = {},
++      ) {
++        const id = ThreadId.make(`shapes-${name}`);
++        ids.push(id);
++        yield* eventSink.write({
++          events: [
++            threadCreatedEvent(
++              `created:${id}`,
++              makeThread(id, at, {
++                projectId,
++                lineage: {
++                  parentThreadId,
++                  rootThreadId: ThreadId.make("shapes-root"),
++                  relationshipToParent: parentThreadId === null ? null : "subagent",
++                },
++                ...overrides,
++              }),
++            ),
++          ],
++        });
++        return id;
++      });
++      const sideChatOf = (parentThreadId: ThreadId) => ({
++        lineage: {
++          parentThreadId,
++          rootThreadId: ThreadId.make("shapes-root"),
++          relationshipToParent: "fork" as const,
++          sideChat: true,
++        },
++      });
++      const root = yield* thread("root", home);
++      const helper = yield* thread("helper", home, root);
++      const fromHelper = yield* thread("from-helper", away, helper);
++      const archived = yield* thread("archived", home, null, { archivedAt: at });
++      const fromArchived = yield* thread("from-archived", away, archived);
++      const archivedChild = yield* thread("archived-child", away, root, { archivedAt: at });
++      const sideChat = yield* thread("side-chat", home, null, sideChatOf(root));
++      const fromSideChat = yield* thread("from-side-chat", away, sideChat);
++      // What was moved out of a lost folder stays, and so does all that hangs below it.
++      const movedOut = yield* thread("moved-out", away, null, sideChatOf(root));
++      yield* thread("from-moved-out", away, movedOut);
++      yield* thread("gone-before", away, root, { deletedAt: at });
++      yield* thread("bystander", away);
++
++      const elsewhere = yield* readThreadsElsewhere(sql, home);
++      assert.deepEqual(
++        elsewhere.map(({ threadId }) => threadId),
++        [archivedChild, fromArchived, fromHelper, fromSideChat],
++      );
++      // The page cannot count them itself: its list leaves every one of them out.
++      const shown = omitIdleSubagentShells((yield* projections.getShellSnapshot({})).threads).map(
++        ({ id }) => id,
++      );
++      for (const { threadId } of elsewhere) assert.notInclude(shown, threadId);
++
++      const live = yield* Effect.filter(ids, (id) => Effect.map(isDeleted(id), (gone) => !gone));
++      yield* projects.delete({
++        commandId: CommandId.make("shapes-remove"),
++        projectId: home,
++        force: true,
++      });
++      const deletedElsewhere: ThreadId[] = [];
++      for (const id of live) {
++        const { thread } = yield* projections.getThreadProjection(id);
++        if (thread.projectId === away && thread.deletedAt !== null) deletedElsewhere.push(id);
++      }
++      assert.sameMembers(
++        deletedElsewhere,
++        elsewhere.map(({ threadId }) => threadId),
++      );
++    }),
++  );
++});
+diff --git a/apps/server/src/project/threadsElsewhere.ts b/apps/server/src/project/threadsElsewhere.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..48325191addfa8c6db98fbf1a87eec03cf8df220
+--- /dev/null
++++ b/apps/server/src/project/threadsElsewhere.ts
+@@ -0,0 +1,44 @@
++import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import type { ProjectThreadElsewhere } from "@t3tools/contracts/projectThreadsElsewhere";
++import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
++import * as Effect from "effect/Effect";
++import type * as SqlClient from "effect/sql/SqlClient";
++import type * as SqlError from "effect/sql/SqlError";
++
++/**
++ * The threads in other projects that removing this one deletes: the subagents below its threads,
++ * as `ProjectService.deleteNestedElsewhere` walks them. A side chat is a fork, not a subagent: one
++ * that was moved away stays, with all below it. Clients ask, since a shell leaves idle subagents out.
++ */
++export const readThreadsElsewhere = Effect.fn("readThreadsElsewhere")(function* (
++  sql: SqlClient.SqlClient,
++  projectId: ProjectId,
++): Effect.fn.Return<ReadonlyArray<ProjectThreadElsewhere>, SqlError.SqlError> {
++  // A subagent shares its parent's root, so the root index finds them all in one read.
++  const family = yield* sql<ProjectThreadElsewhere & { readonly parentId: ThreadId | null }>`
++    SELECT t.thread_id AS "threadId", t.project_id AS "projectId",
++      COALESCE(project.title, t.project_id) AS "projectTitle",
++      CASE WHEN json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
++        THEN json_extract(t.payload_json, '$.lineage.parentThreadId') END AS "parentId"
++    FROM orchestration_v2_projection_threads AS t
++    LEFT JOIN projection_projects AS project ON project.project_id = t.project_id
++    WHERE CASE WHEN json_valid(t.payload_json)
++        THEN json_extract(t.payload_json, '$.lineage.rootThreadId') END IN (
++        SELECT CASE WHEN json_valid(member.payload_json)
++          THEN json_extract(member.payload_json, '$.lineage.rootThreadId') END
++        FROM orchestration_v2_projection_threads AS member
++        WHERE member.project_id = ${projectId} AND member.deleted_at IS NULL
++      )
++      AND t.deleted_at IS NULL
++    ORDER BY "projectTitle", "projectId", "threadId"`.pipe(NodeSqliteClient.readOnly);
++  const children = Map.groupBy(family, (thread) => thread.parentId);
++  const gone = new Set(
++    family.filter((thread) => thread.projectId === projectId).map((thread) => thread.threadId),
++  );
++  // A set hands out what is added while it is walked, and each only once.
++  for (const threadId of gone)
++    for (const child of children.get(threadId) ?? []) gone.add(child.threadId);
++  return family
++    .filter((thread) => thread.projectId !== projectId && gone.has(thread.threadId))
++    .map(({ parentId: _parentId, ...thread }) => thread);
++});
+diff --git a/apps/server/src/ws.ts b/apps/server/src/ws.ts
+index 2256003487c3a699d1fbd676543e0404513eece0..f0148fa6b102ca7f42ba593f9940ec77cfc79119 100644
+--- a/apps/server/src/ws.ts
++++ b/apps/server/src/ws.ts
+@@ -93,2 +93,6 @@ import {
+ } from "@t3tools/contracts/project";
++import {
++  PROJECT_THREADS_ELSEWHERE,
++  ProjectThreadsElsewhereError,
++} from "@t3tools/contracts/projectThreadsElsewhere";
+ import { ProviderUploadFeedbackError } from "@t3tools/contracts/provider";
+@@ -320,2 +324,3 @@ import * as ProjectEnrichmentService from "./project/ProjectEnrichmentService.ts
+ import * as ProjectService from "./project/ProjectService.ts";
++import { readThreadsElsewhere } from "./project/threadsElsewhere.ts";
+ import { threadWorkspaceRoot } from "./project/threadWorkspaceRoot.ts";
+@@ -4850,2 +4855,14 @@ const layerWsRpc = (
+             ),
++          [PROJECT_THREADS_ELSEWHERE]: ({ projectId }) =>
++            readThreadsElsewhere(sql, projectId).pipe(
++              Effect.map((threads) => ({ threads })),
++              Effect.mapError(
++                (cause) =>
++                  new ProjectThreadsElsewhereError({
++                    projectId,
++                    message: "Failed to list the project's threads in other projects.",
++                    cause,
++                  }),
++              ),
++            ),
+           [WS_METHODS.shellOpenInEditor]: (input) => externalLauncher.launchEditor(input),
+diff --git a/apps/web/src/components/removedProjectElsewhere.browser.test.tsx b/apps/web/src/components/removedProjectElsewhere.browser.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..c952c162691da1de3abe9963db48eaa18183b2a9
+--- /dev/null
++++ b/apps/web/src/components/removedProjectElsewhere.browser.test.tsx
+@@ -0,0 +1,200 @@
++import { ProjectId, ScheduledTaskId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import { PROJECT_THREADS_ELSEWHERE } from "@t3tools/contracts/projectThreadsElsewhere";
++import { WS_METHODS } from "@t3tools/contracts/rpc";
++import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
++import type { TerminalMetadataStreamEvent } from "@t3tools/contracts/terminal";
++import type * as Context from "effect/Context";
++import * as Effect from "effect/Effect";
++import * as Stream from "effect/Stream";
++import { expect, it, vi } from "vite-plus/test";
++import { page, userEvent } from "vite-plus/test/browser";
++
++// Loads the lazy chat route before the test's own time starts.
++import "~/components/ChatView";
++import "~/index.css";
++import { appAtomRegistry } from "~/rpc/atomRegistry";
++import { serverEnvironment } from "~/state/server";
++import { knownTerminalSessionsAtom } from "~/state/terminalSessions";
++import {
++  ENVIRONMENT_ID,
++  PROJECT_ID,
++  answerRpc,
++  installFakeEnvironment,
++  threadWithHistory,
++  type FakeDriver,
++} from "../../test/fakeEnvironment";
++import { openApp } from "../../test/openApp";
++
++// The socket is the only fake layer, as in upstream's own tests of the whole app.
++// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- the fake environment is reached only so.
++vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (importOriginal) => {
++  const [actual, { fakeDriver }, Layer] = await Promise.all([
++    importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
++    import("../../test/fakeEnvironment"),
++    import("effect/Layer"),
++  ]);
++  return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
++});
++
++const SHOP = ProjectId.make("project-shop");
++// The page never hears of it: the server leaves an idle subagent out of its list.
++const HANDED_OVER = ThreadId.make("handed-over");
++
++const terminals: TerminalMetadataStreamEvent = {
++  type: "snapshot",
++  terminals: [
++    {
++      threadId: HANDED_OVER,
++      terminalId: "term-1",
++      cwd: "/workspace/shop",
++      worktreePath: null,
++      status: "running",
++      pid: 123,
++      exitCode: null,
++      exitSignal: null,
++      hasRunningSubprocess: true,
++      label: "vite",
++      updatedAt: "2026-01-01T00:00:00.000Z",
++    },
++  ],
++};
++const task: ScheduledTask = {
++  id: ScheduledTaskId.make("task-1"),
++  title: "Check the shop",
++  prompt: "Check it.",
++  enabled: true,
++  schedule: { type: "interval", everyMs: 3_600_000 },
++  projectId: SHOP,
++  threadId: HANDED_OVER,
++  sendMode: "queue",
++  workspaceStrategy: { type: "root" },
++  modelSelection: threadWithHistory("task", 0).modelSelection!,
++  runtimeMode: "full-access",
++  interactionMode: "default",
++  createdBy: "agent",
++  creationSource: "mcp",
++  createdAt: "2026-01-01T00:00:00.000Z",
++  updatedAt: "2026-01-01T00:00:00.000Z",
++  nextRunAt: null,
++  lastRunAt: null,
++  lastRunStatus: "never",
++  lastRunError: null,
++  runCount: 0,
++};
++
++/** Opens the project settings of a server that may say what it deletes in other projects. */
++async function openProjects(answers: boolean, answered: Promise<void> = Promise.resolve()) {
++  const cleanup = new AsyncDisposableStack();
++  cleanup.use(
++    installFakeEnvironment([threadWithHistory("removed-parent", 1)], {
++      extraProjects: [{ id: SHOP, title: "shop" }],
++      capabilities: { projectThreadsElsewhere: answers },
++      settings: {
++        projectSettingsOverrides: {
++          [SHOP]: {
++            worktreeCleanup: {
++              mode: "custom",
++              rules: {
++                worktreeKeepWhen: "tracked-changes",
++                worktreeAfterDays: null,
++                worktreeSettledAfterDays: null,
++                worktreeOnMerge: false,
++                worktreeOnDelete: true,
++                worktreeUnchanged: false,
++              },
++            },
++          },
++        },
++      },
++    }),
++  );
++  const asked = vi.fn(() =>
++    Effect.promise(async () => {
++      await answered;
++      return {
++        threads: [{ threadId: HANDED_OVER, projectId: SHOP, projectTitle: "shop" }],
++      };
++    }),
++  );
++  const removed = vi.fn(() => Effect.succeed({}));
++  cleanup.use(answerRpc(PROJECT_THREADS_ELSEWHERE, asked));
++  cleanup.use(answerRpc(WS_METHODS.projectsMutate, removed));
++  cleanup.use(
++    answerRpc(WS_METHODS.subscribeTerminalMetadata, () =>
++      Stream.concat(Stream.make(terminals), Stream.never),
++    ),
++  );
++  cleanup.use(
++    answerRpc(WS_METHODS.scheduledTasksSubscribe, () =>
++      Stream.concat(Stream.make({ tasks: [task] }), Stream.never),
++    ),
++  );
++  await page.viewport(1400, 900);
++  cleanup.use(await openApp("/settings/projects"));
++  // The page keeps both lists from its start; the question reads what has come by then.
++  const tasks = serverEnvironment.scheduledTasksLive({ environmentId: ENVIRONMENT_ID, input: {} });
++  await vi.waitFor(() => {
++    expect(appAtomRegistry.get(tasks)._tag).toBe("Success");
++    expect(
++      appAtomRegistry.get(knownTerminalSessionsAtom(ENVIRONMENT_ID, HANDED_OVER)),
++    ).toHaveLength(1);
++  });
++  const remove = page.getByRole("button", { name: "Remove render", exact: true });
++  await userEvent.click(remove);
++  return { cleanup, remove, asked, removed };
++}
++
++const question = page.getByRole("alertdialog");
++
++it("names what goes in another project before a project is removed", async () => {
++  const { cleanup, asked, removed } = await openProjects(true);
++  await using _cleanup = cleanup;
++  for (const line of [
++    "Threads its agents started in other projects will be deleted too: 1 (shop)",
++    "Unused worktrees of its threads in shop are deleted.",
++    "Scheduled task that will be deleted: Check the shop",
++    "Still running in a terminal, will be stopped: vite",
++  ])
++    await expect.element(question).toMatchTextContent(line);
++  await expect.element(question).not.toMatchTextContent("not the files on disk");
++  expect(asked).toHaveBeenCalledExactlyOnceWith({ projectId: PROJECT_ID }, ENVIRONMENT_ID);
++
++  await userEvent.click(question.getByRole("button", { name: "Confirm" }));
++  await vi.waitFor(() => expect(removed).toHaveBeenCalledOnce());
++  expect(removed.mock.calls[0]).toMatchObject([
++    {
++      type: "project.delete",
++      projectId: PROJECT_ID,
++      force: true,
++      expectedThreadIdsElsewhere: [HANDED_OVER],
++    },
++    ENVIRONMENT_ID,
++  ]);
++});
++
++it("says so on a server that cannot tell, and promises nothing about files", async () => {
++  const { cleanup, asked } = await openProjects(false);
++  await using _cleanup = cleanup;
++  await expect.element(question).toMatchTextContent(/Remove project "render"/);
++  await expect
++    .element(question)
++    .toMatchTextContent(
++      "Threads in other projects may be deleted too. The server's version cannot say which.",
++    );
++  await expect.element(question).not.toMatchTextContent("not the files on disk");
++  expect(asked).not.toHaveBeenCalled();
++  await userEvent.click(question.getByRole("button", { name: "Cancel" }));
++  await expect.element(question).not.toBeInTheDocument();
++});
++
++it("puts the question once when the button is pressed again before the answer", async () => {
++  const answer = Promise.withResolvers<void>();
++  const { cleanup, remove, asked } = await openProjects(true, answer.promise);
++  await using _cleanup = cleanup;
++  await userEvent.click(remove);
++  answer.resolve();
++  await expect.element(question).toMatchTextContent("1 (shop)");
++  await userEvent.click(question.getByRole("button", { name: "Cancel" }));
++  await expect.element(question).not.toBeInTheDocument();
++  expect(asked).toHaveBeenCalledOnce();
++});
+diff --git a/apps/web/src/hooks/useRemoveProjectMembers.ts b/apps/web/src/hooks/useRemoveProjectMembers.ts
+index 592a4a6c2d781d2879c4911b9b73131f6e4ccb5e..6c0c9bae1bde72bc42daa689cffdd9bb9be76d60 100644
+--- a/apps/web/src/hooks/useRemoveProjectMembers.ts
++++ b/apps/web/src/hooks/useRemoveProjectMembers.ts
+@@ -1,3 +1,7 @@
+ import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+-import { planProjectRemoval } from "@t3tools/client-runtime/state/projects";
++import {
++  planProjectRemoval,
++  readThreadsElsewhere,
++  threadRefsElsewhere,
++} from "@t3tools/client-runtime/state/projects";
+ import { mapAtomCommandResult, settlePromise } from "@t3tools/client-runtime/state/runtime";
+@@ -5,2 +9,3 @@ import { shellSnapshotSequence } from "@t3tools/client-runtime/state/shell";
+ import { useGT, useMessages } from "gt-react";
++import { useRef } from "react";
+ 
+@@ -17,2 +22,3 @@ import { environmentServerConfigsAtom } from "../state/server";
+ import { environmentShell } from "../state/shell";
++import { useAtomCommand } from "../state/use-atom-command";
+ import { useOrchestrationCommand } from "../state/use-orchestration-command";
+@@ -34,2 +40,8 @@ export function useRemoveProjectMembers() {
+   });
++  // The question says it when this fails.
++  const readElsewhere = useAtomCommand(projectEnvironment.threadsElsewhere, {
++    reportFailure: false,
++    reportDefect: false,
++  });
++  const reading = useRef(false);
+ 
+@@ -42,4 +54,12 @@ export function useRemoveProjectMembers() {
+     const api = readLocalApi();
+-    if (!api) return false;
++    // A second click while the server is asked would put the question twice.
++    if (!api || reading.current) return false;
+ 
++    reading.current = true;
++    const serverConfigs = appAtomRegistry.get(environmentServerConfigsAtom);
++    const elsewhere = await readThreadsElsewhere(members, serverConfigs, readElsewhere).finally(
++      () => {
++        reading.current = false;
++      },
++    );
+     const hasOtherMembers = group.memberProjects.length < allMembers.length;
+@@ -55,3 +75,4 @@ export function useRemoveProjectMembers() {
+           threads,
+-          serverConfigs: appAtomRegistry.get(environmentServerConfigsAtom),
++          serverConfigs,
++          elsewhere,
+           unloadedThreadCount: readUnloadedThreadCount(members, threads),
+@@ -66,3 +87,6 @@ export function useRemoveProjectMembers() {
+       api.dialogs.confirm(
+-        [confirmationMessage, ...deletedProjectTaskLines(members, resolveMessage)].join("\n"),
++        [
++          confirmationMessage,
++          ...deletedProjectTaskLines(members, threadRefsElsewhere(elsewhere), resolveMessage),
++        ].join("\n"),
+         { variant: "destructive" },
+diff --git a/apps/web/src/state/deletedTasks.ts b/apps/web/src/state/deletedTasks.ts
+index d8908b1d547e441c3f2a46b598f0bafed6f7ef23..7c93d67623759171059a063d1c615a22330e9550 100644
+--- a/apps/web/src/state/deletedTasks.ts
++++ b/apps/web/src/state/deletedTasks.ts
+@@ -131,7 +131,12 @@ export function deletedTaskLines(threads: ReadonlyArray<ScopedThreadRef>, m: M):
+ 
+-/** The same for removed projects, whose threads are deleted, also those this page never loaded. */
++/**
++ * The same for removed projects, whose threads are deleted, also those this page never loaded.
++ * `elsewhere` are the threads in other projects that go with them.
++ */
+ export function deletedProjectTaskLines(
+   projects: ReadonlyArray<{ readonly environmentId: EnvironmentId; readonly id: ProjectId }>,
++  elsewhere: ReadonlyArray<ScopedThreadRef>,
+   m: M,
+ ): string[] {
++  const keysElsewhere = new Set(elsewhere.map(scopedThreadKey));
+   const isRemoved = (environmentId: EnvironmentId, projectId: ProjectId | null) =>
+@@ -142,3 +147,4 @@ export function deletedProjectTaskLines(
+         .filter((thread) => isRemoved(thread.environmentId, thread.projectId))
+-        .map((thread) => scopeThreadRef(thread.environmentId, thread.id)),
++        .map((thread) => scopeThreadRef(thread.environmentId, thread.id))
++        .concat(elsewhere),
+       m,
+@@ -147,3 +153,6 @@ export function deletedProjectTaskLines(
+       projects.map((project) => project.environmentId),
+-      (environmentId, task) => task.threadId !== null && isRemoved(environmentId, task.projectId),
++      (environmentId, { threadId, projectId }) =>
++        threadId !== null &&
++        (isRemoved(environmentId, projectId) ||
++          keysElsewhere.has(scopedThreadKey(scopeThreadRef(environmentId, threadId)))),
+       m,
+diff --git a/packages/client-runtime/src/operations/commands.ts b/packages/client-runtime/src/operations/commands.ts
+index bb02e282149a8d1922d0850934c1955d82e9f5dd..2bd064531b3eb992d39858b8559a48af0822889f 100644
+--- a/packages/client-runtime/src/operations/commands.ts
++++ b/packages/client-runtime/src/operations/commands.ts
+@@ -110,2 +110,3 @@ export interface DeleteProjectInput extends CommandMetadata {
+   readonly snapshotSequence?: number;
++  readonly expectedThreadIdsElsewhere?: ReadonlyArray<ThreadId>;
+ }
+@@ -604,2 +605,3 @@ const mutateProject = Effect.fn("EnvironmentCommands.mutateProject")(function* (
+         readonly snapshotSequence?: number;
++        readonly expectedThreadIdsElsewhere?: ReadonlyArray<ThreadId>;
+       },
+@@ -668,2 +670,5 @@ export const deleteProject = Effect.fn("EnvironmentCommands.deleteProject")(func
+     ...(input.snapshotSequence === undefined ? {} : { snapshotSequence: input.snapshotSequence }),
++    ...(input.expectedThreadIdsElsewhere === undefined
++      ? {}
++      : { expectedThreadIdsElsewhere: input.expectedThreadIdsElsewhere }),
+   });
+diff --git a/packages/client-runtime/src/state/projectCommands.ts b/packages/client-runtime/src/state/projectCommands.ts
+index c26d3020dc90daeae7399f99a9abe88ce264df85..1b62c14fc44afe197dc1e213a0a944b3b468ade9 100644
+--- a/packages/client-runtime/src/state/projectCommands.ts
++++ b/packages/client-runtime/src/state/projectCommands.ts
+@@ -5,2 +5,3 @@ import type { ScopedProjectRef } from "@t3tools/contracts/environment";
+ import type { ProjectReadFileResult } from "@t3tools/contracts/project";
++import { PROJECT_THREADS_ELSEWHERE } from "@t3tools/contracts/projectThreadsElsewhere";
+ import { WS_METHODS } from "@t3tools/contracts/rpc";
+@@ -210,2 +211,7 @@ export function createProjectEnvironmentAtoms<R, E>(
+     }),
++    // A command, so that every removal asks anew.
++    threadsElsewhere: createEnvironmentRpcCommand(runtime, {
++      label: "environment-data:projects:threads-elsewhere",
++      tag: PROJECT_THREADS_ELSEWHERE,
++    }),
+     // Finds or creates the environment's Scratch project and resolves once the
+diff --git a/packages/client-runtime/src/state/projectRemoval.ts b/packages/client-runtime/src/state/projectRemoval.ts
+index c0d35d3c58716ee99c2ad2dc39f17cbf87c2b30a..27b37801988fed4259c3ca792c496e87b706b452 100644
+--- a/packages/client-runtime/src/state/projectRemoval.ts
++++ b/packages/client-runtime/src/state/projectRemoval.ts
+@@ -5,2 +5,7 @@ import { removedProjectWorktreeLines } from "../worktreeDeletionNotes.ts";
+ import type { EnvironmentProject, EnvironmentThreadShell } from "./models.ts";
++import {
++  removalMayReach,
++  type ProjectThreadsElsewhere,
++  threadsElsewhereNotes,
++} from "./threadsElsewhere.ts";
+ import { mSource, msg, plural, part } from "gt-i18n";
+@@ -19,3 +24,3 @@ export function planProjectRemoval<
+     readonly hasOtherMembers: boolean;
+-    /** Every checkout of the project, `members` included; only `draftMoves` reads it. */
++    /** Every checkout of the project, `members` included. */
+     readonly checkouts: ReadonlyArray<Pick<EnvironmentProject, "id" | "environmentId">>;
+@@ -28,2 +33,4 @@ export function planProjectRemoval<
+     readonly serverConfigs?: Parameters<typeof removedProjectWorktreeLines>[1];
++    /** What the servers said goes in other projects, as `readThreadsElsewhere` answers. */
++    readonly elsewhere?: ReadonlyArray<ProjectThreadsElsewhere>;
+   },
+@@ -45,2 +52,8 @@ export function planProjectRemoval<
+   const worktreeLines = removedProjectWorktreeLines(members, options.serverConfigs, resolve);
++  const elsewhere = threadsElsewhereNotes(options.elsewhere ?? [], options.serverConfigs, resolve);
++  const othersUnaffected = !options.checkouts.some(
++    (checkout) =>
++      !memberKeys.has(`${checkout.environmentId}:${checkout.id}`) &&
++      removalMayReach(options.elsewhere ?? [], checkout),
++  );
+   const confirmationMessage = [
+@@ -90,6 +103,9 @@ export function planProjectRemoval<
+         ]),
++    ...elsewhere.lines,
+     ...worktreeLines,
+     ...(!isWholeGroup || hasOtherMembers
+-      ? [resolve(msg("Other entries in this grouped project are unaffected."))]
+-      : worktreeLines.length === 0
++      ? othersUnaffected
++        ? [resolve(msg("Other entries in this grouped project are unaffected."))]
++        : []
++      : worktreeLines.length === 0 && !elsewhere.filesMayGo
+         ? [resolve(msg("This removes only the project entries, not the files on disk."))]
+@@ -109,5 +125,13 @@ export function planProjectRemoval<
+     const snapshotSequence = sequences.get(member.environmentId);
++    const counted = options.elsewhere?.find(
++      (entry) => entry.environmentId === member.environmentId && entry.projectId === member.id,
++    )?.threads;
++    const alsoElsewhere =
++      counted !== undefined && typeof counted !== "string"
++        ? { expectedThreadIdsElsewhere: counted.map((thread) => thread.threadId) }
++        : {};
+     return snapshotSequence === undefined
+-      ? {}
++      ? alsoElsewhere
+       : {
++          ...alsoElsewhere,
+           expectedThreadIds: projectThreads.flatMap((thread) =>
+diff --git a/packages/client-runtime/src/state/projects.ts b/packages/client-runtime/src/state/projects.ts
+index 9dc3caaa200eabf9571072642139f93e0a933927..eb4e0518bf818afedc13fec2808dc5c76bd84065 100644
+--- a/packages/client-runtime/src/state/projects.ts
++++ b/packages/client-runtime/src/state/projects.ts
+@@ -278 +278,2 @@ export * from "./projectRemoval.ts";
+ export * from "./projectTrackedFolders.ts";
++export * from "./threadsElsewhere.ts";
+diff --git a/packages/client-runtime/src/state/threadsElsewhere.test.ts b/packages/client-runtime/src/state/threadsElsewhere.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..6b1d4e0197afd0f12fbcfc8a5a530b5ee7516798
+--- /dev/null
++++ b/packages/client-runtime/src/state/threadsElsewhere.test.ts
+@@ -0,0 +1,204 @@
++import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import type { ProjectThreadElsewhere } from "@t3tools/contracts/projectThreadsElsewhere";
++import type { ServerConfig } from "@t3tools/contracts/server";
++import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
++import * as Cause from "effect/Cause";
++import * as AsyncResult from "effect/reactivity/AsyncResult";
++import { expect, it, vi } from "vite-plus/test";
++
++import { planProjectRemoval } from "./projectRemoval.ts";
++import {
++  type ProjectThreadsElsewhere,
++  readThreadsElsewhere,
++  threadRefsElsewhere,
++} from "./threadsElsewhere.ts";
++
++const environmentId = EnvironmentId.make("here");
++const [A, B, C] = ["a", "b", "c"].map((id) => ProjectId.make(id)) as [
++  ProjectId,
++  ProjectId,
++  ProjectId,
++];
++
++const child = (
++  id: string,
++  projectId: ProjectId,
++  over: Partial<ProjectThreadElsewhere> = {},
++): ProjectThreadElsewhere => ({
++  threadId: ThreadId.make(id),
++  projectId,
++  projectTitle: projectId.toUpperCase(),
++  ...over,
++});
++
++/** A server on which deleted threads take their worktrees along in these projects. */
++function serverThatDeletes(
++  projectIds: ReadonlyArray<ProjectId>,
++  capabilities: Record<string, boolean> = { projectThreadsElsewhere: true },
++) {
++  const settings = {
++    ...DEFAULT_SERVER_SETTINGS,
++    storageCleanup: { ...DEFAULT_SERVER_SETTINGS.storageCleanup, worktreeOnDelete: false },
++    projectSettingsOverrides: Object.fromEntries(
++      projectIds.map((projectId) => [
++        projectId,
++        {
++          worktreeCleanup: {
++            mode: "custom",
++            rules: {
++              ...DEFAULT_SERVER_SETTINGS.storageCleanup,
++              worktreeKeepWhen: "tracked-changes",
++              worktreeOnDelete: true,
++            },
++          },
++        },
++      ]),
++    ),
++  };
++  const config = { settings, environment: { capabilities } } as unknown as ServerConfig;
++  return new Map([[environmentId, config]]);
++}
++
++function ask(
++  threads: ProjectThreadsElsewhere["threads"],
++  options: {
++    readonly removed?: ReadonlyArray<ProjectId>;
++    /** Another checkout of the same project, which stays. */
++    readonly staying?: { readonly id: ProjectId; readonly environmentId: EnvironmentId };
++    readonly serverConfigs?: ReadonlyMap<EnvironmentId, ServerConfig>;
++  } = {},
++) {
++  const members = (options.removed ?? [A]).map((id) => ({
++    id,
++    environmentId,
++    title: id.toUpperCase(),
++    workspaceRoot: `/srv/person/${id}`,
++  }));
++  const plan = planProjectRemoval({
++    members,
++    groupMemberCount: members.length + (options.staying ? 1 : 0),
++    hasOtherMembers: false,
++    checkouts: options.staying ? [...members, options.staying] : members,
++    displayName: "A",
++    threads: [],
++    snapshotSequence: () => 7,
++    serverConfigs: options.serverConfigs ?? serverThatDeletes([]),
++    elsewhere: members.map(({ id }) => ({ environmentId, projectId: id, threads })),
++  });
++  return {
++    lines: plan.confirmationMessage.split("\n"),
++    sent: plan.confirmedThreads({ environmentId, id: A }),
++  };
++}
++
++const ONLY_ENTRIES = "This removes only the project entries, not the files on disk.";
++const OTHERS_UNAFFECTED = "Other entries in this grouped project are unaffected.";
++const EDITED_KEPT =
++  "Worktrees with edited tracked files are kept. Untracked and ignored files are deleted, including .env.";
++
++it("says how many threads go in which other projects, and sends which ones it counted", () => {
++  const { lines, sent } = ask([child("1", B), child("2", B), child("3", C)]);
++  expect(lines).toContain(
++    "Threads its agents started in other projects will be deleted too: 3 (B, C)",
++  );
++  expect(lines).toContain(ONLY_ENTRIES);
++  expect(sent).toMatchObject({ expectedThreadIdsElsewhere: ["1", "2", "3"] });
++});
++
++it("adds nothing when none go", () => {
++  const { lines, sent } = ask([]);
++  expect(lines.join("\n")).not.toContain("other projects");
++  expect(lines).toContain(ONLY_ENTRIES);
++  expect(sent).toMatchObject({ expectedThreadIdsElsewhere: [] });
++});
++
++it("says what the other project's rule does to their worktrees, though the removed one's is off", () => {
++  const serverConfigs = serverThatDeletes([B]);
++  const { lines } = ask([child("1", B)], { serverConfigs });
++  expect(lines).toContain(`Unused worktrees of its threads in B are deleted. ${EDITED_KEPT}`);
++  expect(lines).not.toContain(ONLY_ENTRIES);
++});
++
++it("says nothing about files where the other project keeps them", () => {
++  const { lines } = ask([child("2", C)], { serverConfigs: serverThatDeletes([B]) });
++  expect(lines.join("\n")).not.toContain("orktrees");
++  expect(lines).toContain(ONLY_ENTRIES);
++});
++
++it("does not count a thread again whose own project is removed as well", () => {
++  const { lines } = ask([child("1", B), child("2", C)], { removed: [A, B] });
++  expect(lines).toContain(
++    "Threads its agents started in other projects will be deleted too: 1 (C)",
++  );
++});
++
++it("keeps a title on one line, and calls the project for threads without one by its name", () => {
++  const { lines } = ask([
++    child("1", B, { projectTitle: "two\nlines" }),
++    child("2", C, { projectTitle: "No project" }),
++  ]);
++  expect(lines.some((line) => line.endsWith("2 (two lines, No project)"))).toBe(true);
++});
++
++it.each([
++  {
++    threads: "no-answer",
++    line: "Could not check whether its agents started threads in other projects. Those would be deleted too.",
++  },
++  {
++    threads: "cannot-say",
++    line: "Threads in other projects may be deleted too. The server's version cannot say which.",
++  },
++] as const)("on $threads says so, promises nothing and lets the removal go on", (it) => {
++  const { lines, sent } = ask(it.threads);
++  expect(lines).toContain(it.line);
++  expect(lines).not.toContain(ONLY_ENTRIES);
++  expect(sent).not.toHaveProperty("expectedThreadIdsElsewhere");
++
++  const staying = { id: B, environmentId };
++  expect(ask(it.threads, { staying }).lines).not.toContain(OTHERS_UNAFFECTED);
++});
++
++it("calls the other checkouts unaffected only when none of them loses a thread", () => {
++  const staying = { id: B, environmentId };
++  expect(ask([child("1", C)], { staying }).lines).toContain(OTHERS_UNAFFECTED);
++  expect(ask([child("1", B)], { staying }).lines).not.toContain(OTHERS_UNAFFECTED);
++  const sameIdElsewhere = { id: B, environmentId: EnvironmentId.make("there") };
++  expect(ask([child("1", B)], { staying: sameIdElsewhere }).lines).toContain(OTHERS_UNAFFECTED);
++});
++
++const member = { id: A, environmentId };
++
++it("asks each server that can answer, and says which one cannot", async () => {
++  const read = vi.fn(async () => AsyncResult.success({ threads: [child("1", B)] }));
++  const answer = await readThreadsElsewhere([member], serverThatDeletes([]), read);
++  expect(answer).toEqual([{ environmentId, projectId: A, threads: [child("1", B)] }]);
++  expect(threadRefsElsewhere(answer)).toEqual([{ environmentId, threadId: "1" }]);
++
++  read.mockClear();
++  const old = EnvironmentId.make("old");
++  const servers = new Map([
++    ...serverThatDeletes([]),
++    [old, serverThatDeletes([], {}).get(environmentId)!],
++  ]);
++  const mixed = await readThreadsElsewhere([member, { id: B, environmentId: old }], servers, read);
++  expect(mixed).toEqual([
++    { environmentId, projectId: A, threads: [child("1", B)] },
++    { environmentId: old, projectId: B, threads: "cannot-say" },
++  ]);
++  expect(read).toHaveBeenCalledExactlyOnceWith({ environmentId, input: { projectId: A } });
++
++  read.mockClear();
++  expect(await readThreadsElsewhere([member], new Map(), read)).toMatchObject([
++    { threads: "cannot-say" },
++  ]);
++  expect(read).not.toHaveBeenCalled();
++});
++
++it.each([
++  { name: "fails", read: async () => AsyncResult.failure<never, string>(Cause.fail("no")) },
++  { name: "stays silent", read: () => new Promise<never>(() => {}) },
++])("does not hold up the question when the server $name", async ({ read }) => {
++  const answer = await readThreadsElsewhere([member], serverThatDeletes([]), read, 1);
++  expect(answer).toEqual([{ environmentId, projectId: A, threads: "no-answer" }]);
++});
+diff --git a/packages/client-runtime/src/state/threadsElsewhere.ts b/packages/client-runtime/src/state/threadsElsewhere.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..9bbfac057b6c5dbc4b33b3c2a50d83e912b27a45
+--- /dev/null
++++ b/packages/client-runtime/src/state/threadsElsewhere.ts
+@@ -0,0 +1,146 @@
++// oxlint-disable effecttsgo/global-timers -- the question waits in a press, outside any Effect fiber.
++import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
++import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import type { ProjectThreadElsewhere } from "@t3tools/contracts/projectThreadsElsewhere";
++import type { ServerConfig } from "@t3tools/contracts/server";
++import { type M, msg } from "gt-i18n";
++
++import { scopeThreadRef } from "../environment/scoped.ts";
++import { projectWorktreeNote } from "../worktreeDeletionNotes.ts";
++import type { EnvironmentProject } from "./models.ts";
++import type { AtomCommandResult } from "./runtime.ts";
++import { SCRATCH_PROJECT_TITLE } from "./scratchProjectTitle.ts";
++
++/**
++ * What removing `projectId` deletes in other projects. A server that is too old, or another
++ * fork's, cannot say; whether it deletes any is then not known either.
++ */
++export interface ProjectThreadsElsewhere {
++  readonly environmentId: EnvironmentId;
++  readonly projectId: ProjectId;
++  readonly threads: ReadonlyArray<ProjectThreadElsewhere> | "no-answer" | "cannot-say";
++}
++
++/**
++ * Asks the servers, since no client holds these threads: a shell leaves idle subagents out. One
++ * that is silent is not waited for.
++ */
++export function readThreadsElsewhere(
++  members: ReadonlyArray<Pick<EnvironmentProject, "id" | "environmentId">>,
++  serverConfigs: ReadonlyMap<EnvironmentId, ServerConfig>,
++  read: (target: {
++    readonly environmentId: EnvironmentId;
++    readonly input: { readonly projectId: ProjectId };
++  }) => Promise<
++    AtomCommandResult<{ readonly threads: ReadonlyArray<ProjectThreadElsewhere> }, unknown>
++  >,
++  timeoutMs = 3_000,
++): Promise<ReadonlyArray<ProjectThreadsElsewhere>> {
++  return Promise.all(
++    members.map(async ({ environmentId, id: projectId }) => {
++      const config = serverConfigs.get(environmentId);
++      if (config?.environment.capabilities.projectThreadsElsewhere !== true)
++        return { environmentId, projectId, threads: "cannot-say" };
++      const timeout = new Promise<null>((resolve) => setTimeout(resolve, timeoutMs, null));
++      const result = await Promise.race([read({ environmentId, input: { projectId } }), timeout]);
++      const threads = result?._tag === "Success" ? result.value.threads : "no-answer";
++      return { environmentId, projectId, threads };
++    }),
++  );
++}
++
++/** Each thread once, without those in a project that is removed as well: they are counted there. */
++function threadsGoing(elsewhere: ReadonlyArray<ProjectThreadsElsewhere>) {
++  const going = new Map<string, ProjectThreadElsewhere & ScopedThreadRef>();
++  for (const { environmentId, threads } of elsewhere) {
++    if (typeof threads === "string") continue;
++    for (const thread of threads) {
++      const isRemoved = elsewhere.some(
++        (entry) => entry.environmentId === environmentId && entry.projectId === thread.projectId,
++      );
++      if (!isRemoved)
++        going.set(`${environmentId}:${thread.threadId}`, { ...thread, environmentId });
++    }
++  }
++  return [...going.values()];
++}
++
++/** Those threads without their projects: a key made of a ref that has both is the project's. */
++export const threadRefsElsewhere = (
++  elsewhere: ReadonlyArray<ProjectThreadsElsewhere>,
++): ReadonlyArray<ScopedThreadRef> =>
++  threadsGoing(elsewhere).map(({ environmentId, threadId }) =>
++    scopeThreadRef(environmentId, threadId),
++  );
++
++/** Whether removing them may delete threads in a project that stays. */
++export const removalMayReach = (
++  elsewhere: ReadonlyArray<ProjectThreadsElsewhere>,
++  staying: Pick<EnvironmentProject, "id" | "environmentId">,
++) =>
++  elsewhere.some(
++    ({ environmentId, threads }) =>
++      environmentId === staying.environmentId &&
++      (typeof threads === "string" || threads.some((thread) => thread.projectId === staying.id)),
++  );
++
++/** The same for the question, and whether files of theirs may go. */
++export function threadsElsewhereNotes(
++  elsewhere: ReadonlyArray<ProjectThreadsElsewhere>,
++  serverConfigs: ReadonlyMap<EnvironmentId, ServerConfig> | undefined,
++  resolve: M,
++): { readonly lines: ReadonlyArray<string>; readonly filesMayGo: boolean } {
++  const threads = threadsGoing(elsewhere);
++  const unanswered = elsewhere.some((entry) => entry.threads === "no-answer");
++  const cannotSay = elsewhere.some((entry) => entry.threads === "cannot-say");
++  const projects = [
++    ...Map.groupBy(threads, (thread) => `${thread.environmentId}:${thread.projectId}`).values(),
++  ].map((group) => {
++    const { environmentId, projectId, projectTitle } = group[0]!;
++    return {
++      // A line break in a title would read as a line of the question.
++      title:
++        projectTitle === SCRATCH_PROJECT_TITLE
++          ? resolve(msg("No project"))
++          : projectTitle.replace(/\s+/g, " "),
++      note: projectWorktreeNote(serverConfigs?.get(environmentId), projectId, resolve),
++    };
++  });
++  const titles = [...new Set(projects.map((project) => project.title))].join(", ");
++  const fileLines = projects.flatMap(({ title, note }) =>
++    note === null
++      ? []
++      : [
++          `${resolve(msg`Unused worktrees of its threads in ${{ project: title }} are deleted.`)} ${note}`,
++        ],
++  );
++  return {
++    lines: [
++      ...(threads.length === 0
++        ? []
++        : [
++            `${resolve(msg("Threads its agents started in other projects will be deleted too:"))} ${threads.length} (${titles})`,
++          ]),
++      ...(unanswered
++        ? [
++            resolve(
++              msg(
++                "Could not check whether its agents started threads in other projects. Those would be deleted too.",
++              ),
++            ),
++          ]
++        : []),
++      ...(cannotSay
++        ? [
++            resolve(
++              msg(
++                "Threads in other projects may be deleted too. The server's version cannot say which.",
++              ),
++            ),
++          ]
++        : []),
++      ...new Set(fileLines),
++    ],
++    filesMayGo: unanswered || cannotSay || fileLines.length > 0,
++  };
++}
+diff --git a/packages/client-runtime/src/worktreeDeletionNotes.ts b/packages/client-runtime/src/worktreeDeletionNotes.ts
+index 923cfa2ab2a0f366e7a0d0b89b7630ecb276c65e..415dbb2d55275e503006a98b17c11576d6c36fb8 100644
+--- a/packages/client-runtime/src/worktreeDeletionNotes.ts
++++ b/packages/client-runtime/src/worktreeDeletionNotes.ts
+@@ -24,2 +24,16 @@ export const deletedThreadWorktreeNote = (keepWhen: WorktreeKeepWhen, keepsOwnEn
+ 
++/** What that rule does in one project. Null when it is off there. */
++export function projectWorktreeNote(
++  config: ServerConfig | undefined,
++  projectId: ProjectId,
++  resolve: M,
++): string | null {
++  if (config === undefined) return null;
++  const rules = resolveWorktreeCleanup(config.settings, projectId);
++  const { keepsOwnEnvFiles } = config.environment.capabilities;
++  return rules.worktreeOnDelete
++    ? resolve(deletedThreadWorktreeNote(rules.worktreeKeepWhen, keepsOwnEnvFiles === true))
++    : null;
++}
++
+ /** What removing these projects deletes from the disk by that rule. Empty when it is off for all. */
+@@ -30,11 +44,6 @@ export function removedProjectWorktreeLines(
+ ): string[] {
+-  const notes = members.flatMap((member) => {
+-    const config = serverConfigs?.get(member.environmentId);
+-    if (config === undefined) return [];
+-    const rules = resolveWorktreeCleanup(config.settings, member.id);
+-    const { keepsOwnEnvFiles } = config.environment.capabilities;
+-    return rules.worktreeOnDelete
+-      ? [resolve(deletedThreadWorktreeNote(rules.worktreeKeepWhen, keepsOwnEnvFiles === true))]
+-      : [];
+-  });
++  const notes = members.flatMap(
++    (member) =>
++      projectWorktreeNote(serverConfigs?.get(member.environmentId), member.id, resolve) ?? [],
++  );
+   return notes.length === 0
+diff --git a/packages/contracts/package.json b/packages/contracts/package.json
+index abb575075e998e3e6283566b8660b27f8d62ebfc..79665aa09d37ca41ca16ade82f7f5314667d1236 100644
+--- a/packages/contracts/package.json
++++ b/packages/contracts/package.json
+@@ -59,2 +59,3 @@
+     "./projectClone": "./src/projectClone.ts",
++    "./projectThreadsElsewhere": "./src/projectThreadsElsewhere.ts",
+     "./provider": "./src/provider.ts",
+diff --git a/packages/contracts/src/environment.ts b/packages/contracts/src/environment.ts
+index be561b7a1fd5ac5a4a1011a07f174377c03e02d0..df77aa8d0f5fbf3c4e5647136d23b071879a196a 100644
+--- a/packages/contracts/src/environment.ts
++++ b/packages/contracts/src/environment.ts
+@@ -195,2 +195,4 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
+   projectOrganization: Schema.optionalKey(Schema.Boolean),
++  /** Server answers projects.threadsElsewhere. */
++  projectThreadsElsewhere: Schema.optionalKey(Schema.Boolean),
+   threadWorkspaceMoves: Schema.optionalKey(Schema.Boolean),
+diff --git a/packages/contracts/src/project.ts b/packages/contracts/src/project.ts
+index 53d8b6d9f9748875dcd922ef57bcac42361a734c..5bb59393d4a5c8e8a11f0dc8e6244e217f8a33cb 100644
+--- a/packages/contracts/src/project.ts
++++ b/packages/contracts/src/project.ts
+@@ -266,2 +266,4 @@ export const ProjectMutation = Schema.Union([
+     snapshotSequence: Schema.optional(NonNegativeInt),
++    // The threads in other projects the confirm counted: one more refuses the delete as well.
++    expectedThreadIdsElsewhere: Schema.optional(Schema.Array(ThreadId)),
+   }),
+diff --git a/packages/contracts/src/projectThreadsElsewhere.ts b/packages/contracts/src/projectThreadsElsewhere.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..27c3c9b78d13751d38b9d25d649aa4c90a46958f
+--- /dev/null
++++ b/packages/contracts/src/projectThreadsElsewhere.ts
+@@ -0,0 +1,26 @@
++import * as Schema from "effect/Schema";
++import * as Rpc from "effect/rpc/Rpc";
++
++import { EnvironmentAuthorizationError } from "./auth.ts";
++import { ProjectId, ThreadId } from "./baseSchemas.ts";
++
++export const PROJECT_THREADS_ELSEWHERE = "projects.threadsElsewhere";
++
++/** A thread in another project that goes when this one is removed: a task its agents handed over. */
++export const ProjectThreadElsewhere = Schema.Struct({
++  threadId: ThreadId,
++  projectId: ProjectId,
++  projectTitle: Schema.String,
++});
++export type ProjectThreadElsewhere = typeof ProjectThreadElsewhere.Type;
++
++export class ProjectThreadsElsewhereError extends Schema.TaggedError<ProjectThreadsElsewhereError>()(
++  "ProjectThreadsElsewhereError",
++  { projectId: ProjectId, message: Schema.String, cause: Schema.optional(Schema.Defect()) },
++) {}
++
++export const WsProjectThreadsElsewhereRpc = Rpc.make(PROJECT_THREADS_ELSEWHERE, {
++  payload: Schema.Struct({ projectId: ProjectId }),
++  success: Schema.Struct({ threads: Schema.Array(ProjectThreadElsewhere) }),
++  error: Schema.Union([ProjectThreadsElsewhereError, EnvironmentAuthorizationError]),
++});
+diff --git a/packages/contracts/src/rpc.ts b/packages/contracts/src/rpc.ts
+index ca5a820bd4344c6a0669dec152d3df1222079b21..354fe9708fa2f6f2222486f5b5d743f68f7ccd3d 100644
+--- a/packages/contracts/src/rpc.ts
++++ b/packages/contracts/src/rpc.ts
+@@ -53,2 +53,3 @@ import {
+ } from "./providerSetup.ts";
++import { WsProjectThreadsElsewhereRpc } from "./projectThreadsElsewhere.ts";
+ import * as Schema from "effect/Schema";
+@@ -3008,2 +3009,3 @@ export const WsRpcGroup = RpcGroup.make(
+   WsProjectsMutateRpc,
++  WsProjectThreadsElsewhereRpc,
+   WsShellOpenInEditorRpc,

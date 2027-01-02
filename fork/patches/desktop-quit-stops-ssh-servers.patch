@@ -1,0 +1,253 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 21:52:43 +0000
+Subject: [PATCH] desktop: quitting stops the servers the app started over SSH
+ before it exits
+
+Intent: closing the desktop app did not always stop the server it had started on another computer over SSH. The quit waited for the app's own servers only; the SSH servers were stopped afterwards, while the app was already exiting, so now and then an agent worked on there after the app was closed. A plain quit now stops them at the same time as the app's own servers and exits when both are done. A computer that does not answer holds the quit for 7 seconds at most, and a second quit in that time is ignored instead of ending the wait. Which servers are stopped is unchanged, and a restart for a setting or an update still leaves them to the app that comes back.
+
+Kind: temporary. Goes when upstream stops SSH servers before a quit completes.
+
+Upstream: none known.
+
+Check: apps/desktop/src/app/stopSshServersOnQuit.test.ts, apps/desktop/src/app/DesktopApp.test.ts, packages/ssh/src/closeAllTunnels.test.ts
+Fork-Patch: desktop-quit-stops-ssh-servers.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/desktop/src/app/DesktopApp.test.ts b/apps/desktop/src/app/DesktopApp.test.ts
+index 1ebf4050a85f219af62dde03c539693f9f6ab324..4ff3729cceaf1aba7839fc998df31ce20569f9fb 100644
+--- a/apps/desktop/src/app/DesktopApp.test.ts
++++ b/apps/desktop/src/app/DesktopApp.test.ts
+@@ -99,2 +99,3 @@ interface StubbedDesktop {
+   readonly flushRendererHistory?: Effect.Effect<void>;
++  readonly stopSshServers?: Effect.Effect<void>;
+   readonly tokenRequested?: Deferred.Deferred<void>;
+@@ -119,2 +120,3 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
+           quit: stub.record("quit"),
++          on: () => Effect.void,
+         } as unknown as ElectronApp.ElectronApp["Service"]),
+@@ -197,2 +199,3 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
+           quitting,
++          quitClosedWindows: yield* Ref.make(stub.stopSshServers !== undefined),
+         } as DesktopState.DesktopState["Service"]),
+@@ -259,3 +262,5 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
+           Layer.succeed(DesktopClockFormat.DesktopClockFormat, { hourCycle: undefined }),
+-          Layer.mock(DesktopSshEnvironment.DesktopSshEnvironment, {}),
++          Layer.mock(DesktopSshEnvironment.DesktopSshEnvironment, {
++            stopAllServers: stub.stopSshServers ?? Effect.void,
++          }),
+           Layer.mock(DesktopSshPasswordPrompts.DesktopSshPasswordPrompts, {}),
+@@ -378,2 +383,35 @@ it.effect.each([false])(
+ 
++it.effect("a quit is complete only after the servers started over SSH have stopped", () =>
++  Effect.gen(function* () {
++    const windowStarted = yield* Deferred.make<void>();
++    const stopStarted = yield* Deferred.make<void>();
++    const releaseStop = yield* Deferred.make<void>();
++    const app = yield* runStubbedDesktop({
++      localEnvironmentEnabled: true,
++      environment: {},
++      fileSystem: FileSystem.layerNoop({}),
++      record: () => Effect.void,
++      windowStarted,
++      registerLinuxUrlHandler: Effect.void,
++      stopSshServers: Deferred.succeed(stopStarted, undefined).pipe(
++        Effect.andThen(Deferred.await(releaseStop)),
++      ),
++    });
++    yield* Deferred.await(windowStarted);
++    const shutdown = yield* DesktopShutdown.DesktopShutdown;
++    yield* shutdown.request;
++    // Electron exits on this signal, so it must not come before the stop.
++    const first = yield* Effect.raceFirst(
++      Deferred.await(stopStarted).pipe(Effect.as("stop")),
++      shutdown.awaitComplete.pipe(Effect.as("complete")),
++    );
++    assert.equal(first, "stop");
++    yield* TestClock.adjust("1 second");
++    assert.isFalse(yield* shutdown.isComplete);
++    yield* Deferred.succeed(releaseStop, undefined);
++    yield* Fiber.join(app);
++    assert.isTrue(yield* shutdown.isComplete);
++  }).pipe(Effect.provide(DesktopShutdown.layer)),
++);
++
+ it.effect(
+diff --git a/apps/desktop/src/app/DesktopApp.ts b/apps/desktop/src/app/DesktopApp.ts
+index f75f3b41156c82d50db849e10762f6d72dafec2e..eab2f8a83f77963122b79377d4d59a20b8370af7 100644
+--- a/apps/desktop/src/app/DesktopApp.ts
++++ b/apps/desktop/src/app/DesktopApp.ts
+@@ -42,2 +42,4 @@ import * as DesktopStartupRecovery from "./DesktopStartupRecovery.ts";
+ import * as DesktopState from "./DesktopState.ts";
++import { stopSshServersOnQuit } from "./stopSshServersOnQuit.ts";
++import * as DesktopSshEnvironment from "../ssh/DesktopSshEnvironment.ts";
+ import * as DesktopRemoteUpdates from "../updates/DesktopRemoteUpdates.ts";
+@@ -498,2 +500,3 @@ const scopedProgram = Effect.scoped(
+     const serverExposure = yield* DesktopServerExposure.DesktopServerExposure;
++    const sshEnvironment = yield* DesktopSshEnvironment.DesktopSshEnvironment;
+ 
+@@ -501,3 +504,5 @@ const scopedProgram = Effect.scoped(
+       // Quit can outrun layer finalizers; stop pooled backends here so they receive SIGTERM before OS teardown.
+-      stopAllPoolInstances().pipe(
++      Effect.all([stopAllPoolInstances(), stopSshServersOnQuit(sshEnvironment.stopAllServers)], {
++        concurrency: "unbounded",
++      }).pipe(
+         Effect.andThen(serverExposure.disableRetiredTailscaleServe),
+diff --git a/apps/desktop/src/app/stopSshServersOnQuit.test.ts b/apps/desktop/src/app/stopSshServersOnQuit.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..cedb24290aa18507f28e7052772782d5299a0a99
+--- /dev/null
++++ b/apps/desktop/src/app/stopSshServersOnQuit.test.ts
+@@ -0,0 +1,70 @@
++import { assert, it } from "@effect/vitest";
++import * as Effect from "effect/Effect";
++import * as Fiber from "effect/Fiber";
++import * as Layer from "effect/Layer";
++import * as Ref from "effect/Ref";
++import * as TestClock from "effect/testing/TestClock";
++
++import * as ElectronApp from "../electron/ElectronApp.ts";
++import * as DesktopState from "./DesktopState.ts";
++import { stopSshServersOnQuit } from "./stopSshServersOnQuit.ts";
++
++type QuitListener = (event: { preventDefault: () => void }) => void;
++const quitListeners = new Set<QuitListener>();
++/** Whether a quit that Electron is asked for now is held back. */
++const quitIsHeld = () => {
++  let held = false;
++  for (const listener of quitListeners) listener({ preventDefault: () => void (held = true) });
++  return held;
++};
++const layer = Layer.mergeAll(
++  DesktopState.layer,
++  Layer.succeed(ElectronApp.ElectronApp, {
++    on: (eventName: string, listener: QuitListener) =>
++      Effect.acquireRelease(
++        Effect.sync(() => {
++          if (eventName === "before-quit") quitListeners.add(listener);
++        }),
++        () => Effect.sync(() => quitListeners.delete(listener)),
++      ).pipe(Effect.asVoid),
++  } as unknown as ElectronApp.ElectronApp["Service"]),
++);
++
++const plainQuit = Effect.gen(function* () {
++  yield* Ref.set((yield* DesktopState.DesktopState).quitClosedWindows, true);
++});
++
++it.effect("a host that does not answer holds a quit for 7 seconds at most", () =>
++  Effect.gen(function* () {
++    yield* plainQuit;
++    // As in the app: a finalizer, and a stop that cannot be interrupted.
++    const quit = yield* Effect.addFinalizer(() =>
++      stopSshServersOnQuit(Effect.uninterruptible(Effect.never)),
++    ).pipe(Effect.scoped, Effect.forkChild({ startImmediately: true }));
++    yield* TestClock.adjust("6 seconds");
++    assert.isUndefined(quit.pollUnsafe());
++    // The person quits once more, with the tray or Cmd-Q.
++    assert.isTrue(quitIsHeld());
++    yield* TestClock.adjust("1 second");
++    yield* Fiber.join(quit);
++    // The app's own exit comes now, and nothing may hold it.
++    assert.isFalse(quitIsHeld());
++  }).pipe(Effect.provide(layer)),
++);
++
++it.effect("only a plain quit stops the servers, not a relaunch or an update", () =>
++  Effect.gen(function* () {
++    let stops = 0;
++    const stop = stopSshServersOnQuit(
++      Effect.sync(() => {
++        stops += 1;
++      }),
++    );
++    yield* Ref.set((yield* DesktopState.DesktopState).quitting, true);
++    yield* stop;
++    assert.equal(stops, 0);
++    yield* plainQuit;
++    yield* stop;
++    assert.equal(stops, 1);
++  }).pipe(Effect.provide(layer)),
++);
+diff --git a/apps/desktop/src/app/stopSshServersOnQuit.ts b/apps/desktop/src/app/stopSshServersOnQuit.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..f03f4e412c8f746fe1fcd29efd0d31e2315e64ca
+--- /dev/null
++++ b/apps/desktop/src/app/stopSshServersOnQuit.ts
+@@ -0,0 +1,35 @@
++import * as Duration from "effect/Duration";
++import * as Effect from "effect/Effect";
++import * as Fiber from "effect/Fiber";
++import * as Option from "effect/Option";
++import * as Ref from "effect/Ref";
++import type * as Electron from "electron";
++
++import * as ElectronApp from "../electron/ElectronApp.ts";
++import * as DesktopState from "./DesktopState.ts";
++
++// What a local backend gets, and less than the 10 s after which a second quit exits at once.
++const SSH_QUIT_STOP_TIMEOUT = Duration.seconds(7);
++
++/**
++ * Electron exits as soon as shutdown completes, which can outrun the SSH manager's own finalizer
++ * and leave the servers it started running. Only for a plain quit: after a relaunch or an update
++ * the app connects to the same servers again.
++ */
++export const stopSshServersOnQuit = Effect.fn("desktop.app.stopSshServersOnQuit")(function* (
++  stopAllServers: Effect.Effect<void>,
++) {
++  const state = yield* DesktopState.DesktopState;
++  if (!(yield* Ref.get(state.quitClosedWindows))) return;
++  // The lifecycle's own listener left with the scope that is closing: without one, a second quit
++  // exits at once.
++  const electronApp = yield* ElectronApp.ElectronApp;
++  yield* electronApp.on("before-quit", (event: Electron.Event) => event.preventDefault());
++  // Detached, because closing a tunnel cannot be interrupted: a host that does not answer would
++  // hold the quit for as long as ssh tries.
++  const stopping = yield* Effect.forkDetach(stopAllServers, { startImmediately: true });
++  const stopped = yield* Fiber.await(stopping).pipe(Effect.timeoutOption(SSH_QUIT_STOP_TIMEOUT));
++  if (Option.isNone(stopped)) {
++    yield* Effect.logWarning("ssh servers did not stop in time; quitting without them");
++  }
++}, Effect.scoped);
+diff --git a/apps/desktop/src/ssh/DesktopSshEnvironment.ts b/apps/desktop/src/ssh/DesktopSshEnvironment.ts
+index 4651272e9aef50fa66d15a49f7495ac6200db608..dd5e716515b823783495b9ea29db5b2585d8eb64 100644
+--- a/apps/desktop/src/ssh/DesktopSshEnvironment.ts
++++ b/apps/desktop/src/ssh/DesktopSshEnvironment.ts
+@@ -77,2 +77,3 @@ export class DesktopSshEnvironment extends Context.Service<
+     readonly closeAllTunnels: Effect.Effect<void>;
++    readonly stopAllServers: Effect.Effect<void>;
+   }
+@@ -216,2 +217,3 @@ export const make = Effect.gen(function* () {
+     closeAllTunnels: manager.closeAllTunnels,
++    stopAllServers: manager.stopAllServers,
+   });
+diff --git a/packages/ssh/src/closeAllTunnels.test.ts b/packages/ssh/src/closeAllTunnels.test.ts
+index accc26e0601ffb7567b1e357f00e64e4ed0a0b51..ad91a82b2996a1e32c8f0ef5229af4a3f44b87db 100644
+--- a/packages/ssh/src/closeAllTunnels.test.ts
++++ b/packages/ssh/src/closeAllTunnels.test.ts
+@@ -100,2 +100,11 @@ it.effect("closing every tunnel leaves the remote servers running; ending the ap
+       assert.deepEqual(taken(), ["one launch", "one open", "two launch", "two open"]);
++
++      // A quit stops them before the scope ends, and only once.
++      yield* manager.stopAllServers;
++      assert.deepEqual(taken(), ["one close", "one stop", "two close", "two stop"]);
++      yield* manager.stopAllServers;
++      assert.deepEqual(taken(), []);
++
++      yield* connect;
++      assert.deepEqual(taken(), ["one launch", "one open", "two launch", "two open"]);
+     }).pipe(Effect.provide(layer), Effect.scoped);
+diff --git a/packages/ssh/src/tunnel.ts b/packages/ssh/src/tunnel.ts
+index 4c0b612263218285f26823e5389b29dbc7a00bf8..6dba784a3888807d8d540cfcf16a094953cfa23c 100644
+--- a/packages/ssh/src/tunnel.ts
++++ b/packages/ssh/src/tunnel.ts
+@@ -207,2 +207,4 @@ export interface SshEnvironmentManagerShape {
+   readonly closeAllTunnels: Effect.Effect<void>;
++  /** What the manager's scope finalizer does, for a quit that would outrun it. */
++  readonly stopAllServers: Effect.Effect<void>;
+   /**
+@@ -2656,2 +2658,3 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
+     closeAllTunnels: closeTunnelsOnly,
++    stopAllServers: closeAllTunnels,
+     markTunnelsUnverified,

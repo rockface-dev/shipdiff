@@ -1,0 +1,500 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 01:19:27 -0600
+Subject: [PATCH] Revert files keeps what only later commits changed
+
+Intent: after "Revert files too", files that commits had changed since the message went back with the agent's work, those of a merged branch too. Nothing said so, and the next commit made it final. Now a file that only commits changed since, and no discarded turn nor an agent in the background between two of them, stays as it is; the agent's own work goes back also when it was committed. A file that also changed while the agent worked goes back, and the question says so. Without the snapshots that tell the two apart, everything goes back as before.
+
+Limits: a merge while a turn runs counts as the turn's. What an agent in the background wrote and committed between two turns, or wrote after the last one, stays once it is committed. In a task folder's further repositories, and in submodules when the same rewind is asked twice, commits go back as before.
+
+Kind: temporary. Goes when upstream's restore leaves later commits alone.
+
+Upstream: none known.
+
+Check: apps/server/stories/RevertKeepsCommits.story.ts
+
+Fork-Patch: revert-keeps-commits.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/checkpointing/commitsSinceTurn.ts b/apps/server/src/checkpointing/commitsSinceTurn.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..9c2378f9129227f73fe2538f3706022f95aa665d
+--- /dev/null
++++ b/apps/server/src/checkpointing/commitsSinceTurn.ts
+@@ -0,0 +1,83 @@
++import { CheckpointRef } from "@t3tools/contracts/baseSchemas";
++import * as Effect from "effect/Effect";
++
++/** What a rewind leaves of the snapshot at a turn's end. Storage cleanup takes it with the thread. */
++export const turnEndRef = (checkpointRef: CheckpointRef) =>
++  CheckpointRef.make(`${checkpointRef}-end`);
++
++/**
++ * The paths that commits changed since a message, and neither its discarded turns nor anyone between
++ * them without a commit, such as those of a merge. A turn's own commits do not count, nor its work
++ * that the user committed. None when a snapshot is missing: the two cannot be told apart then.
++ */
++export const changedOnlyByCommits = Effect.fn("changedOnlyByCommits")(
++  function* <E>(input: {
++    readonly git: (args: ReadonlyArray<string>) => Effect.Effect<string, E>;
++    /** The folder as the message found it, or the checkpoint before that. */
++    readonly checkpointRef: CheckpointRef;
++    /** The commit the folder was on then. */
++    readonly head: string | undefined;
++    /** The discarded runs that started, in their order. */
++    readonly runOrdinals: ReadonlyArray<number>;
++  }) {
++    const none: ReadonlySet<string> = new Set();
++    const { git, checkpointRef, head, runOrdinals } = input;
++    if (head === undefined || runOrdinals.length === 0) return none;
++    const now = yield* git(["rev-parse", "--verify", "HEAD^{commit}"]);
++    if (now === head) return none;
++    const folder = checkpointRef.slice(0, checkpointRef.lastIndexOf("/"));
++    const refs = new Map(
++      (yield* git(["for-each-ref", "--format=%(refname) %(objectname)", folder]))
++        .split("\n")
++        .map((line) => {
++          const [name = "", commit = ""] = line.split(" ");
++          return [name, commit] as const;
++        }),
++    );
++    // Also the turns of an earlier rewind that left the files as they were. A number without the
++    // second name can be only the baseline of the run after it.
++    const later = [...refs.keys()].flatMap((name) => {
++      const ordinal = Number(/\/(\d+)-end$/.exec(name)?.[1] ?? 0);
++      return ordinal > runOrdinals[0]! ? [ordinal] : [];
++    });
++    const ordinals = [...new Set([...runOrdinals, ...later])].toSorted((a, b) => a - b);
++    const turns: Array<readonly [from: string, to: string]> = [];
++    const gaps: typeof turns = [];
++    let before: string = checkpointRef;
++    for (const ordinal of ordinals) {
++      const end = CheckpointRef.make(`${folder}/${ordinal}`);
++      // After a rewind, the next run's baseline takes the first name again.
++      const to = refs.get(turnEndRef(end)) ?? refs.get(end);
++      if (to === undefined) return none;
++      // Without the snapshot of its start, what was done before it counts as the turn's.
++      const start = refs.get(`${end}-start`) ?? before;
++      gaps.push([before, start]);
++      turns.push([start, to]);
++      before = to;
++    }
++    const changed = (from: string, to: string) =>
++      git([
++        ..."-c diff.relative=false diff-tree -r -z --name-only --no-renames".split(" "),
++        from,
++        to,
++        "--",
++        ".",
++      ]).pipe(Effect.map((paths) => paths.split("\0").filter(Boolean)));
++    const byTurns = new Set((yield* Effect.forEach(turns, (turn) => changed(...turn))).flat());
++    // An agent in the background works between two turns as well. What commits changed there does
++    // not count, unless it was then changed once more. A snapshot's first parent is the commit that
++    // the folder was on.
++    for (const [from, to] of gaps) {
++      if (from === to) continue;
++      const byCommits = new Set(yield* changed(`${from}^`, `${to}^`));
++      for (const path of yield* changed(`${to}^`, to)) byCommits.delete(path);
++      for (const path of yield* changed(from, to)) if (!byCommits.has(path)) byTurns.add(path);
++    }
++    return new Set((yield* changed(head, now)).filter((path) => !byTurns.has(path)));
++  },
++  Effect.catch((cause) =>
++    Effect.logWarning("Could not find what commits changed since the message", { cause }).pipe(
++      Effect.as<ReadonlySet<string>>(new Set()),
++    ),
++  ),
++);
+diff --git a/apps/server/src/checkpointing/restoreBeforeTurn.ts b/apps/server/src/checkpointing/restoreBeforeTurn.ts
+index 481caa823e76c2e29c856135ba71129d9a53cdab..092136963b475da9a2e614d41e9083b5b51661bf 100644
+--- a/apps/server/src/checkpointing/restoreBeforeTurn.ts
++++ b/apps/server/src/checkpointing/restoreBeforeTurn.ts
+@@ -19,2 +19,3 @@ import * as VcsDriver from "../vcs/VcsDriver.ts";
+ import type { ProjectionStoreV2Error } from "../orchestration-v2/ProjectionStore.ts";
++import { changedOnlyByCommits } from "./commitsSinceTurn.ts";
+ import { turnStartRef } from "./turnStart.ts";
+@@ -26,2 +27,4 @@ export interface BeforeTurn {
+   readonly runOrdinal?: number;
++  /** Every run that goes and started. */
++  readonly runOrdinals?: ReadonlyArray<number>;
+   /** The folder as it is now. Without one, it is captured here. */
+@@ -97,7 +100,10 @@ export const firstStart = Effect.fnUntraced(function* (
+   // A later run's snapshot would hold what this one's turn did.
+-  const run = runs.find(
+-    (one) =>
+-      one.startedAt !== null || turns.some((turn) => turn.runAttemptId === one.activeAttemptId),
+-  );
+-  return { startedAt, ...(run === undefined ? {} : { runOrdinal: run.ordinal }) };
++  const runOrdinals = runs
++    .filter(
++      (one) =>
++        one.startedAt !== null || turns.some((turn) => turn.runAttemptId === one.activeAttemptId),
++    )
++    .map((run) => run.ordinal);
++  const [runOrdinal] = runOrdinals;
++  return { startedAt, runOrdinals, ...(runOrdinal === undefined ? {} : { runOrdinal }) };
+ });
+@@ -168,3 +174,3 @@ const combine = Effect.fn("restoreBeforeTurn.combine")(function* (
+   { cwd, checkpointRef, excludePaths = [] }: Folder,
+-  startedAt: number,
++  { startedAt, runOrdinals = [] }: BeforeTurn,
+   currentCheckpointRef: CheckpointRef,
+@@ -234,5 +240,21 @@ const combine = Effect.fn("restoreBeforeTurn.combine")(function* (
+   const lookAtAll = (all: ReadonlyArray<Entry>) =>
+-    lookAt(new Set(all.flatMap(({ path }) => [path, ...foldersAbove(path)])));
++    lookAt(new Set(all.flatMap(({ path }) => [path, ...foldersAbove(path)]))).pipe(
++      Effect.map((found) => {
++        // What a path leads to through a link is not in this folder, and Git takes none of it.
++        const isBehindLink = (path: string) =>
++          foldersAbove(path).some((folder) => found.get(folder)?.isSymbolicLink());
++        return new Map([...found].map(([path, info]) => [path, isBehindLink(path) ? null : info]));
++      }),
++    );
+   const stats = yield* lookAtAll(entries);
+   let kept = untouchedByTurn(entries, stats, capturedAt, startedAt);
++  const head = parents[0];
++  const committed = yield* changedOnlyByCommits({ git, checkpointRef, head, runOrdinals });
++  const untouched = new Set(kept);
++  // Not a submodule, which has commits of its own.
++  const isFolder = ({ path, mode }: Entry) =>
++    mode === "160000" || stats.get(path)?.isDirectory() === true;
++  kept = entries.filter(
++    (entry) => untouched.has(entry) || (committed.has(entry.path) && !isFolder(entry)),
++  );
+   const isIgnoreFile = ({ path }: Pick<Entry, "path">) => /(?:^|\/)\.gitignore$/i.test(path);
+@@ -345,3 +367,6 @@ const combine = Effect.fn("restoreBeforeTurn.combine")(function* (
+   const fromDisk = (entry: Entry) =>
+-    !isListed(entry.blob) && !(isListed(entry.blobBefore) && listed.has(inode(entry)));
++    // A commit deleted it, or put a link where its folder was.
++    stats.get(entry.path) !== null &&
++    !isListed(entry.blob) &&
++    !(isListed(entry.blobBefore) && listed.has(inode(entry)));
+   const identity = {
+@@ -431,3 +456,3 @@ const combineAll = Effect.fn("restoreBeforeTurn.combineAll")(function* (
+   root: Folder,
+-  startedAt: number,
++  beforeTurn: BeforeTurn,
+   currentCheckpointRef: CheckpointRef,
+@@ -442,3 +467,3 @@ const combineAll = Effect.fn("restoreBeforeTurn.combineAll")(function* (
+     const attempt = (withHidden: boolean) =>
+-      combine(driver, folder, startedAt, currentCheckpointRef, withHidden);
++      combine(driver, folder, beforeTurn, currentCheckpointRef, withHidden);
+     const commit = yield* attempt(true).pipe(
+@@ -523,4 +548,3 @@ export const restoreBeforeTurn = Effect.fn("restoreBeforeTurn")(function* (
+   // By a name of its own, since the restore asks it what Git cannot read now, in submodules too.
+-  const { startedAt, currentCheckpointRef: current = CheckpointRef.make(`${ref}-now`) } =
+-    beforeTurn;
++  const { currentCheckpointRef: current = CheckpointRef.make(`${ref}-now`) } = beforeTurn;
+   const none: DecidedSubmodules = new Map();
+@@ -534,3 +558,3 @@ export const restoreBeforeTurn = Effect.fn("restoreBeforeTurn")(function* (
+     }
+-    return yield* combineAll(driver, { ...input, checkpointRef }, startedAt, current, ref);
++    return yield* combineAll(driver, { ...input, checkpointRef }, beforeTurn, current, ref);
+   }).pipe(
+diff --git a/apps/server/src/orchestration-v2/CheckpointService.ts b/apps/server/src/orchestration-v2/CheckpointService.ts
+index 0af386929aa24524abbbfddc90ea2a42ba424778..297ff0e15200b2f067e791bc09e87f42da834bd5 100644
+--- a/apps/server/src/orchestration-v2/CheckpointService.ts
++++ b/apps/server/src/orchestration-v2/CheckpointService.ts
+@@ -39,2 +39,3 @@ import type { CheckpointStoreError } from "../checkpointing/Errors.ts";
+ import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
++import { turnEndRef } from "../checkpointing/commitsSinceTurn.ts";
+ import type { BeforeTurn } from "../checkpointing/restoreBeforeTurn.ts";
+@@ -1689,2 +1690,12 @@ export const layer: Layer.Layer<
+           );
++          // The same rewind can be asked again, and then has to know what these turns changed.
++          yield* Effect.forEach(input.checkpoints, ({ ref }) =>
++            checkpointStore
++              .copyCheckpointRef({
++                cwd: input.scope.cwd,
++                fromCheckpointRef: ref,
++                toCheckpointRef: turnEndRef(ref),
++              })
++              .pipe(Effect.ignore({ log: true })),
++          );
+           yield* checkpointStore.deleteCheckpointRefs({
+diff --git a/apps/server/src/storageCleanup.test.ts b/apps/server/src/storageCleanup.test.ts
+index 36e8872fe2b1edd57e0982661e656021018eaa4d..afce8b36d69374e95a14090b59d1b676e0a67697 100644
+--- a/apps/server/src/storageCleanup.test.ts
++++ b/apps/server/src/storageCleanup.test.ts
+@@ -43,2 +43,3 @@ import type { TerminalSummary } from "@t3tools/contracts/terminal";
+ import * as HostProcess from "@t3tools/shared/HostProcess";
++import { turnEndRef } from "./checkpointing/commitsSinceTurn.ts";
+ import * as ServerConfig from "./config.ts";
+@@ -858,2 +859,3 @@ const checkpointCleanupFixture = Effect.fn("test.checkpointCleanupFixture")(func
+           `${yield* checkpointRefForScopeOrdinal({ scopeId, ordinalWithinScope: 3 })}-refused-start`,
++          turnEndRef(yield* checkpointRefForScopeOrdinal({ scopeId, ordinalWithinScope: 4 })),
+           legacyCheckpointRef(id, 0),
+diff --git a/apps/server/src/storageCleanup.ts b/apps/server/src/storageCleanup.ts
+index da36169fa3734a32092e4528cda44cf5f991d47e..8312dfcd5fe761eb0a9eee54b1e401aa338d1d35 100644
+--- a/apps/server/src/storageCleanup.ts
++++ b/apps/server/src/storageCleanup.ts
+@@ -3244,3 +3244,3 @@ const make = Effect.gen(function* () {
+               (scopeIdByPrefix.has(ref.slice(0, ordinalStart)) &&
+-                /^[1-9]\d*-(?:refused-)?start$/.test(ref.slice(ordinalStart))))
++                /^[1-9]\d*-(?:end|(?:refused-)?start)$/.test(ref.slice(ordinalStart))))
+           );
+diff --git a/apps/server/stories/RevertKeepsCommits.story.ts b/apps/server/stories/RevertKeepsCommits.story.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..85b784f9dfb0c6e5ce81352baf76c99b82cf659f
+--- /dev/null
++++ b/apps/server/stories/RevertKeepsCommits.story.ts
+@@ -0,0 +1,249 @@
++// oxlint-disable effecttsgo/node-builtin-import -- A story's steps are not effects.
++import * as NodeChildProcess from "node:child_process";
++import * as NodeFS from "node:fs";
++
++import * as NodeServices from "@effect/platform-node/NodeServices";
++import { assert, describe, it } from "@effect/vitest";
++import type { ThreadId } from "@t3tools/contracts/baseSchemas";
++import * as Effect from "effect/Effect";
++import * as FileSystem from "effect/FileSystem";
++
++import { Provider, Story, Thread } from "../testkit/story/Story.ts";
++
++// The story's clock is behind the files' times, so no file stays for being older than the turn.
++const story = Story.make({ name: "revert-keeps-commits" });
++
++const lines = (first: string, last: string) => `${first}\n${"same\n".repeat(20)}${last}\n`;
++
++const start = {
++  "both.txt": lines("start", "start"),
++  "changed.txt": "start\n",
++  "deleted.txt": "start\n",
++  "elsewhere/inside.txt": "start\n",
++  "folder/inside.txt": "start\n",
++  "own.txt": "start\n",
++};
++
++/** What the merged branch did, beside its line in `both.txt`. */
++const merged = { "added/new.txt": "theirs\n", "changed.txt": "theirs\n", link: "-> changed.txt" };
++
++/** A thread after its first turn, in a repository where somebody else has a branch to merge. */
++const afterFirstTurn = Effect.fnUntraced(function* (t1: ThreadId) {
++  const fs = yield* FileSystem.FileSystem;
++  const worktreePath = yield* fs.realPath(
++    yield* fs.makeTempDirectoryScoped({ prefix: "revert-keeps-commits-" }),
++  );
++  const at = (file: string) => `${worktreePath}/${file}`;
++  const identity = ["-c", "user.name=Test", "-c", "user.email=test@example.test"];
++  const git = (...args: ReadonlyArray<string>) =>
++    NodeChildProcess.execFileSync("git", ["-C", worktreePath, ...identity, ...args], {
++      encoding: "utf8",
++    });
++  const put = (files: Record<string, string>) => {
++    for (const [file, text] of Object.entries(files)) {
++      NodeFS.mkdirSync(at(file).slice(0, at(file).lastIndexOf("/")), { recursive: true });
++      NodeFS.writeFileSync(at(file), text);
++    }
++  };
++  const commit = (message: string) => {
++    git("add", "--all");
++    git("commit", "-m", message);
++  };
++  git("init", "-b", "main");
++  put(start);
++  commit("initial");
++  git("switch", "-c", "theirs");
++  put({
++    "added/new.txt": "theirs\n",
++    "both.txt": lines("start", "theirs"),
++    "changed.txt": "theirs\n",
++  });
++  NodeFS.symlinkSync("changed.txt", at("link"));
++  NodeFS.rmSync(at("deleted.txt"));
++  commit("theirs");
++  git("switch", "main");
++  git("switch", "-c", "links");
++  NodeFS.rmSync(at("folder"), { recursive: true });
++  NodeFS.symlinkSync("elsewhere", at("folder"));
++  commit("a link where a folder was");
++  git("switch", "main");
++
++  const doing = (what: () => void) => Story.projection(t1, what);
++  const turn = (text: string, files: Record<string, string>) => [
++    Story.advance("1 minute"),
++    Story.when(Thread.send(t1, text)),
++    ...Story.turnStarts(t1, text),
++    doing(() => put(files)),
++    Story.emit(Provider.turnCompleted(t1)),
++  ];
++  return {
++    at,
++    git,
++    doing,
++    turn,
++    commit: (message: string) => doing(() => commit(message)),
++    put: (files: Record<string, string>) => doing(() => put(files)),
++    merge: (branch = "theirs") => doing(() => git("merge", "--no-edit", branch)),
++    first: [
++      Story.when(Thread.create(t1, { worktreePath })),
++      ...turn("one", { "first.txt": "turn 1\n" }),
++    ],
++    rewind: (options?: { readonly restoreFiles: boolean }, to = 1) => [
++      Story.when(Thread.rollback(t1, to, options)),
++      Story.call(Provider.rollbackThread, { threadId: t1 }),
++      Story.succeed(Provider.rollbackThread),
++    ],
++    /** Asked again, as from a device that still shows the message, or after a restart. */
++    again: [Story.advance("1 minute"), Story.when(Thread.rollback(t1, 1))],
++    holds: (
++      expected: Record<string, string>,
++      first: Record<string, string> = { "first.txt": "turn 1\n" },
++    ) =>
++      doing(() => {
++        const names = git("ls-files", "-z", "--cached", "--others", "--deduplicate").split("\0");
++        const found = names.flatMap((name) => {
++          const info = name && NodeFS.lstatSync(at(name), { throwIfNoEntry: false });
++          if (!info) return [];
++          return info.isSymbolicLink()
++            ? [[name, `-> ${NodeFS.readlinkSync(at(name))}`]]
++            : [[name, NodeFS.readFileSync(at(name), "utf8")]];
++        });
++        assert.deepEqual(Object.fromEntries(found), { ...first, ...expected });
++      }),
++  };
++});
++
++const { "deleted.txt": _, ...startWithoutDeleted } = start;
++const afterMerge = { ...startWithoutDeleted, ...merged };
++const onlyMerged = { ...afterMerge, "both.txt": lines("start", "theirs") };
++
++describe("Spec: commits made since the message", () => {
++  it.effect.each([true, false])(
++    "what only they changed stays, and the agent's work goes also when it was committed (%s)",
++    (withFiles) =>
++      Effect.gen(function* () {
++        const t1 = Thread.ref(`commits-stay-${withFiles}`);
++        const { at, git, first, turn, doing, commit, merge, rewind, again, holds } =
++          yield* afterFirstTurn(t1);
++        let head = "";
++        yield* story(
++          ...first,
++          ...turn("two", { "both.txt": lines("turn 2", "start"), "agent.txt": "turn 2\n" }),
++          commit("the agent's work"),
++          merge(),
++          doing(() => NodeFS.writeFileSync(at("own.txt"), "mine\n")),
++          commit("mine"),
++          doing(() => {
++            head = git("rev-parse", "HEAD");
++          }),
++          // The chat alone first, which leaves every file.
++          ...rewind({ restoreFiles: withFiles }),
++          ...(withFiles ? [] : [Story.when(Thread.rollback(t1, 1))]),
++          // Both changed this one, and it goes back as a whole.
++          holds({ ...afterMerge, "own.txt": "mine\n" }),
++          ...again,
++          holds({ ...afterMerge, "own.txt": "mine\n" }),
++          doing(() => {
++            assert.equal(git("rev-parse", "HEAD"), head);
++            // So the next commit takes back the agent's work and nothing else.
++            assert.deepEqual(git("diff", "HEAD", "--name-status").trim().split("\n"), [
++              "D\tagent.txt",
++              "M\tboth.txt",
++            ]);
++          }),
++        );
++      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
++  );
++
++  it.effect("a merge between two of the discarded turns stays", () =>
++    Effect.gen(function* () {
++      const t1 = Thread.ref("commits-stay-between");
++      const { first, turn, merge, rewind, again, holds } = yield* afterFirstTurn(t1);
++      yield* story(
++        ...first,
++        ...turn("two", { "agent.txt": "turn 2\n" }),
++        merge(),
++        ...turn("three", { "own.txt": "turn 3\n" }),
++        ...rewind(),
++        holds(onlyMerged),
++        ...again,
++        holds(onlyMerged),
++      );
++    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
++  );
++
++  it.effect("what an agent in the background did between two turns goes, not a merge there", () =>
++    Effect.gen(function* () {
++      const t1 = Thread.ref("commits-background");
++      const { first, turn, put, commit, merge, rewind, again, holds } = yield* afterFirstTurn(t1);
++      const expected = { ...onlyMerged, "changed.txt": "start\n" };
++      yield* story(
++        ...first,
++        ...turn("two", { "agent.txt": "turn 2\n" }),
++        put({ "background.txt": "background\n", "own.txt": "background\n" }),
++        merge(),
++        put({ "changed.txt": "background, over the merge\n" }),
++        ...turn("three", { "agent.txt": "turn 3\n" }),
++        commit("all of the agents' work"),
++        ...rewind(),
++        holds(expected),
++        ...again,
++        holds(expected),
++      );
++    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
++  );
++
++  it.effect("a merge after an earlier rewind stays, though its turn's number is used again", () =>
++    Effect.gen(function* () {
++      const t1 = Thread.ref("commits-after-rewind");
++      const { first, turn, merge, rewind, holds } = yield* afterFirstTurn(t1);
++      yield* story(
++        ...first,
++        ...turn("two", { "agent.txt": "turn 2\n" }),
++        ...rewind(),
++        merge(),
++        ...turn("three", { "own.txt": "turn 3\n" }),
++        ...rewind({ restoreFiles: true }, 0),
++        holds(onlyMerged, {}),
++      );
++    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
++  );
++
++  it.effect("a link that a merge put where a folder was stays", () =>
++    Effect.gen(function* () {
++      const t1 = Thread.ref("commits-link");
++      const { first, turn, merge, rewind, again, holds } = yield* afterFirstTurn(t1);
++      const { "folder/inside.txt": _, ...others } = start;
++      const linked = { ...others, folder: "-> elsewhere" };
++      yield* story(
++        ...first,
++        ...turn("two", { "agent.txt": "turn 2\n", "own.txt": "turn 2\n" }),
++        merge("links"),
++        ...rewind(),
++        holds(linked),
++        ...again,
++        holds(linked),
++      );
++    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
++  );
++
++  it.effect("without the snapshot of a turn's end, everything goes back as before", () =>
++    Effect.gen(function* () {
++      const t1 = Thread.ref("commits-without-snapshot");
++      const { git, first, turn, doing, merge, rewind, holds } = yield* afterFirstTurn(t1);
++      yield* story(
++        ...first,
++        ...turn("two", { "agent.txt": "turn 2\n" }),
++        merge(),
++        doing(() => {
++          const refs = git("for-each-ref", "--format=%(refname)").split("\n");
++          const end = refs.find((ref) => ref.endsWith("/ordinal/2"));
++          assert.isDefined(end);
++          git("update-ref", "-d", end!);
++        }),
++        ...rewind(),
++        holds(start),
++      );
++    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
++  );
++});
+diff --git a/apps/web/src/components/chat/ChatOverlayHosts.tsx b/apps/web/src/components/chat/ChatOverlayHosts.tsx
+index 9dc3b0d7319cbd69a5efb89a92acfde888f911b9..a61572b2f22080b20faceb6d35aa1e21ebd47ccc 100644
+--- a/apps/web/src/components/chat/ChatOverlayHosts.tsx
++++ b/apps/web/src/components/chat/ChatOverlayHosts.tsx
+@@ -275,3 +275,4 @@ export function RevertConfirmHost(props: {
+                 composer. “Revert files too” also undoes your own edits since this message. Earlier
+-                ones usually stay.
++                ones usually stay. So do changes from later commits, except in files that also
++                changed while the agent worked.
+               </T>

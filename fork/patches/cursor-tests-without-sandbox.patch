@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 04:19:52 -0600
+Subject: [PATCH] cursor tests: the live tests run where no command sandbox is
+
+Intent: five live tests of Cursor's agent ask for its command sandbox, though none of them runs a command. The sandbox needs user namespaces; a container that refuses those, ours among them, gets "sandboxing is not supported in this environment" and four red tests. Upstream leaves the sandbox choice out of three tests beside them for that reason; here the helper they share does it. What they check (connections, web tools, the goal, images) is unchanged, and the sandbox choice itself stays checked by "maps runtime modes to the SDK sandbox, auto-review and approval controls".
+
+Kind: temporary. Goes when upstream's helper makes no sandbox choice.
+
+Upstream: none known.
+
+Check: packages/provider-cursor/src/server/adapter.test.ts
+
+Fork-Patch: cursor-tests-without-sandbox.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/packages/provider-cursor/src/server/adapter.test.ts b/packages/provider-cursor/src/server/adapter.test.ts
+index 4600d425f9f764bea56fbbcd0a8c8d0d527252fa..ddf268293380095c8dce1b46cf7b5d12d54aa110 100644
+--- a/packages/provider-cursor/src/server/adapter.test.ts
++++ b/packages/provider-cursor/src/server/adapter.test.ts
+@@ -4293,6 +4293,11 @@ describe("CursorAdapter", () => {
+ });
+ 
+-const liveAgentOptions = (model: string, cwd: string, threadId: string, runtimeMode: RuntimeMode) =>
+-  makeCursorAgentOptions({
++const liveAgentOptions = (
++  model: string,
++  cwd: string,
++  threadId: string,
++  runtimeMode: RuntimeMode,
++) => {
++  const options = makeCursorAgentOptions({
+     apiKey: "synthetic-cursor-api-key",
+     modelSelection: { instanceId: CURSOR_INSTANCE, model },
+@@ -4301,4 +4306,8 @@ const liveAgentOptions = (model: string, cwd: string, threadId: string, runtimeM
+     platform: "linux",
+   });
++  // No sandbox choice: these runs execute no command, and a container may offer no sandbox.
++  const { sandboxOptions: _, ...local } = options.local ?? {};
++  return { ...options, local };
++};
+ 
+ const liveCursorEnv = Effect.fn("CursorTest.liveEnv")(function* (prefix: string) {

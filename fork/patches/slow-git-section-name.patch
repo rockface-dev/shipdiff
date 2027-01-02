@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 07:32:13 +0000
+Subject: [PATCH] fix(git): read a section name with a long run of whitespace
+ at once
+
+Intent: A repository's submodule can have a name with thousands of tabs in it, and Git copies that name into the config. The server then stood still for seconds to minutes when it looked whether the repository is bare. Now it reads such a config at once.
+
+Kind: temporary. Goes when upstream reads the section header without trying every tab as its end.
+
+Upstream: none known.
+
+Check: packages/shared/src/git.longSectionName.test.ts
+
+Fork-Patch: slow-git-section-name.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/packages/shared/src/git.longSectionName.test.ts b/packages/shared/src/git.longSectionName.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..b9423e7a9d0930abeeed487d34fd61e8e7692031
+--- /dev/null
++++ b/packages/shared/src/git.longSectionName.test.ts
+@@ -0,0 +1,15 @@
++import { expect, it } from "vite-plus/test";
++
++import { isBareGitConfig } from "./git.ts";
++
++// Git copies a submodule's name into the config as it is. Long enough that trying the header's
++// end from every tab would not finish.
++it("reads past a section name with a long run of whitespace", () => {
++  const section = `[submodule "a${"\t".repeat(1_000_000)}b"]\n\tactive = true\n`;
++  expect(isBareGitConfig(`${section}[core]\n\tbare = true\n`)).toBe(true);
++  expect(isBareGitConfig(`${section}\tbare = true\n`)).toBe(false);
++});
++
++it("ignores whitespace around a section name", () => {
++  expect(isBareGitConfig("[ \tCore ] bare = true\n")).toBe(true);
++});
+diff --git a/packages/shared/src/git.ts b/packages/shared/src/git.ts
+index 1fb8c5f8d2ac08e6d7070338f47dc3d0ba4f0589..315d2194d81a5c23da5f454d94c2b21a422cb36e 100644
+--- a/packages/shared/src/git.ts
++++ b/packages/shared/src/git.ts
+@@ -375,5 +375,5 @@ export function isBareGitConfig(configText: string): boolean {
+     // Git accepts the first setting on the section header's own line.
+-    const header = /^\[\s*([^\]]*?)\s*\](.*)$/s.exec(line);
++    const header = /^\[([^\]]*)\](.*)$/s.exec(line);
+     if (header !== null) {
+-      inCore = header[1]!.toLowerCase() === "core";
++      inCore = header[1]!.trim().toLowerCase() === "core";
+       line = header[2]!.trim();

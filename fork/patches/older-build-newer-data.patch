@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 13:27:58 -0600
+Subject: [PATCH] server: an older version says why it refuses newer data, and
+ what helps
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Intent: someone who goes back to an older version meets "does not support database migration 179_…", which says to start the newer version again or to update. Say first what a person going back wants to know: a newer version has changed the data, nothing was lost, and a copy from before the update can be put back, with the address of the guide that says how. The number of the step stands last, for a report. The section of the guide is written by fork/apply.ts (GO_BACK_GUIDE). Only for a database that is ahead of this build; a history that diverged below its newest step keeps upstream's text.
+
+Kind: temporary. Drop it when upstream's own refusal also says that the database was left as it is and that a copy from before the update can be put back.
+
+Upstream: none known.
+
+Check: apps/server/src/persistence/Migrations.newerData.test.ts: the refusal begins with what happened, and names the copy, the guide and the step. In a VM: a service on an older release refuses the data of a newer one with this text in its log.
+Fork-Patch: older-build-newer-data.patch
+
+diff --git a/apps/server/src/persistence/Migrations.newerData.test.ts b/apps/server/src/persistence/Migrations.newerData.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..ac990dc2bf44a21872b5bd4744935e5162d9d068
+--- /dev/null
++++ b/apps/server/src/persistence/Migrations.newerData.test.ts
+@@ -0,0 +1,24 @@
++import { assert, it } from "@effect/vitest";
++import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
++import * as Effect from "effect/Effect";
++import * as SqlClient from "effect/sql/SqlClient";
++
++import { BUILD_MIGRATION_HEAD, runMigrations } from "./Migrations.ts";
++
++it.effect("says what helps when a newer version has upgraded the data", () =>
++  Effect.gen(function* () {
++    const sql = yield* SqlClient.SqlClient;
++    const newer = BUILD_MIGRATION_HEAD + 1;
++    yield* runMigrations();
++    yield* sql`
++      INSERT INTO effect_sql_migrations (migration_id, name) VALUES (${newer}, 'NewerV2Migration')
++    `;
++
++    const failure = yield* Effect.flip(runMigrations());
++    assert.equal(failure._tag, "MigrationError");
++    assert.match(failure.message, /^A newer version .* Nothing was lost/);
++    assert.include(failure.message, "put back a copy of the data from before the update");
++    assert.include(failure.message, "/docs/user/updating.md#go-back-to-the-version-before ");
++    assert.include(failure.message, `${newer}_NewerV2Migration`);
++  }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
++);
+diff --git a/apps/server/src/persistence/Migrations.ts b/apps/server/src/persistence/Migrations.ts
+index d235380c08bec2c4506b0968511442364e05968d..8b77a79a25d6cf01679c55f785fe9b01aae718df 100644
+--- a/apps/server/src/persistence/Migrations.ts
++++ b/apps/server/src/persistence/Migrations.ts
+@@ -1 +1,2 @@
++import { updatingTroubleshootingUrl } from "@t3tools/contracts/server";
+ import * as HostProcess from "@t3tools/shared/HostProcess";
+@@ -645,2 +646,7 @@ export function checkMigrationHistory(
+   );
++  if (unknown && unknown.id > BUILD_MIGRATION_HEAD) {
++    return {
++      reason: `A newer version of T3 Code has changed your data, and this older version cannot use it. Nothing was lost: the data was left as it is. Start the newer version again, or update this one. To stay on this version, put back a copy of the data from before the update. How to do that: ${updatingTroubleshootingUrl("go-back-to-the-version-before")} (For a report: the data is at step ${unknown.id}_${unknown.name}, this version knows the steps up to ${BUILD_MIGRATION_HEAD}.)`,
++    };
++  }
+   if (unknown) {
+diff --git a/packages/contracts/src/server.ts b/packages/contracts/src/server.ts
+index 67ea9f892d2a2039ffe99c3de1e693a19443e57c..71533b7c32aeb7b5a0828eaf546c1b04bbf2e91f 100644
+--- a/packages/contracts/src/server.ts
++++ b/packages/contracts/src/server.ts
+@@ -1865,3 +1865,6 @@ export type ServerSelfUpdateProgressEvent = typeof ServerSelfUpdateProgressEvent
+ /** Sections of docs/user/updating.md (GitHub heading anchors). */
+-const UPDATING_TROUBLESHOOTING_SECTIONS = ["update-refused-old-service-launcher"] as const;
++const UPDATING_TROUBLESHOOTING_SECTIONS = [
++  "update-refused-old-service-launcher",
++  "go-back-to-the-version-before",
++] as const;
+ export type UpdatingTroubleshootingSection = (typeof UPDATING_TROUBLESHOOTING_SECTIONS)[number];

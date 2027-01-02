@@ -1,0 +1,270 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 21:37:25 -0600
+Subject: [PATCH] "shipdiff up --lan" says when the running T3 Code stays
+ closed to the network
+
+Intent: On a computer without systemd's user services, with T3 Code running in a terminal, "t3 up --lan" ended with "Local network: on" and "Run t3 pair". "t3 pair" then said that only this machine can reach it, and to run "t3 up". The port was closed all the time: the choice is written for the service, and the running server never reads it. "t3 up" and "t3 status" now say that the local network is off for now, and "t3 up" says what opens it: stop the one that runs, then run "t3 serve --lan". It speaks of the local network only: with T3 Connect on, the line about signing in on the other device stays. Where a background service is installed it says that the service takes over after that.
+
+Kind: temporary. Goes when upstream reads what the running server listens on.
+
+Upstream: none known.
+
+Check: apps/server/src/cli/upBesideClosedServer.test.ts
+Fork-Patch: up-lan-says-closed.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/cli/closedServer.ts b/apps/server/src/cli/closedServer.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..48b46df39d31673592e129702a8b82b67764e02c
+--- /dev/null
++++ b/apps/server/src/cli/closedServer.ts
+@@ -0,0 +1,33 @@
++import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
++import * as Effect from "effect/Effect";
++import * as Option from "effect/Option";
++
++import * as ServerConfig from "../config.ts";
++import { readLiveServerRuntimeState } from "../serverRuntimeState.ts";
++import { resolveHostCliHint } from "./invocation.ts";
++
++/**
++ * Whether a server of this T3 home runs outside the service and listens on this machine only.
++ * Nothing that is written to service.env reaches it: that file is the service's.
++ */
++export const closedToNetwork = Effect.gen(function* () {
++  const { serverRuntimeStatePath } = yield* ServerConfig.ServerConfig;
++  const running = Option.getOrUndefined(yield* readLiveServerRuntimeState(serverRuntimeStatePath));
++  return (
++    running !== undefined &&
++    running.serviceManaged !== true &&
++    isLocalLoopbackHost(running.host ?? "localhost")
++  );
++});
++
++/** What opens the local network then. `t3 pair` would only send the person back to `t3 up`. */
++export const formatClosedServer = Effect.fn("cli.up.format_closed_server")(function* (
++  baseDir: Option.Option<string>,
++  serviceInstalled: boolean,
++) {
++  const stop =
++    "T3 Code already runs on this machine, closed to your local network. To open it there, stop it (Ctrl+C in its terminal, or quit the app)";
++  if (serviceInstalled) return `${stop}. The background service then takes its place.`;
++  const serve = yield* resolveHostCliHint("serve", baseDir, ["--lan"]);
++  return `${stop}, then run \`${serve}\`.`;
++});
+diff --git a/apps/server/src/cli/up.ts b/apps/server/src/cli/up.ts
+index c7c8dcbe4264a036f4a6b4b78dbec2c4ff05b70b..a8519f45e27d386cdac6f515111f045493b57924 100644
+--- a/apps/server/src/cli/up.ts
++++ b/apps/server/src/cli/up.ts
+@@ -24,2 +24,3 @@ import * as ManagedLimits from "../policy/managedLimits.ts";
+ import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
++import { closedToNetwork, formatClosedServer } from "./closedServer.ts";
+ import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
+@@ -70,2 +71,4 @@ interface Setup {
+   readonly host: string | undefined;
++  /** The server that runs now, outside the service, listens on this machine only. */
++  readonly closed: boolean;
+ }
+@@ -113,2 +116,3 @@ const readSetup = Effect.fn("cli.up.read_setup")(function* () {
+     host: entries.T3CODE_HOST,
++    closed: yield* closedToNetwork,
+   } satisfies Setup;
+@@ -206,9 +210,11 @@ const formatSetup = (setup: Setup, hints: Hints) => {
+         ? `overridden · T3CODE_HOST=${setup.host}`
+-        : setup.lanFromOldDefault
+-          ? "on · kept from an older install"
+-          : setup.lan
+-            ? "on · pairing code only"
+-            : setup.connect
+-              ? "T3 Connect devices only"
+-              : "off",
++        : setup.lan && setup.closed
++          ? "off for now: the running T3 Code only listens on this machine"
++          : setup.lanFromOldDefault
++            ? "on · kept from an older install"
++            : setup.lan
++              ? "on · pairing code only"
++              : setup.connect
++                ? "T3 Connect devices only"
++                : "off",
+     ],
+@@ -216,6 +222,6 @@ const formatSetup = (setup: Setup, hints: Hints) => {
+   const notes = [
+-    ...(setup.host === undefined && setup.lan
++    ...(setup.host === undefined && setup.lan && !setup.closed
+       ? ["Anyone on your LAN or tailnet can reach the port. A pairing code is the only lock."]
+       : []),
+-    ...(setup.lanFromOldDefault
++    ...(setup.lanFromOldDefault && !setup.closed
+       ? [`Older installs keep LAN access on. Turn it off: \`${hints.upNoLan}\`.`]
+@@ -229,3 +235,8 @@ const formatSetup = (setup: Setup, hints: Hints) => {
+ 
+-const formatNextSteps = (routes: Routes, serviceInstalled: boolean, hints: Hints) =>
++const formatNextSteps = (
++  routes: Routes,
++  serviceInstalled: boolean,
++  hints: Hints,
++  openLan = `Run \`${hints.pair}\`. Use the code on your other device.`,
++) =>
+   [
+@@ -234,3 +245,3 @@ const formatNextSteps = (routes: Routes, serviceInstalled: boolean, hints: Hints
+       : []),
+-    ...(routes.lan ? [`Run \`${hints.pair}\`. Use the code on your other device.`] : []),
++    ...(routes.lan ? [openLan] : []),
+     ...(routes.connect || routes.lan
+@@ -501,2 +512,3 @@ const setUp = Effect.fn("cli.up")(function* (flags: {
+       hints,
++      after.closed ? yield* formatClosedServer(flags.baseDir, after.service.installed) : undefined,
+     )}`,
+diff --git a/apps/server/src/cli/upBesideClosedServer.test.ts b/apps/server/src/cli/upBesideClosedServer.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..9452d917e2c4d3880786ddd19fb9f96f941a0c5e
+--- /dev/null
++++ b/apps/server/src/cli/upBesideClosedServer.test.ts
+@@ -0,0 +1,145 @@
++import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
++import * as NodeServices from "@effect/platform-node/NodeServices";
++import { expect, it } from "@effect/vitest";
++import * as HostProcess from "@t3tools/shared/HostProcess";
++import * as NetService from "@t3tools/shared/Net";
++import * as ConfigProvider from "effect/ConfigProvider";
++import * as Effect from "effect/Effect";
++import * as FileSystem from "effect/FileSystem";
++import * as FetchHttpClient from "effect/http/FetchHttpClient";
++import * as Layer from "effect/Layer";
++import * as Option from "effect/Option";
++import * as TestConsole from "effect/testing/TestConsole";
++import * as Command from "effect/cli/Command";
++
++import packageJson from "../../package.json" with { type: "json" };
++import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
++import * as BootService from "../cloud/bootService.ts";
++import * as CliState from "../cloud/CliState.ts";
++import * as ServerConfig from "../config.ts";
++import {
++  makePersistedServerRuntimeState,
++  persistServerRuntimeState,
++} from "../serverRuntimeState.ts";
++import { resolveCliAuthConfig } from "./config.ts";
++import { statusCommand, upCommand, UpConnectHooks } from "./up.ts";
++
++const withoutServiceManager = BootService.BootService.of({
++  status: Effect.succeed({
++    supported: false,
++    installed: false,
++    current: false,
++    unitPath: "/units/t3code.service",
++    logPath: "/state/logs/boot-service.log",
++  }),
++  withStopped: (operation) => operation,
++  restart: Effect.succeed("skipped"),
++  install: () => Effect.die("no service manager"),
++  uninstall: Effect.succeed(false),
++});
++
++const withConnect = {
++  hasCloudPublicConfig: true,
++  linkEnvironmentForConnect: () => Effect.die("already linked"),
++  disconnectCloud: () => Effect.die("nobody turns it off"),
++};
++// A fork may say here where to sign in.
++const SIGN_IN = "sign in to T3 Connect with the same account.";
++const CLOSED = "off for now: the running T3 Code only listens on this machine";
++
++/** Runs the commands one after the other, in a home where this process stands in for the server. */
++const printedBeside = Effect.fn("printedBeside")(function* (input: {
++  readonly host: string | undefined | null;
++  readonly connect?: boolean;
++  readonly service?: BootService.BootService["Service"];
++  readonly run: ReadonlyArray<readonly ["up" | "status", ...ReadonlyArray<string>]>;
++}) {
++  const fs = yield* FileSystem.FileSystem;
++  const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-up-closed-" });
++  const env = ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} }));
++  if (input.host !== null) {
++    yield* persistServerRuntimeState({
++      path: `${baseDir}/userdata/server-runtime.json`,
++      state: yield* makePersistedServerRuntimeState({
++        config: { host: input.host, devUrl: undefined },
++        port: 3773,
++      }),
++    });
++  }
++  if (input.connect) {
++    const config = yield* resolveCliAuthConfig({ baseDir: Option.some(baseDir) }, Option.none());
++    yield* CliState.setCliDesiredCloudLink(true, "managed").pipe(
++      Effect.provide(ServerSecretStore.layer.pipe(Layer.provide(ServerConfig.layer(config)))),
++    );
++  }
++  const version = { version: packageJson.version };
++  return yield* Effect.forEach(input.run, ([name, ...rest]) => {
++    const args = ["--base-dir", baseDir, ...rest];
++    return name === "up"
++      ? Command.runWith(upCommand, version)(args)
++      : Command.runWith(statusCommand, version)(args);
++  }).pipe(
++    Effect.andThen(TestConsole.logLines),
++    Effect.map((lines) => ({ baseDir, printed: lines.map(String).join("\n") })),
++    Effect.provideService(BootService.BootService, input.service ?? withoutServiceManager),
++    (run) => (input.connect ? run.pipe(Effect.provideService(UpConnectHooks, withConnect)) : run),
++    Effect.provideService(HostProcess.Environment, {}),
++    Effect.provide(Layer.merge(env, Layer.fresh(TestConsole.layer))),
++  );
++});
++
++it.layer(
++  Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer, FetchHttpClient.layer),
++)("beside a server in another terminal", (it) => {
++  it.effect.each([
++    { label: "one that listens on this machine only", host: undefined, closed: true },
++    { label: "one that the local network reaches", host: "0.0.0.0", closed: false },
++    { label: "none", host: null, closed: false },
++  ])("t3 up --lan and t3 status say what is true: $label", ({ host, closed }) =>
++    Effect.gen(function* () {
++      const { baseDir, printed } = yield* printedBeside({
++        host,
++        run: [["up", "--lan"], ["status"]],
++      });
++      const count = (text: string) => printed.split(text).length - 1;
++      // Once from each command.
++      expect(count(CLOSED)).toBe(closed ? 2 : 0);
++      expect(count("on · pairing code only")).toBe(closed ? 0 : 2);
++      expect(count("Use the code on your other device.")).toBe(closed ? 0 : 1);
++      expect(count("stop it (Ctrl+C in its terminal, or quit the app), then run")).toBe(
++        closed ? 1 : 0,
++      );
++      if (closed) expect(printed).toContain(`serve --base-dir ${baseDir} --lan\`.`);
++    }),
++  );
++
++  it.effect("speaks of the local network only where the account reaches the machine", () =>
++    Effect.gen(function* () {
++      const { printed } = yield* printedBeside({
++        host: undefined,
++        connect: true,
++        run: [["up", "--lan"]],
++      });
++      expect(printed).toContain(`${SIGN_IN}\nT3 Code already runs on this machine, closed to your`);
++      expect(printed).not.toContain("cannot reach");
++    }),
++  );
++
++  it.effect("t3 status does not call an older service's local network on while it is closed", () =>
++    Effect.gen(function* () {
++      const service = BootService.BootService.of({
++        ...withoutServiceManager,
++        status: Effect.map(withoutServiceManager.status, (status) => ({
++          ...status,
++          supported: true,
++          installed: true,
++        })),
++      });
++      const closed = yield* printedBeside({ host: undefined, service, run: [["status"]] });
++      expect(closed.printed).toContain(CLOSED);
++      expect(closed.printed).not.toMatch(/older install/i);
++      const stopped = yield* printedBeside({ host: null, service, run: [["status"]] });
++      expect(stopped.printed).toContain("on · kept from an older install");
++    }),
++  );
++});

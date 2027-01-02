@@ -1,0 +1,776 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 14:03:46 +0000
+Subject: [PATCH] web, mobile: "Save to workspace" asks before it replaces a
+ file
+
+Intent: "Save to workspace" on a plan wrote over whatever file had the name, also the one it suggests itself. The page and both phone apps now look first, at the place the write goes to. Where a file with another text is, or one that cannot be read as text, they say so and write only after "Replace file". On the page another name can be typed instead; on a phone "Cancel" keeps the file. A text that changed after the look, or while the question was open, is not replaced. A free name still takes one press, and a path the write refuses shows the error without a question. The look is shared code in client-runtime; each app adds its own window. The older phone app's prompt no longer says that a file is replaced.
+
+Kind: temporary. Goes when upstream asks before a saved plan replaces a file.
+
+Upstream: #63312 (closed).
+
+Check: apps/web/src/components/chat/savePlanFile.browser.test.tsx, savePlanFile.test.ts (client-runtime), save-plan.test.ts (apps/mobile) and savePlan.test.ts (apps/mobile-nitro)
+Fork-Patch: plan-save-asks.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/mobile-nitro/src/features/thread/Timeline.tsx b/apps/mobile-nitro/src/features/thread/Timeline.tsx
+index ba824b9d8681812978e0f812ebb1c78d1c46747b..b786a7b5fe1ed12aa3f679eae69eb360d2626c15 100644
+--- a/apps/mobile-nitro/src/features/thread/Timeline.tsx
++++ b/apps/mobile-nitro/src/features/thread/Timeline.tsx
+@@ -145,2 +145,3 @@ import { TimelineMcpApp } from "./McpApp.tsx";
+ import { useMcpSignIn } from "./McpSignInSheet.tsx";
++import { savePlan } from "./savePlan.ts";
+ import { ThreadGuestPendingMessage } from "./ThreadGuestShareBar.tsx";
+@@ -2039,11 +2040,4 @@ function ProposedPlan(props: { readonly planId: string; readonly markdown: strin
+     setLastPath(relativePath);
+-    const result = await runAtomCommand(
+-      appAtomRegistry,
+-      projectEnvironment.writeFile,
+-      {
+-        environmentId: threadRef.environmentId,
+-        input: { cwd: workspaceRoot, relativePath, contents },
+-      },
+-      { reportFailure: false },
+-    ).finally(() => {
++    const input = { cwd: workspaceRoot, relativePath, contents };
++    const result = await savePlan({ environmentId: threadRef.environmentId, input }).finally(() => {
+       inFlight.current = false;
+@@ -2051,2 +2045,3 @@ function ProposedPlan(props: { readonly planId: string; readonly markdown: strin
+     });
++    if (result === null) return;
+     if (result._tag === "Success") {
+diff --git a/apps/mobile-nitro/src/features/thread/savePlan.test.ts b/apps/mobile-nitro/src/features/thread/savePlan.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..e6e84ff219d0a12370f13aadec63fbaabef580c9
+--- /dev/null
++++ b/apps/mobile-nitro/src/features/thread/savePlan.test.ts
+@@ -0,0 +1,50 @@
++// oxlint-disable t3code/no-mock-soup-in-tests -- the native window and the connection exist only in the app.
++import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
++import { expect, it, vi } from "vite-plus/test";
++
++const state = vi.hoisted(() => ({
++  file: "my own notes\n",
++  confirm: vi.fn(async (_dialog: { readonly title: string; readonly message: string }) => false),
++}));
++
++vi.mock("../../ui/uikit.ts", () => ({ confirm: state.confirm }));
++vi.mock("../../state/registry.ts", async () => ({
++  appAtomRegistry: (await import("effect/reactivity")).AtomRegistry.make(),
++}));
++vi.mock("../../state/projects.ts", async () => {
++  const { Atom, AsyncResult } = await import("effect/reactivity");
++  const Effect = await import("effect/Effect");
++  return {
++    projectEnvironment: {
++      readFile: () =>
++        Atom.make(() =>
++          AsyncResult.success({ contents: state.file, truncated: false, exists: true }),
++        ),
++      writeFile: {
++        label: "write",
++        run: (_registry: unknown, { input }: { input: { contents: string } }) =>
++          Effect.sync(() => {
++            state.file = input.contents;
++            return { relativePath: "note.md" };
++          }),
++      },
++    },
++  };
++});
++
++import { savePlan } from "./savePlan.ts";
++
++it("replaces a file with another text only after Replace file", async () => {
++  const file = {
++    environmentId: EnvironmentId.make("here"),
++    input: { cwd: "/work", relativePath: "note.md", contents: "# Plan\n" },
++  };
++  expect(await savePlan(file)).toBeNull();
++  expect(state.file).toBe("my own notes\n");
++  expect(state.confirm).toHaveBeenCalledWith(
++    expect.objectContaining({ title: "A file already exists at this path.", message: "note.md" }),
++  );
++  state.confirm.mockResolvedValueOnce(true);
++  expect((await savePlan(file))?._tag).toBe("Success");
++  expect(state.file).toBe("# Plan\n");
++});
+diff --git a/apps/mobile-nitro/src/features/thread/savePlan.ts b/apps/mobile-nitro/src/features/thread/savePlan.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..7a78124c8e83f6b08fc772bd5e9fdb9881b19a54
+--- /dev/null
++++ b/apps/mobile-nitro/src/features/thread/savePlan.ts
+@@ -0,0 +1,30 @@
++import { savePlanFileAsking } from "@t3tools/client-runtime/state/save-plan-file";
++import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
++import { msg } from "gt-i18n";
++
++import { m } from "../../i18n/messages.ts";
++import { projectEnvironment } from "../../state/projects.ts";
++import { appAtomRegistry } from "../../state/registry.ts";
++import { confirm } from "../../ui/uikit.ts";
++
++/** Saves a plan, and asks before it replaces a file with another text. Null when the file stays. */
++export function savePlan(file: Parameters<typeof savePlanFileAsking>[1]) {
++  return savePlanFileAsking(
++    {
++      registry: appAtomRegistry,
++      readFile: projectEnvironment.readFile,
++      writeFile: (input) =>
++        runAtomCommand(appAtomRegistry, projectEnvironment.writeFile, input, {
++          reportFailure: false,
++        }),
++    },
++    file,
++    () =>
++      confirm({
++        title: m(msg("A file already exists at this path.")),
++        message: file.input.relativePath,
++        confirmText: m(msg("Replace file")),
++        destructive: true,
++      }),
++  );
++}
+diff --git a/apps/mobile/src/features/threads/ProposedPlanCard.tsx b/apps/mobile/src/features/threads/ProposedPlanCard.tsx
+index 703b134a064bd2304374c31b249aa5034dc2b375..ce1bd785f4b5288fdbe785bfb012927e50522d38 100644
+--- a/apps/mobile/src/features/threads/ProposedPlanCard.tsx
++++ b/apps/mobile/src/features/threads/ProposedPlanCard.tsx
+@@ -17,4 +17,4 @@ import * as Dialog from "../../components/ui/Dialog";
+ import { projectEnvironment } from "../../state/projects";
+-import { useAtomCommand } from "../../state/use-atom-command";
+ import { CopyTextButton } from "./CopyTextButton";
++import { savePlan } from "./save-plan";
+ 
+@@ -29,3 +29,2 @@ export function ProposedPlanCard(props: {
+   const canWrite = useAtomValue(projectEnvironment.writeFile.permissionAtom(props.environmentId));
+-  const writeFile = useAtomCommand(projectEnvironment.writeFile, { reportFailure: false });
+   const inFlight = useRef(false);
+@@ -45,6 +44,4 @@ export function ProposedPlanCard(props: {
+     setLastPath(relativePath);
+-    const result = await writeFile({
+-      environmentId: props.environmentId,
+-      input: { cwd: props.workspaceRoot, relativePath, contents },
+-    }).finally(() => {
++    const input = { cwd: props.workspaceRoot, relativePath, contents };
++    const result = await savePlan({ environmentId: props.environmentId, input }, m).finally(() => {
+       inFlight.current = false;
+@@ -52,2 +49,3 @@ export function ProposedPlanCard(props: {
+     });
++    if (result === null) return;
+     if (result._tag === "Success") {
+@@ -77,4 +75,3 @@ export function ProposedPlanCard(props: {
+               title: gt`Save plan to workspace`,
+-              // The write replaces an existing file, and the RPC has no create-only mode.
+-              message: gt`Enter a path relative to the thread's workspace. A file already at that path is replaced.`,
++              message: gt`Enter a path relative to the thread's workspace.`,
+               initialValue: lastPath,
+diff --git a/apps/mobile/src/features/threads/save-plan.test.ts b/apps/mobile/src/features/threads/save-plan.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..266816205e56a252c6558dbce1c3592e3a56e322
+--- /dev/null
++++ b/apps/mobile/src/features/threads/save-plan.test.ts
+@@ -0,0 +1,64 @@
++// oxlint-disable t3code/no-mock-soup-in-tests -- the native window and the connection exist only in the app.
++import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
++import { mSource } from "gt-react-native";
++import { expect, it, vi } from "vite-plus/test";
++
++const state = vi.hoisted(() => ({
++  file: "my own notes\n",
++  dialogs: [] as {
++    title: string;
++    message: string;
++    onConfirm: () => void;
++    onCancel: () => void;
++  }[],
++}));
++
++vi.mock("../../components/ui/Dialog", () => ({
++  confirm: (dialog: (typeof state.dialogs)[number]) => state.dialogs.push(dialog),
++}));
++vi.mock("../../state/atom-registry", async () => ({
++  appAtomRegistry: (await import("effect/reactivity")).AtomRegistry.make(),
++}));
++vi.mock("../../state/projects", async () => {
++  const { Atom, AsyncResult } = await import("effect/reactivity");
++  const Effect = await import("effect/Effect");
++  return {
++    projectEnvironment: {
++      readFile: () =>
++        Atom.make(() =>
++          AsyncResult.success({ contents: state.file, truncated: false, exists: true }),
++        ),
++      writeFile: {
++        label: "write",
++        run: (_registry: unknown, { input }: { input: { contents: string } }) =>
++          Effect.sync(() => {
++            state.file = input.contents;
++            return { relativePath: "note.md" };
++          }),
++      },
++    },
++  };
++});
++
++import { savePlan } from "./save-plan";
++
++it("replaces a file with another text only after Replace file", async () => {
++  const file = {
++    environmentId: EnvironmentId.make("here"),
++    input: { cwd: "/work", relativePath: "note.md", contents: "# Plan\n" },
++  };
++  for (const [press, left] of [
++    ["onCancel", "my own notes\n"],
++    ["onConfirm", "# Plan\n"],
++  ] as const) {
++    const saved = savePlan(file, mSource);
++    await vi.waitFor(() => expect(state.dialogs).toHaveLength(1));
++    expect(state.file).toBe("my own notes\n");
++    const dialog = state.dialogs.pop()!;
++    expect(dialog.title).toBe("A file already exists at this path.");
++    expect(dialog.message).toBe("note.md");
++    dialog[press]();
++    expect((await saved)?._tag).toBe(press === "onConfirm" ? "Success" : undefined);
++    expect(state.file).toBe(left);
++  }
++});
+diff --git a/apps/mobile/src/features/threads/save-plan.ts b/apps/mobile/src/features/threads/save-plan.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..cd9e5d5082b89df2f8e8e296c2e7168d06bf5956
+--- /dev/null
++++ b/apps/mobile/src/features/threads/save-plan.ts
+@@ -0,0 +1,33 @@
++import { savePlanFileAsking } from "@t3tools/client-runtime/state/save-plan-file";
++import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
++import { type M, msg } from "gt-react-native";
++
++import * as Dialog from "../../components/ui/Dialog";
++import { appAtomRegistry } from "../../state/atom-registry";
++import { projectEnvironment } from "../../state/projects";
++
++/** Saves a plan, and asks before it replaces a file with another text. Null when the file stays. */
++export function savePlan(file: Parameters<typeof savePlanFileAsking>[1], m: M) {
++  return savePlanFileAsking(
++    {
++      registry: appAtomRegistry,
++      readFile: projectEnvironment.readFile,
++      writeFile: (input) =>
++        runAtomCommand(appAtomRegistry, projectEnvironment.writeFile, input, {
++          reportFailure: false,
++        }),
++    },
++    file,
++    () =>
++      new Promise((resolve) => {
++        void Dialog.confirm({
++          title: m(msg("A file already exists at this path.")),
++          message: file.input.relativePath,
++          confirmText: m(msg("Replace file")),
++          destructive: true,
++          onConfirm: () => resolve(true),
++          onCancel: () => resolve(false),
++        });
++      }),
++  );
++}
+diff --git a/apps/web/src/components/chat/ProposedPlanCard.tsx b/apps/web/src/components/chat/ProposedPlanCard.tsx
+index fcde3fd932ec436a68f71e2161732db76ac78eea..73f5411d21e445a0312889432f97ad42bc055e61 100644
+--- a/apps/web/src/components/chat/ProposedPlanCard.tsx
++++ b/apps/web/src/components/chat/ProposedPlanCard.tsx
+@@ -6,2 +6,4 @@ import { AssistantCitationSource } from "./AssistantCitationSource";
+ import { findRevealRef } from "./markdownFindContext";
++import { type ExistingPlanFile, savePlanFile } from "@t3tools/client-runtime/state/save-plan-file";
++import { appAtomRegistry } from "~/rpc/atomRegistry";
+ import {
+@@ -78,2 +80,3 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
+   const [isSavingToWorkspace, setIsSavingToWorkspace] = useState(false);
++  const [existingFile, setExistingFile] = useState<ExistingPlanFile | null>(null);
+   const writeProjectFile = useAtomCommand(projectEnvironment.writeFile, {
+@@ -133,2 +136,3 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
+     }
++    setExistingFile(null);
+     setIsSaveDialogOpen(true);
+@@ -136,3 +140,3 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
+ 
+-  const handleSaveToWorkspace = (savePath: string) => {
++  const handleSaveToWorkspace = (savePath: string, replaces?: ExistingPlanFile) => {
+     const relativePath = savePath.trim();
+@@ -152,11 +156,9 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
+     void (async () => {
+-      const result = await writeProjectFile({
+-        environmentId,
+-        input: {
+-          cwd: workspaceRoot,
+-          relativePath,
+-          contents: saveContents,
+-        },
+-      });
++      const input = { cwd: workspaceRoot, relativePath, contents: saveContents };
++      const { readFile } = projectEnvironment;
++      const access = { registry: appAtomRegistry, readFile, writeFile: writeProjectFile };
++      const result = await savePlanFile(access, { environmentId, input }, replaces);
+       setIsSavingToWorkspace(false);
++      setExistingFile(result._tag === "FileExists" ? result : null);
++      if (result._tag === "FileExists") return;
+       if (result._tag === "Success") {
+@@ -290,2 +292,3 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
+             saving={isSavingToWorkspace}
++            existingFile={existingFile}
+             onCancel={() => setIsSaveDialogOpen(false)}
+@@ -305,2 +308,3 @@ function SavePlanToWorkspaceForm({
+   saving,
++  existingFile,
+   onCancel,
+@@ -313,4 +317,5 @@ function SavePlanToWorkspaceForm({
+   saving: boolean;
++  existingFile: ExistingPlanFile | null;
+   onCancel: () => void;
+-  onSave: (path: string) => void;
++  onSave: (path: string, replaces?: ExistingPlanFile) => void;
+ }) {
+@@ -362,2 +367,15 @@ function SavePlanToWorkspaceForm({
+         </label>
++        {existingFile?.relativePath === savePath.trim() ? (
++          <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-destructive">
++            <T>A file already exists at this path.</T>
++            <Button
++              size="xs"
++              variant="outline"
++              disabled={!canWriteFiles || saving}
++              onClick={() => onSave(savePath, existingFile)}
++            >
++              <T>Replace file</T>
++            </Button>
++          </div>
++        ) : null}
+       </DialogPanel>
+diff --git a/apps/web/src/components/chat/savePlanFile.browser.test.tsx b/apps/web/src/components/chat/savePlanFile.browser.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..6153e92d41c783eb327948a7213800575611aac5
+--- /dev/null
++++ b/apps/web/src/components/chat/savePlanFile.browser.test.tsx
+@@ -0,0 +1,194 @@
++import { PlanId, TurnItemId } from "@t3tools/contracts/baseSchemas";
++import {
++  ProjectReadFileError,
++  type ProjectReadFileInput,
++  ProjectWriteFileError,
++  type ProjectWriteFileInput,
++} from "@t3tools/contracts/project";
++import { WS_METHODS } from "@t3tools/contracts/rpc";
++import { fileContentRevision } from "@t3tools/shared/fileContentRevision";
++import type * as Context from "effect/Context";
++import * as Effect from "effect/Effect";
++import { expect, it, vi } from "vite-plus/test";
++import { page, userEvent } from "vite-plus/test/browser";
++
++// Loads the lazy chat route before the test's own time starts.
++import "~/components/ChatView";
++import "~/index.css";
++import {
++  ENVIRONMENT_ID,
++  answerRpc,
++  installFakeEnvironment,
++  threadWithHistory,
++  type FakeDriver,
++} from "../../../test/fakeEnvironment";
++import { openApp } from "../../../test/openApp";
++
++// The socket is the only fake layer, as in upstream's own tests of the whole app.
++// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- the fake environment is reached only so.
++vi.mock(
++  "../../../../../packages/client-runtime/src/connection/driver.ts",
++  async (importOriginal) => {
++    const [actual, { fakeDriver }, Layer] = await Promise.all([
++      importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
++      import("../../../test/fakeEnvironment"),
++      import("effect/Layer"),
++    ]);
++    return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
++  },
++);
++
++const PLAN = "# Note\n\n- the first step\n";
++const BINARY = "\0";
++const LINK_OUT = "link.md";
++
++/**
++ * Opens the window that saves a plan, over a folder that reads and writes by the server's rules:
++ * a read takes `~/` from the home folder, which is empty, and a write takes it from the workspace.
++ */
++async function openSavePlan(name: string, files: Map<string, string>, beforeWrite = () => {}) {
++  const history = threadWithHistory(name, 1);
++  const { id: _id, ...answer } = history.items[1]!;
++  const plan = {
++    ...answer,
++    id: TurnItemId.make(`${name}-plan-item`),
++    type: "proposed_plan",
++    planId: PlanId.make(`${name}-plan`),
++    markdown: PLAN,
++    streaming: false,
++  } as (typeof history.items)[number];
++  const thread = { ...history, items: [history.items[0]!, plan] };
++  const cleanup = new AsyncDisposableStack();
++  cleanup.use(installFakeEnvironment([thread]));
++  cleanup.use(
++    answerRpc(WS_METHODS.projectsReadFile, ({ cwd, relativePath }: ProjectReadFileInput) => {
++      const contents = relativePath.startsWith("~/")
++        ? undefined
++        : files.get(relativePath.replace(/^\.\//, ""));
++      if (contents === BINARY)
++        return Effect.fail(new ProjectReadFileError({ cwd, relativePath, failure: "binary_file" }));
++      return Effect.succeed({
++        relativePath,
++        contents: contents ?? "",
++        byteLength: contents?.length ?? 0,
++        truncated: false,
++        exists: contents !== undefined,
++        ...(relativePath.endsWith(LINK_OUT) ? { readOnly: true } : {}),
++      });
++    }),
++  );
++  cleanup.use(
++    answerRpc(WS_METHODS.projectsWriteFile, (input: ProjectWriteFileInput) => {
++      beforeWrite();
++      const { cwd, relativePath, contents, ifRevisions } = input;
++      if (relativePath.startsWith("/") || relativePath === LINK_OUT)
++        return Effect.fail(
++          new ProjectWriteFileError({ cwd, relativePath, failure: "resolved_path_outside_root" }),
++        );
++      const current = files.get(relativePath);
++      if (
++        ifRevisions &&
++        (current === undefined || !ifRevisions.includes(fileContentRevision(current)))
++      )
++        return Effect.fail(
++          new ProjectWriteFileError({ cwd, relativePath, failure: "changed_on_disk" }),
++        );
++      files.set(relativePath, contents);
++      return Effect.succeed({ relativePath });
++    }),
++  );
++  cleanup.use(await openApp(`/${ENVIRONMENT_ID}/${thread.id}`));
++  await userEvent.click(page.getByRole("button", { name: "Plan actions" }));
++  await userEvent.click(page.getByRole("menuitem", { name: "Save to workspace" }));
++  await expect.element(path()).toHaveValue("note.md");
++  return cleanup;
++}
++
++const path = () => page.getByRole("textbox", { name: "Workspace path" });
++const save = () => page.getByRole("button", { name: "Save", exact: true });
++const replace = () => page.getByRole("button", { name: "Replace file" });
++const failure = () => page.getByText("Could not save plan").first();
++
++it("keeps the file at the suggested name until the person replaces it or takes another name", async () => {
++  const files = new Map([["note.md", "my own notes\n"]]);
++  await using _app = await openSavePlan("plan-exists", files);
++
++  await userEvent.dblClick(save());
++  await expect.element(replace()).toBeVisible();
++  await userEvent.click(path());
++  await userEvent.keyboard("{Enter}");
++  await expect.element(save()).toBeEnabled();
++  await expect.element(replace()).toBeVisible();
++  expect([...files]).toEqual([["note.md", "my own notes\n"]]);
++
++  await userEvent.fill(path(), "other.md");
++  await expect.element(replace()).not.toBeInTheDocument();
++  await userEvent.click(save());
++  await expect.element(path()).not.toBeInTheDocument();
++  expect([...files]).toEqual([
++    ["note.md", "my own notes\n"],
++    ["other.md", PLAN],
++  ]);
++});
++
++it("replaces only the text the person was asked about", async () => {
++  const files = new Map([["note.md", "my own notes\n"]]);
++  await using _app = await openSavePlan("plan-changes", files);
++  await userEvent.click(save());
++  await expect.element(replace()).toBeVisible();
++
++  files.set("note.md", "my own notes, and a line more\n");
++  await userEvent.click(replace());
++  await expect.element(failure()).toBeVisible();
++  expect(files.get("note.md")).toBe("my own notes, and a line more\n");
++
++  await userEvent.click(save());
++  await userEvent.click(replace());
++  await expect.element(path()).not.toBeInTheDocument();
++  expect(files.get("note.md")).toBe(PLAN);
++});
++
++it("asks about a file that is not text, and saves to a free name with one press", async () => {
++  const files = new Map([["note.md", BINARY]]);
++  await using _app = await openSavePlan("plan-free", files);
++  await userEvent.click(save());
++  await expect.element(replace()).toBeVisible();
++  expect(files.get("note.md")).toBe(BINARY);
++  files.delete("note.md");
++  await userEvent.click(save());
++  await expect.element(path()).not.toBeInTheDocument();
++  expect(files.get("note.md")).toBe(PLAN);
++});
++
++it("looks in the workspace for a path that starts with ~/, where the write puts it", async () => {
++  const files = new Map([["~/note.md", "my own notes\n"]]);
++  await using _app = await openSavePlan("plan-tilde", files);
++  await userEvent.fill(path(), "~/note.md");
++  await userEvent.click(save());
++  await expect.element(replace()).toBeVisible();
++  expect([...files]).toEqual([["~/note.md", "my own notes\n"]]);
++});
++
++it("keeps an edit made after the look at a file that held the plan", async () => {
++  const files = new Map([["note.md", PLAN]]);
++  const edit = vi.fn(() => void files.set("note.md", `${PLAN}- my own step\n`));
++  await using _app = await openSavePlan("plan-same", files, edit);
++  await userEvent.click(save());
++  await vi.waitFor(() => expect(edit).toHaveBeenCalledOnce());
++  await expect.element(failure()).toBeVisible();
++  expect(files.get("note.md")).toBe(`${PLAN}- my own step\n`);
++});
++
++it.each([LINK_OUT, "/abs/note.md"])("shows the refusal of %s without a question", async (name) => {
++  const files = new Map([
++    [LINK_OUT, "a text elsewhere\n"],
++    ["abs/note.md", "my own notes\n"],
++  ]);
++  const wrote = vi.fn();
++  await using _app = await openSavePlan(`plan-refused-${name.length}`, files, wrote);
++  await userEvent.fill(path(), name);
++  await userEvent.click(save());
++  await vi.waitFor(() => expect(wrote).toHaveBeenCalledOnce());
++  await expect.element(failure()).toBeVisible();
++  await expect.element(replace()).not.toBeInTheDocument();
++});
+diff --git a/packages/client-runtime/package.json b/packages/client-runtime/package.json
+index 07d2236af7dd269eb12afc47cede6935c51dd2c5..527807059bca41f4d386da1759266f80b3c20b2b 100644
+--- a/packages/client-runtime/package.json
++++ b/packages/client-runtime/package.json
+@@ -259,2 +259,3 @@
+     "./state/saved-drafts": "./src/state/savedDrafts.ts",
++    "./state/save-plan-file": "./src/state/savePlanFile.ts",
+     "./state/thread-outbox": "./src/state/threadOutbox.ts",
+diff --git a/packages/client-runtime/src/state/savePlanFile.test.ts b/packages/client-runtime/src/state/savePlanFile.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..30a6cc5ca765dd63eb8bf62d5519e17544d9cee9
+--- /dev/null
++++ b/packages/client-runtime/src/state/savePlanFile.test.ts
+@@ -0,0 +1,68 @@
++import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
++import type { ProjectReadFileInput, ProjectWriteFileInput } from "@t3tools/contracts/project";
++import { fileContentRevision } from "@t3tools/shared/fileContentRevision";
++import * as Cause from "effect/Cause";
++import * as AsyncResult from "effect/reactivity/AsyncResult";
++import * as Atom from "effect/reactivity/Atom";
++import * as AtomRegistry from "effect/reactivity/AtomRegistry";
++import { expect, it, vi } from "vite-plus/test";
++
++import { savePlanFileAsking } from "./savePlanFile.ts";
++
++const PLAN = "# Plan\n";
++const plan = {
++  environmentId: EnvironmentId.make("here"),
++  input: { cwd: "/work", relativePath: "note.md", contents: PLAN },
++};
++
++/** A folder that reads and writes by the server's rules. */
++const access = (files: Map<string, string>) => ({
++  registry: AtomRegistry.make(),
++  readFile: ({ input }: { readonly input: ProjectReadFileInput }) =>
++    Atom.make(() => {
++      const contents = files.get(input.relativePath.replace("./", ""));
++      return AsyncResult.success({
++        relativePath: input.relativePath,
++        contents: contents ?? "",
++        byteLength: contents?.length ?? 0,
++        truncated: false,
++        exists: contents !== undefined,
++      });
++    }),
++  writeFile: async ({ input }: { readonly input: ProjectWriteFileInput }) => {
++    const { relativePath, contents, ifRevisions } = input;
++    const current = files.get(relativePath);
++    if (ifRevisions && !ifRevisions.includes(fileContentRevision(current ?? "")))
++      return AsyncResult.failure(Cause.fail("changed_on_disk" as const));
++    files.set(relativePath, contents);
++    return AsyncResult.success({ relativePath });
++  },
++});
++
++it("keeps a file with another text until the person gives it up", async () => {
++  const files = new Map([["note.md", "my own notes\n"]]);
++  expect(await savePlanFileAsking(access(files), plan, async () => false)).toBeNull();
++  expect(files.get("note.md")).toBe("my own notes\n");
++  const saved = await savePlanFileAsking(access(files), plan, async () => true);
++  expect(saved?._tag).toBe("Success");
++  expect(files.get("note.md")).toBe(PLAN);
++});
++
++it("keeps an edit made while the question was open", async () => {
++  const files = new Map([["note.md", "my own notes\n"]]);
++  const answer = async () => {
++    files.set("note.md", "my own notes, and a line more\n");
++    return true;
++  };
++  expect((await savePlanFileAsking(access(files), plan, answer))?._tag).toBe("Failure");
++  expect(files.get("note.md")).toBe("my own notes, and a line more\n");
++});
++
++it("asks nothing for a free name or a file that holds the plan", async () => {
++  const files = new Map<string, string>();
++  const ask = vi.fn(async () => false);
++  for (let time = 0; time < 2; time++)
++    expect((await savePlanFileAsking(access(files), plan, ask))?._tag).toBe("Success");
++  expect(ask).not.toHaveBeenCalled();
++  expect(files.get("note.md")).toBe(PLAN);
++});
+diff --git a/packages/client-runtime/src/state/savePlanFile.ts b/packages/client-runtime/src/state/savePlanFile.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..f54a990e0369f6f637a8893f6ceea067229474cd
+--- /dev/null
++++ b/packages/client-runtime/src/state/savePlanFile.ts
+@@ -0,0 +1,141 @@
++import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
++import {
++  ProjectReadFileError,
++  type ProjectReadFileInput,
++  type ProjectReadFileResult,
++  type ProjectWriteFileInput,
++} from "@t3tools/contracts/project";
++import { fileContentRevision } from "@t3tools/shared/fileContentRevision";
++import { isWindowsAbsolutePath } from "@t3tools/shared/path";
++import * as Cause from "effect/Cause";
++import * as Schema from "effect/Schema";
++import * as AsyncResult from "effect/reactivity/AsyncResult";
++import type * as Atom from "effect/reactivity/Atom";
++import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
++
++import {
++  type AtomCommandResult,
++  executeAtomQuery,
++  isAtomCommandInterrupted,
++  squashAtomCommandFailure,
++} from "./runtime.ts";
++
++interface PlanFile {
++  readonly environmentId: EnvironmentId;
++  readonly input: ProjectWriteFileInput;
++}
++
++/** How an app reads and writes a project's files. */
++interface PlanFileAccess<A, E, R> {
++  readonly registry: AtomRegistry.AtomRegistry;
++  readonly readFile: (target: {
++    readonly environmentId: EnvironmentId;
++    readonly input: ProjectReadFileInput;
++  }) => Atom.Atom<AsyncResult.AsyncResult<ProjectReadFileResult, R>>;
++  readonly writeFile: (file: PlanFile) => Promise<AtomCommandResult<A, E>>;
++}
++
++/** A file at the plan's path. Unless it holds the plan already, only the person may give it up. */
++export interface ExistingPlanFile {
++  readonly _tag: "FileExists";
++  readonly relativePath: string;
++  /** Null when the file cannot be read as text, so a write cannot name what it replaces. */
++  readonly revision: string | null;
++}
++
++const isReadFileError = Schema.is(ProjectReadFileError);
++
++/**
++ * The path that a read resolves to the file a write would replace. Reads take `~/`, absolute and
++ * drive paths from the whole host, writes only from the workspace. Null for an absolute path, which
++ * no write takes.
++ */
++function pathToLookAt(cwd: string, relativePath: string): string | null {
++  if (relativePath.startsWith("/")) return null;
++  if (!isWindowsAbsolutePath(cwd)) return `./${relativePath}`;
++  if (relativePath.startsWith("\\") || isWindowsAbsolutePath(relativePath)) return null;
++  // `C:note.md` is a file in the workspace, and `./C:note.md` is not that file.
++  return relativePath.startsWith("~") ? `./${relativePath}` : relativePath;
++}
++
++async function findExistingFile<R>(
++  { registry, readFile }: Pick<PlanFileAccess<never, never, R>, "registry" | "readFile">,
++  { environmentId, input }: PlanFile,
++) {
++  const { cwd, relativePath } = input;
++  const lookAt = pathToLookAt(cwd, relativePath);
++  if (lookAt === null) return null;
++  const existing = (revision: string | null): ExistingPlanFile => ({
++    _tag: "FileExists",
++    relativePath,
++    revision,
++  });
++  const read = await executeAtomQuery(
++    registry,
++    readFile({
++      environmentId,
++      input: { cwd, relativePath: lookAt, allowMissing: true },
++    }),
++    {
++      label: "Look for a file at the plan's path",
++      reportFailure: false,
++      refresh: true,
++      signal: AbortSignal.timeout(15_000),
++    },
++  );
++  if (read._tag === "Success") {
++    const { contents, exists, readOnly, truncated } = read.value;
++    // A link out of the workspace: the write is refused, so there is nothing to ask.
++    if (exists === false || readOnly) return null;
++    return existing(truncated ? null : fileContentRevision(contents));
++  }
++  // Callers pass over an interrupted command, but nobody stopped this one: its time ran out.
++  if (isAtomCommandInterrupted(read)) return AsyncResult.failure(Cause.fail(null));
++  const error = squashAtomCommandFailure(read);
++  if (!isReadFileError(error)) return read;
++  switch (error.failure) {
++    case "path_not_file":
++    case "workspace_path_outside_root":
++    case "resolved_path_outside_root":
++      // The write would be refused too.
++      return read;
++  }
++  return existing(null);
++}
++
++/** The file can change after it was read, and then it holds a text nobody was asked about. */
++function writeOver<A, E, R>(
++  { writeFile }: PlanFileAccess<A, E, R>,
++  file: PlanFile,
++  existing: ExistingPlanFile | null,
++) {
++  const ifRevisions = existing?.revision ? { ifRevisions: [existing.revision] } : {};
++  return writeFile({ ...file, input: { ...file.input, ...ifRevisions } });
++}
++
++/**
++ * Writes the plan where no other text is lost by it. Otherwise returns the file that is there, and
++ * writes only when called again with that file as `replaces`.
++ */
++export async function savePlanFile<A, E, R>(
++  access: PlanFileAccess<A, E, R>,
++  file: PlanFile,
++  replaces?: ExistingPlanFile,
++) {
++  if (replaces) return writeOver(access, file, replaces);
++  const found = await findExistingFile(access, file);
++  const own = fileContentRevision(file.input.contents);
++  if (found && (found._tag !== "FileExists" || found.revision !== own)) return found;
++  return writeOver(access, file, found);
++}
++
++/** `savePlanFile` for a window that waits for the answer. Null when the person keeps the file. */
++export async function savePlanFileAsking<A, E, R>(
++  access: PlanFileAccess<A, E, R>,
++  file: PlanFile,
++  mayReplace: () => Promise<boolean>,
++) {
++  const result = await savePlanFile(access, file);
++  if (result._tag !== "FileExists") return result;
++  return (await mayReplace()) ? writeOver(access, file, result) : null;
++}

@@ -1,0 +1,307 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 19:44:49 -0600
+Subject: [PATCH] server: an ACP request that carries a change is asked about,
+ whatever it calls itself
+
+Intent: in "Supervised" an agent has to ask before it changes a file. An agent that speaks ACP gives each request a kind, and the app answered yes by itself when that kind was "read", "search" or "think", also when the same request carried a change to a file: the file was written and nobody had been asked. Such a request is now asked about like an edit. A request with a change whose kind is another one, or missing, got a card "Command approval" with only the agent's title; it is now a file change card with the files and the lines, and the agent's title below them, unless the kind says that a command runs. For the three reading kinds a change that the call sent before its request counts too, also when a later update replaced it or it came in a chunk. What is answered without a question in the other modes does not grow: only the three reading kinds become an edit there. A request without a change is treated as before, for then only the agent's word is there.
+
+Kind: temporary. Goes when upstream looks at the change and not only at the kind (`acpPermissionDisposition` in clientPolicy.ts).
+
+Upstream: none known.
+
+Check: apps/server/src/orchestration-v2/changeCountsAsEdit.test.ts, through the real adapter with a real folder; without the repair the agent is let write five files with no card.
+Fork-Patch: change-counts-as-edit.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/orchestration-v2/changeCountsAsEdit.test.ts b/apps/server/src/orchestration-v2/changeCountsAsEdit.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..17f496cbbaa94ff94943e618d827230291b6a9e4
+--- /dev/null
++++ b/apps/server/src/orchestration-v2/changeCountsAsEdit.test.ts
+@@ -0,0 +1,179 @@
++import { assert, describe, it } from "@effect/vitest";
++import type { RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
++import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
++import { AcpProviderCapabilities, makeAcpAdapter } from "@t3tools/provider-acp/server/adapter";
++import { makeFakeAcpRuntime } from "@t3tools/provider-acp/testing";
++import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
++import { resolveSelfInvocation } from "@t3tools/shared/nodeRuntime";
++import type * as EffectAcpSchema from "effect-acp/compat";
++import * as Effect from "effect/Effect";
++import * as FileSystem from "effect/FileSystem";
++import * as Path from "effect/Path";
++
++const ANSWERS = [
++  { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
++  { optionId: "reject_once", name: "Reject", kind: "reject_once" },
++] as const;
++
++const TEXT = [{ type: "content", content: { type: "text", text: "Reading." } }] as const;
++
++interface Asked {
++  readonly kind?: EffectAcpSchema.ToolCallUpdate["kind"];
++  /**
++   * The change comes before the request, in an update that a later one replaces, or in a chunk.
++   * "other-chunk" is one of a type that nobody knows here.
++   */
++  readonly earlier?: "replaced" | "chunk" | "other-chunk";
++  readonly change: boolean;
++}
++
++/** The person declines every card. Gives the cards, and the files the agent was let write. */
++const declineAll = Effect.fnUntraced(function* (
++  cases: Readonly<Record<string, Asked>>,
++  runtimeMode: "approval-required" | "auto-accept-edits" = "approval-required",
++) {
++  const fileSystem = yield* FileSystem.FileSystem;
++  const path = yield* Path.Path;
++  const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-change-is-edit-" });
++  const instanceId = ProviderInstanceId.make("acp-change-is-edit");
++  const written: string[] = [];
++  const adapter = yield* makeAcpAdapter({
++    instanceId,
++    selfInvocation: yield* resolveSelfInvocation(),
++    flavor: {
++      driver: ProviderDriverKind.make("acp-test"),
++      capabilities: AcpProviderCapabilities,
++      makeRuntime: (runtimeInput) =>
++        makeFakeAcpRuntime({
++          onPrompt: (_prompt, _options, controller) =>
++            Effect.gen(function* () {
++              for (const [toolCallId, { kind, earlier, change }] of Object.entries(cases)) {
++                const file = path.join(cwd, `${toolCallId}.txt`);
++                const content = change
++                  ? [{ type: "diff" as const, path: file, oldText: null, newText: "new" }]
++                  : [];
++                if (earlier !== undefined) {
++                  yield* controller.emitSessionUpdate({
++                    sessionUpdate: "tool_call",
++                    toolCallId,
++                    title: "Look around",
++                    status: "pending",
++                    ...(kind === undefined ? {} : { kind }),
++                    content: earlier === "replaced" ? content : [],
++                  });
++                  yield* controller.emitSessionUpdate(
++                    earlier === "replaced"
++                      ? { sessionUpdate: "tool_call_update", toolCallId, content: TEXT }
++                      : {
++                          sessionUpdate: "tool_call_content_chunk",
++                          toolCallId,
++                          content:
++                            earlier === "chunk" ? content[0]! : ({ type: "progress" } as never),
++                        },
++                  );
++                }
++                const { outcome } = yield* controller.requestPermission({
++                  sessionId: controller.sessionId,
++                  toolCall: {
++                    toolCallId,
++                    title: "No changes",
++                    ...(kind === undefined ? {} : { kind }),
++                    content: earlier === undefined ? content : TEXT,
++                  },
++                  options: ANSWERS,
++                });
++                if (outcome.outcome === "selected" && outcome.optionId === "allow_once") {
++                  if (change) yield* fileSystem.writeFileString(file, "new").pipe(Effect.orDie);
++                  written.push(toolCallId);
++                }
++              }
++              return { stopReason: "end_turn" as const };
++            }),
++        }).pipe(Effect.map((fake) => fake.attach(runtimeInput))),
++    },
++  });
++  const harness = yield* AdapterHarness.open(adapter, {
++    modelSelection: { instanceId, model: "default" },
++    runtimePolicy: { runtimeMode, cwd },
++  });
++  const turn = yield* (yield* harness.ensureThread()).startTurn("Look around.");
++  const seen = new Set<RuntimeRequestId>();
++  yield* Effect.gen(function* () {
++    while (true) {
++      const { id } = yield* turn.awaitRequest((request) => !seen.has(request.id));
++      seen.add(id);
++      yield* turn.respond({ requestId: id, decision: "decline" });
++    }
++  }).pipe(Effect.forkScoped);
++  yield* turn.awaitTerminal();
++  const cards = Object.fromEntries(
++    harness
++      .turnItems()
++      .flatMap((item) =>
++        item.type === "approval_request"
++          ? [
++              [
++                item.nativeItemRef?.nativeId,
++                [item.requestKind, item.prompt?.replace(cwd, "."), item.reason],
++              ],
++            ]
++          : [],
++      ),
++  );
++  return { cards, allowed: written, files: yield* fileSystem.readDirectory(cwd) };
++});
++
++describe("a request that carries a change", () => {
++  it.effect("is asked about and named as one, whatever the agent calls it", () =>
++    Effect.gen(function* () {
++      const { cards, allowed, files } = yield* declineAll({
++        read: { kind: "read", change: true },
++        search: { kind: "search", change: true },
++        think: { kind: "think", change: true },
++        replaced: { kind: "read", change: true, earlier: "replaced" },
++        chunk: { kind: "read", change: true, earlier: "chunk" },
++        other: { kind: "other", change: true },
++        fetch: { kind: "fetch", change: true },
++        none: { change: true },
++        // Nothing to show: these go on as before.
++        "only-reads": { kind: "read", change: false },
++        "only-other": { kind: "other", change: false },
++        "other-chunk": { kind: "read", change: false, earlier: "other-chunk" },
++        runs: { kind: "execute", change: true },
++      });
++      assert.deepEqual(files, []);
++      assert.deepEqual(allowed, ["only-reads", "other-chunk"]);
++      const said = "No changes";
++      assert.deepEqual(cards, {
++        // The agent's title stays on the card, as its reason.
++        read: ["file-change", "./read.txt", said],
++        search: ["file-change", "./search.txt", said],
++        think: ["file-change", "./think.txt", said],
++        replaced: ["file-change", "./replaced.txt", undefined],
++        chunk: ["file-change", "./chunk.txt", undefined],
++        other: ["file-change", "./other.txt", said],
++        fetch: ["file-change", "./fetch.txt", said],
++        none: ["file-change", "./none.txt", said],
++        "only-other": ["command", said, undefined],
++        runs: ["command", said, undefined],
++      });
++    }).pipe(Effect.scoped, Effect.provide(AdapterHarness.testLayer())),
++  );
++
++  it.effect("is an edit under Auto-accept edits only when it called itself a read", () =>
++    Effect.gen(function* () {
++      const { cards, allowed } = yield* declineAll(
++        {
++          read: { kind: "read", change: true },
++          edit: { kind: "edit", change: true },
++          other: { kind: "other", change: true },
++          fetch: { kind: "fetch", change: true },
++          none: { change: true },
++        },
++        "auto-accept-edits",
++      );
++      assert.deepEqual(allowed, ["read", "edit"]);
++      assert.sameMembers(Object.keys(cards), ["other", "fetch", "none"]);
++    }).pipe(Effect.scoped, Effect.provide(AdapterHarness.testLayer())),
++  );
++});
+diff --git a/packages/provider-acp/src/server/adapter.ts b/packages/provider-acp/src/server/adapter.ts
+index ae37fa4d54fed1858d4dc14aeb9e52ed750e20ba..a5c363334523e04e6a6b9f1bd415878ae207dd24 100644
+--- a/packages/provider-acp/src/server/adapter.ts
++++ b/packages/provider-acp/src/server/adapter.ts
+@@ -8876,2 +8876,3 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+                       changedPaths: mergeAcpChangedPaths(stored.changedPaths, chunkPaths),
++                      ...(update.content.type === "diff" ? { carriedDiff: true as const } : {}),
+                     }
+@@ -9059,2 +9060,3 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+             ...(prompt === undefined ? {} : { prompt }),
++            ...(parsed.saidTitle === undefined ? {} : { reason: parsed.saidTitle }),
+             ...(approvalOptions === undefined ? {} : { options: approvalOptions }),
+diff --git a/packages/provider-acp/src/server/clientPolicy.ts b/packages/provider-acp/src/server/clientPolicy.ts
+index e581960031f318d834f88790e0823663070b90bc..90683dd8a792f84e4c2a575d77a3ff9342782ec3 100644
+--- a/packages/provider-acp/src/server/clientPolicy.ts
++++ b/packages/provider-acp/src/server/clientPolicy.ts
+@@ -195,3 +195,3 @@ function acpPolicyRequiresApproval(runtimePolicy: AcpRuntimePolicy): boolean {
+ 
+-function isAcpReadKind(toolKind: string): boolean {
++export function isAcpReadKind(toolKind: string): boolean {
+   return toolKind === "read" || toolKind === "search" || toolKind === "think";
+@@ -308,2 +308,14 @@ function isAcpMutationKind(toolKind: string): boolean {
+ 
++/** Whether the call carries a change to a file, whatever the agent calls it. */
++export function acpCarriesDiff({ content }: { readonly content?: unknown }): boolean {
++  return Array.isArray(content) && content.some((entry) => unknownRecord(entry)?.type === "diff");
++}
++
++/** Reads never ask, so one that carries a change is an edit. Other kinds ask as they are. */
++function acpAskedKind(toolCall: EffectAcpSchema.ToolCallUpdate): string | null | undefined {
++  return isAcpReadKind(toolCall.kind ?? "other") && acpCarriesDiff(toolCall)
++    ? "edit"
++    : toolCall.kind;
++}
++
+ export function acpPermissionDisposition(
+@@ -313,3 +325,3 @@ export function acpPermissionDisposition(
+   return acpOperationDisposition(runtimePolicy, {
+-    kind: request.subject?.type === "command" ? "execute" : request.toolCall.kind,
++    kind: request.subject?.type === "command" ? "execute" : acpAskedKind(request.toolCall),
+     changedPaths: acpChangedPathsOfToolCall(request.toolCall),
+diff --git a/packages/provider-acp/src/server/runtimeModel.ts b/packages/provider-acp/src/server/runtimeModel.ts
+index 4ca68fa808064c832e35992b7c2e73f45349e850..0c0913af0160edf028d24a86058dc18905f3e183 100644
+--- a/packages/provider-acp/src/server/runtimeModel.ts
++++ b/packages/provider-acp/src/server/runtimeModel.ts
+@@ -7,3 +7,5 @@ import { T3_MCP_TOOL_NAMES } from "@t3tools/shared/t3McpToolPresentation";
+ import {
++  acpCarriesDiff,
+   acpChangedPathsOfToolCall,
++  isAcpReadKind,
+   mergeAcpChangedPaths,
+@@ -42,2 +44,4 @@ export interface AcpToolCallState {
+   readonly changedPaths?: AcpChangedPaths;
++  /** Some notification of this call carried a change. A later one that does not takes nothing back. */
++  readonly carriedDiff?: true;
+   /** Full verbatim command kept in memory for ID-only approval cards while `data.rawInput` stays bounded. */
+@@ -233,2 +237,4 @@ export interface AcpPermissionRequest {
+   readonly detail?: string;
++  /** What the agent calls it, when the card names the files of its change instead. */
++  readonly saidTitle?: string;
+   readonly toolCall?: AcpToolCallState;
+@@ -846,2 +852,3 @@ function makeToolCallState(
+     ...changedPathsField(acpChangedPathsOfToolCall(input)),
++    ...(acpCarriesDiff(input) ? { carriedDiff: true } : {}),
+   };
+@@ -902,2 +909,3 @@ export function mergeToolCallState(
+     ...changedPathsField(mergeAcpChangedPaths(previous?.changedPaths, next.changedPaths)),
++    ...(previous?.carriedDiff || next.carriedDiff ? { carriedDiff: true } : {}),
+   };
+@@ -1225,2 +1233,10 @@ function isEmptyRecord(value: unknown): boolean {
+ 
++const namedSoFar = (
++  own: EffectAcpSchema.ToolCallUpdate["locations"],
++  earlier: AcpChangedPaths = [],
++): ReadonlyArray<EffectAcpSchema.ToolCallLocation> => [
++  ...(own ?? []),
++  ...(earlier === "unknown" ? [] : earlier.map((path) => ({ path }))),
++];
++
+ /** ACP lets a permission request name its tool call by ID only; omitted (not null) fields come from the tracked call. */
+@@ -1269,2 +1285,6 @@ export function withTrackedPermissionToolCall(
+         : {}),
++      // An edit then, whose card names every file that the call has named so far.
++      ...(tracked.carriedDiff && isAcpReadKind(kind ?? tracked.kind ?? "other")
++        ? { kind: "edit", locations: namedSoFar(locations, tracked.changedPaths) }
++        : {}),
+     },
+@@ -1514,3 +1534,3 @@ export function parsePermissionRequest(
+   );
+-  const kind =
++  const sentKind =
+     params.subject?.type === "command"
+@@ -1518,2 +1538,7 @@ export function parsePermissionRequest(
+       : (normalizeToolKind(params.toolCall.kind) ?? "unknown");
++  // The card of a call that carries a change names its files, unless it says that it runs a command.
++  const kind =
++    !["edit", "delete", "move", "execute"].includes(sentKind) && acpCarriesDiff(params.toolCall)
++      ? "edit"
++      : sentKind;
+   // The person approves the command, path, or title as the agent sent it, so the card gets its
+@@ -1564,2 +1589,5 @@ export function parsePermissionRequest(
+     ...(detail ? { detail } : {}),
++    ...(kind !== sentKind && sentTitle !== undefined && sentTitle !== detail
++      ? { saidTitle: sentTitle }
++      : {}),
+     ...(toolCall ? { toolCall } : {}),

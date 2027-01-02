@@ -1,0 +1,742 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 16:06:01 +0000
+Subject: [PATCH] server: "Revert files too" is refused when a deleted thread
+ worked in the folder
+
+Intent: two threads can work in one worktree, and "Revert files too" in one of them is refused while the other exists, because it would undo the other's work. Once that other thread was deleted, the same revert went through and removed its finished files without a word, though deleting a thread leaves its worktree and files in place. A deleted thread now counts too when its agent still worked after the checkpoint the revert goes back to. One that had stopped before has its files in the checkpoint, so it does not count, and no folder is blocked for good. The time comes from the provider turns, since a deletion purges runs and tool calls. A deleted side chat does not count, nor do the subagents deleted with it, because the refusal tells people to delete side chats; a deleted subagent of the reverted thread itself does not count either. Known gap: a Claude background subagent has no turn of its own, so what it wrote after its deleted parent's last turn, and after the checkpoint, is not seen; nothing kept after a deletion reliably says when it last worked. A thread that left the folder, for another project or another checkout, counts as well, deleted or not, when it still worked there after the checkpoint; so do the subagents that went with it. Its first run elsewhere wrote the new folder over the only record of the old one. The thread's checkpoint scope now keeps the folders it has left, each with the time, and the clean-up after a deletion leaves those rows; checkpoints and their refs go as before. A folder left before the checkpoint does not count, and a thread that never moved gets no entry. An older version drops the list at the thread's next run and is then as before. Known gap: a subagent that the provider runs itself has no scope, so its folder is not remembered. The refusal now says that the other thread may be a deleted one. Rewinding without restoring files works as before.
+
+Kind: temporary. Goes when upstream's restore check counts deleted threads itself.
+
+Upstream: none known.
+
+Check: apps/server/src/orchestration-v2/deletedThreadWork.test.ts, on a real repository.
+Fork-Patch: deleted-thread-protects.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/orchestration-v2/CheckpointRestoreSafety.ts b/apps/server/src/orchestration-v2/CheckpointRestoreSafety.ts
+index fce944bab5c3c3132ef0b835db98abd62a13ed46..af9650977238f7b806bae9c83c209ebd4e0ed80a 100644
+--- a/apps/server/src/orchestration-v2/CheckpointRestoreSafety.ts
++++ b/apps/server/src/orchestration-v2/CheckpointRestoreSafety.ts
+@@ -9,2 +9,3 @@ import {
+ import type { TaskFolder } from "@t3tools/contracts/workspaceFolders";
++import type * as DateTime from "effect/DateTime";
+ import * as Effect from "effect/Effect";
+@@ -21,3 +22,3 @@ const STOPPED_SUBAGENT_STATUSES = new Set(["completed", "interrupted", "cancelle
+ export const SHARED_WORKSPACE_RESTORE_MESSAGE =
+-  "File restore requires an isolated worktree. This workspace may contain changes from another thread or a side chat. Rewind the conversation without restoring files instead, or delete side chats you no longer need.";
++  "File restore requires an isolated worktree. This workspace may contain changes from another thread, even a deleted one, or a side chat. Rewind the conversation without restoring files instead, or delete side chats you no longer need.";
+ 
+@@ -35,2 +36,4 @@ export const isCheckpointRestoreIsolated = Effect.fn("orchestrationV2.isCheckpoi
+       readonly path: Path.Path;
++      /** When the checkpoint was captured. Without it, every deleted thread that worked counts. */
++      readonly restoredTo?: DateTime.Utc;
+     },
+@@ -84,4 +87,5 @@ export const isCheckpointRestoreIsolated = Effect.fn("orchestrationV2.isCheckpoi
+           worktreePath,
++          dependencies.restoredTo,
+         );
+-        const scopeCwds = yield* projections.getCheckpointScopeCwds();
++        const scopeCwds = yield* projections.getCheckpointScopeCwds(dependencies.restoredTo);
+         const threadsById = new Map(threads.map((candidate) => [candidate.id, candidate]));
+diff --git a/apps/server/src/orchestration-v2/CheckpointRollbackService.ts b/apps/server/src/orchestration-v2/CheckpointRollbackService.ts
+index 0512c490a739e21205ba8fb5c783d83867aca753..eea39c060fd13d3e0fbd8c36735a7a91077827d4 100644
+--- a/apps/server/src/orchestration-v2/CheckpointRollbackService.ts
++++ b/apps/server/src/orchestration-v2/CheckpointRollbackService.ts
+@@ -347,2 +347,3 @@ export const layer: Layer.Layer<
+         path,
++        restoredTo: checkpoint.capturedAt,
+       });
+diff --git a/apps/server/src/orchestration-v2/Orchestrator.ts b/apps/server/src/orchestration-v2/Orchestrator.ts
+index 6b690d9849568a151cb22ac32999628160b40dd9..c5776a643032a40d1fed60ce230be402e55251f5 100644
+--- a/apps/server/src/orchestration-v2/Orchestrator.ts
++++ b/apps/server/src/orchestration-v2/Orchestrator.ts
+@@ -20128,2 +20128,3 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+             projections: projectionStore,
++            restoredTo: targetCheckpoint.capturedAt,
+           },
+diff --git a/apps/server/src/orchestration-v2/ProjectionStore.ts b/apps/server/src/orchestration-v2/ProjectionStore.ts
+index 09271057108800c7292fdbbf56f064af710d75d7..0d915eaa5c22749857e8c6766761f7e018c75958 100644
+--- a/apps/server/src/orchestration-v2/ProjectionStore.ts
++++ b/apps/server/src/orchestration-v2/ProjectionStore.ts
+@@ -140,2 +140,8 @@ import { threadHtmlRenderAttachmentIds } from "../attachmentStore.ts";
+ import { DELEGATED_TASK_MESSAGE_CONDITION } from "./delegatedTaskMessage.ts";
++import {
++  deletedThreadsAtWorkSince,
++  leftFoldersAtWorkSince,
++  scopePayloadWithLeftFolders,
++  startedLineage,
++} from "./deletedThreadWork.ts";
+ import {
+@@ -1418,4 +1424,9 @@ export interface ProjectionStoreV2Shape {
+   ) => Effect.Effect<ProjectionCheckpointContext, ProjectionStoreV2Error>;
+-  /** Every thread's checkpoint scope folders, unordered, read at once for restore checks. */
+-  readonly getCheckpointScopeCwds: () => Effect.Effect<
++  /**
++   * Every thread's checkpoint scope folders, unordered, read at once for restore checks. With them
++   * the folders it has left since, where it still worked after `restoredTo`.
++   */
++  readonly getCheckpointScopeCwds: (
++    restoredTo?: DateTime.Utc,
++  ) => Effect.Effect<
+     ReadonlyMap<ThreadId, ReadonlyArray<{ readonly cwd: string }>>,
+@@ -1430,2 +1441,4 @@ export interface ProjectionStoreV2Shape {
+     worktreePath: string,
++    /** Deleted threads that worked after this time are listed too. */
++    restoredTo?: DateTime.Utc,
+   ) => Effect.Effect<
+@@ -4766,3 +4779,3 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
+                 created_at = excluded.created_at,
+-                payload_json = excluded.payload_json
++                payload_json = ${scopePayloadWithLeftFolders(sql)}
+             `);
+@@ -16363,3 +16376,3 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
+ 
+-    const getCheckpointScopeCwds: ProjectionStoreV2Shape["getCheckpointScopeCwds"] = () =>
++    const getCheckpointScopeCwds: ProjectionStoreV2Shape["getCheckpointScopeCwds"] = (restoredTo) =>
+       sql<{ readonly thread_id: ThreadId; readonly cwd: string }>`
+@@ -16367,2 +16380,3 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
+         FROM orchestration_v2_projection_checkpoint_scopes
++        UNION ALL ${leftFoldersAtWorkSince(sql, restoredTo)}
+       `.pipe(
+@@ -16373,3 +16387,3 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
+     const getRestoreIsolationThreads = Effect.fn("ProjectionStore.getRestoreIsolationThreads")(
+-      function* (threadId: ThreadId, worktreePath: string) {
++      function* (threadId: ThreadId, worktreePath: string, restoredTo?: DateTime.Utc) {
+         const { rows, peerRows } = yield* sql.withTransaction(
+@@ -16382,6 +16396,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
+                 json_extract(t.payload_json, '$.worktreePath') AS worktree_path,
+-                json_extract(t.payload_json, '$.lineage.parentThreadId') AS parent_thread_id,
+-                json_extract(t.payload_json, '$.lineage.relationshipToParent') AS relationship_to_parent
++                ${startedLineage(sql, "t", "parentThreadId")} AS parent_thread_id,
++                ${startedLineage(sql, "t", "relationshipToParent")} AS relationship_to_parent
+               FROM orchestration_v2_projection_threads t
+               WHERE t.deleted_at IS NULL
++                OR t.thread_id IN (${deletedThreadsAtWorkSince(sql, threadId, restoredTo)})
+               ORDER BY t.archived_at IS NOT NULL, t.updated_at ASC, t.thread_id ASC
+diff --git a/apps/server/src/orchestration-v2/deletedThreadWork.test.ts b/apps/server/src/orchestration-v2/deletedThreadWork.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..19c407d870a8aa6d018afcd770390afc94ce68cf
+--- /dev/null
++++ b/apps/server/src/orchestration-v2/deletedThreadWork.test.ts
+@@ -0,0 +1,480 @@
++import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
++import * as NodeServices from "@effect/platform-node/NodeServices";
++import { assert, it } from "@effect/vitest";
++import {
++  CheckpointScopeId,
++  CommandId,
++  EventId,
++  NodeId,
++  ProjectId,
++  ProviderSessionId,
++  ProviderThreadId,
++  ProviderTurnId,
++  RunId,
++  ThreadId,
++} from "@t3tools/contracts/baseSchemas";
++import type { OrchestrationV2AppThreadLineage } from "@t3tools/contracts/orchestrationV2";
++import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
++import * as Context from "effect/Context";
++import * as DateTime from "effect/DateTime";
++import * as Effect from "effect/Effect";
++import * as FileSystem from "effect/FileSystem";
++import * as Layer from "effect/Layer";
++import * as Result from "effect/Result";
++import * as SqlClient from "effect/sql/SqlClient";
++
++import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
++import * as ServerConfig from "../config.ts";
++import * as GitManager from "../git/GitManager.ts";
++import * as GitWorkflowService from "../git/GitWorkflowService.ts";
++import * as SqlitePersistence from "../persistence/Sqlite.ts";
++import { ServerActivation } from "../serverActivation.ts";
++import * as ServerSettings from "../serverSettings.ts";
++import * as StorageCleanup from "../storageCleanup.ts";
++import * as TerminalManager from "../terminal/Manager.ts";
++import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
++import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
++import * as VcsProcess from "../vcs/VcsProcess.ts";
++import * as TaskFolders from "../workspace/TaskFolders.ts";
++import {
++  checkpointCapturedEvent,
++  checkpointScopeCreatedEvent,
++  makeCheckpoint,
++  makeCheckpointScope,
++  makeRollbackAdapter,
++  workspaceFoldersTestLayer,
++} from "../../testkit/CheckpointFixtures.ts";
++import {
++  makeProviderThread,
++  makeRun,
++  makeThread,
++  providerThreadUpdatedEvent,
++  runEvent,
++  TEST_PROVIDER_DRIVER as driver,
++  TEST_PROVIDER_INSTANCE_ID as instanceId,
++  threadCreatedEvent,
++} from "../../testkit/PersistenceFixtures.ts";
++import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
++import { SHARED_WORKSPACE_RESTORE_MESSAGE } from "./CheckpointRestoreSafety.ts";
++import * as CheckpointService from "./CheckpointService.ts";
++import * as EffectWorker from "./EffectWorker.ts";
++import * as EventSink from "./EventSink.ts";
++import * as Orchestrator from "./Orchestrator.ts";
++import * as PendingSettleScripts from "./PendingSettleScripts.ts";
++import * as ProjectStore from "./ProjectStore.ts";
++import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
++
++const layerDatabase = SqlitePersistence.layerMemory;
++const layerVcsProcess = VcsProcess.layer.pipe(Layer.provide(NodeServices.layer));
++const layerTest = Layer.mergeAll(
++  NodeServices.layer,
++  NodeCrypto.layer,
++  layerDatabase,
++  layerVcsProcess,
++  ProjectStore.layer.pipe(Layer.provide(layerDatabase)),
++  ServerSettings.layerTest(),
++  IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layer)),
++  GitVcsDriver.layer.pipe(
++    Layer.provideMerge(
++      ServerConfig.layerTest(process.cwd(), { prefix: "t3-deleted-thread-work-config-" }),
++    ),
++    Layer.provide(Layer.merge(NodeCrypto.layer, NodeServices.layer)),
++  ),
++  ProviderReplayHarness.layerWithRegistry(
++    { name: "deleted-thread-work" },
++    ProviderAdapterRegistry.layerFromAdapters([makeRollbackAdapter({ instanceId, driver })]),
++    {
++      databaseLayer: layerDatabase,
++      runEffectWorker: false,
++      settings: { providerInstances: { [instanceId]: { driver, enabled: true } } },
++    },
++  ).pipe(Layer.provide(Layer.merge(NodeCrypto.layer, NodeServices.layer))),
++  Layer.fresh(CheckpointService.layer).pipe(
++    Layer.provide(
++      Layer.mergeAll(
++        IdAllocator.layer,
++        workspaceFoldersTestLayer(),
++        CheckpointStore.layer.pipe(
++          Layer.provide(VcsDriverRegistry.layer.pipe(Layer.provide(layerVcsProcess))),
++        ),
++      ),
++    ),
++    Layer.provide(Layer.merge(NodeCrypto.layer, NodeServices.layer)),
++  ),
++);
++
++const threadId = ThreadId.make("thread:reverted");
++const otherId = ThreadId.make("thread:deleted");
++const subagentId = ThreadId.make("thread:deleted:subagent");
++const childOf = (
++  lineage: Pick<OrchestrationV2AppThreadLineage, "relationshipToParent" | "sideChat">,
++): OrchestrationV2AppThreadLineage => ({
++  parentThreadId: threadId,
++  rootThreadId: threadId,
++  ...lineage,
++});
++
++/** The server's own clean-up on the same database. Only what the threads here never use is a stub. */
++const cleanUp = Effect.gen(function* () {
++  const context = yield* Layer.build(StorageCleanup.layer).pipe(
++    Effect.provideService(GitWorkflowService.GitWorkflowService, {
++      currentBranch: () => Effect.succeed(null),
++    } as unknown as GitWorkflowService.GitWorkflowService["Service"]),
++    Effect.provideService(GitManager.GitManager, {
++      invalidateStatus: () => Effect.void,
++    } as unknown as GitManager.GitManager["Service"]),
++    Effect.provideService(TerminalManager.TerminalManager, {
++      listMetadata: Effect.succeed([]),
++    } as unknown as TerminalManager.TerminalManager["Service"]),
++    Effect.provideService(PendingSettleScripts.PendingSettleScripts, {
++      has: () => false,
++    } as unknown as PendingSettleScripts.PendingSettleScripts["Service"]),
++    Effect.provideService(TaskFolders.TaskFolders, {
++      find: () => Effect.succeed(null),
++    } as unknown as TaskFolders.TaskFolders["Service"]),
++    Effect.provideService(ServerActivation, Effect.never),
++  );
++  yield* Context.get(context, StorageCleanup.StorageCleanup).runNow;
++});
++
++// The checkpoint is ten minutes old, and the other agent stopped this many minutes ago.
++it.live.each([
++  { name: "worked after the checkpoint", stopped: 5, refused: true },
++  { name: "stopped before the checkpoint", stopped: 15, refused: false },
++  {
++    name: "was a fork that worked after it",
++    stopped: 5,
++    refused: true,
++    lineage: childOf({ relationshipToParent: "fork" }),
++  },
++  {
++    name: "was a side chat",
++    stopped: 5,
++    refused: false,
++    lineage: childOf({ relationshipToParent: "fork", sideChat: true }),
++  },
++  {
++    name: "was a side chat whose subagent worked after it",
++    stopped: 5,
++    refused: false,
++    lineage: childOf({ relationshipToParent: "fork", sideChat: true }),
++    workedAsSubagent: true,
++  },
++  {
++    name: "had a subagent that worked after it",
++    stopped: 5,
++    refused: true,
++    workedAsSubagent: true,
++  },
++  {
++    name: "was the reverted thread's own subagent",
++    stopped: 5,
++    refused: false,
++    lineage: childOf({ relationshipToParent: "subagent" }),
++  },
++  {
++    name: "was a fork that worked after it, and the reverted thread is its captain",
++    stopped: 5,
++    refused: true,
++    lineage: childOf({ relationshipToParent: "subagent" }),
++    begunAs: childOf({ relationshipToParent: "fork" }),
++  },
++  {
++    name: "lives, and the reverted thread is the captain of this fork",
++    stopped: 5,
++    refused: true,
++    lineage: childOf({ relationshipToParent: "subagent" }),
++    begunAs: childOf({ relationshipToParent: "fork" }),
++    alive: true,
++  },
++  { name: "worked after it and was moved away", stopped: 5, refused: true, left: "moved" },
++  {
++    name: "had a subagent that worked after it and was moved away with it",
++    stopped: 5,
++    refused: true,
++    workedAsSubagent: true,
++    left: "moved",
++  },
++  {
++    name: "worked after it, was moved away and went on there",
++    stopped: 5,
++    refused: true,
++    left: "moved",
++    wentOn: true,
++  },
++  {
++    name: "worked after it, went back to the project's folder and went on there",
++    stopped: 5,
++    refused: true,
++    left: "switched",
++    wentOn: true,
++  },
++  {
++    name: "left, came back after it, and left again",
++    stopped: 5,
++    refused: true,
++    left: "moved",
++    wentOn: true,
++    cameBack: true,
++  },
++  {
++    name: "stopped before it, was moved away and went on there",
++    stopped: 15,
++    refused: false,
++    left: "moved",
++    wentOn: true,
++  },
++  {
++    name: "lives, worked after it, was moved away and went on there",
++    stopped: 5,
++    refused: true,
++    left: "moved",
++    wentOn: true,
++    alive: true,
++  },
++  {
++    name: "lives, stopped before it, was moved away and went on there",
++    stopped: 15,
++    refused: false,
++    left: "moved",
++    wentOn: true,
++    alive: true,
++  },
++])("file restore where the other thread $name, refused: $refused", (testCase) =>
++  Effect.gen(function* () {
++    const fs = yield* FileSystem.FileSystem;
++    const vcs = yield* VcsProcess.VcsProcess;
++    const sql = yield* SqlClient.SqlClient;
++    const orchestrator = yield* Orchestrator.OrchestratorV2;
++    const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
++    const checkpoints = yield* CheckpointService.CheckpointServiceV2;
++    const now = yield* DateTime.now;
++    const capturedAt = DateTime.subtract(now, { minutes: 10 });
++    const stoppedAt = DateTime.subtract(now, { minutes: testCase.stopped });
++
++    const cwd = yield* fs.realPath(
++      yield* fs.makeTempDirectoryScoped({ prefix: "t3-deleted-thread-work-" }),
++    );
++    const git = (...args: ReadonlyArray<string>) =>
++      vcs.run({ operation: "deletedThreadWork.test.git", command: "git", cwd, args });
++    const write = (name: string) => fs.writeFileString(`${cwd}/${name}`, `${name}\n`);
++    yield* write("README.md");
++    yield* git("init", "-b", "main");
++    yield* git("config", "user.email", "deleted-thread@test.local");
++    yield* git("config", "user.name", "Deleted Thread");
++    yield* git("add", ".");
++    yield* git("commit", "-m", "initial commit");
++
++    const providerThreadId = ProviderThreadId.make("provider-thread:reverted");
++    const scope = makeCheckpointScope(threadId, CheckpointScopeId.make("scope"), capturedAt, {
++      providerThreadId,
++      cwd,
++    });
++    // The other agent's file is in the checkpoint only when it had stopped by then.
++    if (testCase.stopped > 10) yield* write("other.txt");
++    yield* checkpoints.captureBaseline({ scope, ordinalWithinScope: 0 });
++    yield* write("other.txt");
++    yield* write("mine.txt");
++    const checkpoint = makeCheckpoint(threadId, scope.id, 0, capturedAt, {
++      ref: yield* CheckpointService.checkpointRefForScopeOrdinal({
++        scopeId: scope.id,
++        ordinalWithinScope: 0,
++      }),
++    });
++    const workerId = testCase.workedAsSubagent ? subagentId : otherId;
++    const otherProviderThreadId = ProviderThreadId.make("provider-thread:deleted");
++    const elsewhereRoot = yield* fs.realPath(
++      yield* fs.makeTempDirectoryScoped({ prefix: "t3-deleted-thread-project-" }),
++    );
++    // A repository too: the clean-up leaves the scopes of any other folder alone.
++    yield* git("init", "-b", "main", elsewhereRoot);
++    // What a run of the other agent leaves: the scope as the server makes it, and its turn.
++    const work = Effect.fnUntraced(function* (ordinal: number, folder: string, until: number) {
++      const startedAt = DateTime.subtract(now, { minutes: until + 1 });
++      const completedAt = DateTime.subtract(now, { minutes: until });
++      const nodeId = NodeId.make(`node:deleted:${ordinal}`);
++      const workerScope = yield* checkpoints.prepareRootRunScope({
++        threadId: workerId,
++        runId: RunId.make(`run:deleted:${ordinal}`),
++        rootNodeId: nodeId,
++        providerThreadId: otherProviderThreadId,
++        cwd: folder,
++        createdAt: startedAt,
++      });
++      const repositoryScope = makeCheckpointScope(
++        workerId,
++        CheckpointScopeId.make("scope:deleted:repository"),
++        startedAt,
++        { cwd: folder, kind: "manual", parentScopeId: workerScope.id, repositoryPath: "/tracked" },
++      );
++      return [
++        checkpointScopeCreatedEvent(`deleted:scope:${ordinal}`, workerScope),
++        // The new place has no such repository, so that scope goes on naming the old folder.
++        ...(folder === cwd && !testCase.alive
++          ? [checkpointScopeCreatedEvent(`deleted:repository:${ordinal}`, repositoryScope)]
++          : []),
++        {
++          id: EventId.make(`deleted:turn:${ordinal}`),
++          type: "provider-turn.updated" as const,
++          threadId: workerId,
++          driver,
++          providerInstanceId: instanceId,
++          occurredAt: completedAt,
++          payload: {
++            id: ProviderTurnId.make(`turn:deleted:${ordinal}`),
++            providerThreadId: otherProviderThreadId,
++            nodeId,
++            runAttemptId: null,
++            nativeTurnRef: null,
++            ordinal,
++            status: "completed" as const,
++            startedAt,
++            completedAt,
++          },
++        },
++      ];
++    });
++    const sink = yield* EventSink.EventSinkV2;
++    yield* sink.write({
++      events: [
++        threadCreatedEvent(
++          "reverted",
++          makeThread(threadId, capturedAt, {
++            worktreePath: cwd,
++            activeProviderThreadId: providerThreadId,
++          }),
++        ),
++        providerThreadUpdatedEvent(
++          "reverted:provider-thread",
++          makeProviderThread(threadId, providerThreadId, capturedAt, {
++            providerSessionId: ProviderSessionId.make("session:reverted"),
++            nativeThreadRef: { driver, nativeId: "native:reverted", strength: "strong" },
++          }),
++        ),
++        checkpointScopeCreatedEvent("reverted:scope", scope),
++        checkpointCapturedEvent("reverted:checkpoint", checkpoint),
++        runEvent(
++          "reverted:run",
++          "run.created",
++          makeRun(threadId, RunId.make("run:reverted"), capturedAt, { providerThreadId }),
++        ),
++        threadCreatedEvent(
++          "deleted",
++          makeThread(otherId, capturedAt, {
++            worktreePath: cwd,
++            ...(testCase.lineage === undefined ? {} : { lineage: testCase.lineage }),
++            ...(testCase.begunAs === undefined
++              ? {}
++              : { takenOver: { at: DateTime.formatIso(now), lineage: testCase.begunAs } }),
++          }),
++        ),
++        ...(testCase.workedAsSubagent
++          ? [
++              threadCreatedEvent(
++                "deleted:subagent",
++                makeThread(subagentId, capturedAt, {
++                  worktreePath: cwd,
++                  lineage: {
++                    parentThreadId: otherId,
++                    relationshipToParent: "subagent",
++                    rootThreadId: testCase.lineage?.rootThreadId ?? otherId,
++                  },
++                }),
++              ),
++            ]
++          : []),
++        runEvent(
++          "deleted:run",
++          "run.created",
++          makeRun(workerId, RunId.make("run:deleted"), stoppedAt),
++        ),
++        ...(testCase.cameBack
++          ? [...(yield* work(1, cwd, 17)), ...(yield* work(2, elsewhereRoot, 15))]
++          : []),
++        ...(yield* work(3, cwd, testCase.stopped)),
++      ],
++    });
++
++    if (testCase.left !== undefined) {
++      const home = ProjectId.make(`project:${otherId}`);
++      const elsewhere = ProjectId.make("project:elsewhere");
++      for (const projectId of [home, elsewhere]) {
++        const at = DateTime.formatIso(capturedAt);
++        yield* sql`INSERT INTO projection_projects ${sql.insert({
++          project_id: projectId,
++          title: projectId,
++          workspace_root: elsewhereRoot,
++          scripts_json: "[]",
++          created_at: at,
++          updated_at: at,
++        })}`;
++      }
++      yield* orchestrator.dispatch(
++        testCase.left === "moved"
++          ? {
++              type: "thread.workspace.move",
++              commandId: CommandId.make("leave"),
++              threadId: otherId,
++              projectId: elsewhere,
++              worktreePath: null,
++              expectedProjectId: home,
++              expectedWorktreePath: cwd,
++            }
++          : {
++              type: "thread.metadata.update",
++              commandId: CommandId.make("leave"),
++              threadId: otherId,
++              worktreePath: null,
++            },
++      );
++      const { thread } = yield* orchestrator.getThreadProjection(workerId);
++      assert.isNull(thread.worktreePath);
++      assert.isTrue(yield* fs.exists(`${cwd}/other.txt`));
++      if (testCase.wentOn) {
++        yield* sink.write({ events: yield* work(4, elsewhereRoot, 2) });
++      }
++    }
++
++    if (!testCase.alive) {
++      yield* orchestrator.dispatch({
++        type: "thread.delete",
++        commandId: CommandId.make("delete"),
++        threadId: otherId,
++      });
++      yield* worker.drain();
++      // The real deletion takes a subagent along and leaves no run to ask.
++      const runs = yield* sql`
++        SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id = ${workerId}
++      `;
++      assert.lengthOf(runs, 0);
++    }
++    // Every sweep meets the rows that stay again.
++    yield* Effect.andThen(cleanUp, cleanUp);
++
++    const rollback = yield* orchestrator
++      .dispatch({
++        type: "checkpoint.rollback",
++        commandId: CommandId.make("rollback"),
++        threadId,
++        checkpointId: checkpoint.id,
++        scopeId: scope.id,
++      })
++      .pipe(Effect.result);
++    yield* worker.drain();
++    const { thread } = yield* orchestrator.getThreadProjection(threadId);
++    assert.isNull(thread.rollbackFailure ?? null);
++    const refusal = Result.isFailure(rollback) ? String(rollback.failure.cause) : null;
++    assert.equal(yield* fs.exists(`${cwd}/other.txt`), testCase.refused || testCase.stopped > 10);
++    assert.equal(yield* fs.exists(`${cwd}/mine.txt`), testCase.refused);
++    assert.equal(refusal, testCase.refused ? SHARED_WORKSPACE_RESTORE_MESSAGE : null);
++    // Of a thread that left, its own scope stays, and nothing of the repository.
++    const scopes = yield* sql<{ readonly cwd: string; readonly left: string | null }>`
++      SELECT json_extract(payload_json, '$.cwd') AS cwd,
++        (SELECT group_concat(key) FROM json_each(payload_json, '$.leftFolders')) AS "left"
++      FROM orchestration_v2_projection_checkpoint_scopes WHERE thread_id = ${workerId}
++    `;
++    const left = testCase.cameBack ? `${cwd},${elsewhereRoot}` : cwd;
++    const row = testCase.wentOn ? { cwd: elsewhereRoot, left } : { cwd, left: null };
++    assert.deepEqual(scopes, testCase.left === undefined && !testCase.alive ? [] : [row]);
++  }).pipe(Effect.scoped, Effect.provide(Layer.fresh(layerTest))),
++);
+diff --git a/apps/server/src/orchestration-v2/deletedThreadWork.ts b/apps/server/src/orchestration-v2/deletedThreadWork.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..cd831e3d65a0ff0583a8ebc9cf6093c7d6fe57d8
+--- /dev/null
++++ b/apps/server/src/orchestration-v2/deletedThreadWork.ts
+@@ -0,0 +1,122 @@
++import type { ThreadId } from "@t3tools/contracts/baseSchemas";
++import * as DateTime from "effect/DateTime";
++import type * as SqlClient from "effect/sql/SqlClient";
++
++/**
++ * A field of a thread's lineage as it was when the thread began. One that a captain took over counts
++ * as its subagent from then on, but what it did before was no work of the captain's.
++ */
++export const startedLineage = (
++  sql: SqlClient.SqlClient,
++  row: string,
++  field: "parentThreadId" | "relationshipToParent" | "sideChat",
++) =>
++  sql`json_extract(${sql(row)}.payload_json,
++    CASE WHEN json_type(${sql(row)}.payload_json, '$.takenOver') = 'object'
++      THEN ${`$.takenOver.lineage.${field}`} ELSE ${`$.lineage.${field}`} END)`;
++
++/**
++ * Deleted threads whose agent still worked after `since`: a restore to that time would undo work
++ * nobody can see any more. Provider turns say so, because a deletion purges runs and tool calls.
++ * Without `since`, every deleted thread that ever worked counts.
++ */
++export const deletedThreadsAtWorkSince = (
++  sql: SqlClient.SqlClient,
++  restoredThreadId: ThreadId,
++  since: DateTime.Utc | undefined,
++) => {
++  // Both sides come from DateTime.formatIso, so the strings order like the times.
++  const time = since === undefined ? "" : DateTime.formatIso(since);
++  const threadLineage = (field: Parameters<typeof startedLineage>[2]) =>
++    sql`CASE WHEN json_valid(thread.payload_json)
++      THEN ${startedLineage(sql, "thread", field)} END`;
++  // Walks up from the few threads that worked: looking for subagents from the top reads every thread.
++  // CROSS JOIN keeps that order. The restored thread's own subagents did that thread's work, and a
++  // refused restore tells people to delete side chats, which takes a side chat's subagents along.
++  return sql`
++    WITH RECURSIVE worked(thread_id) AS MATERIALIZED (
++      SELECT other.thread_id
++      FROM orchestration_v2_projection_threads AS other
++      WHERE other.deleted_at > ${time}
++        AND json_valid(other.payload_json)
++        AND EXISTS (
++          SELECT 1 FROM orchestration_v2_projection_provider_turns AS turn
++          WHERE turn.thread_id = other.thread_id
++            AND COALESCE(turn.completed_at, other.deleted_at) > ${time}
++        )
++    ),
++    ancestry(worked_id, thread_id) AS (
++      SELECT thread_id, thread_id FROM worked
++      UNION
++      SELECT ancestry.worked_id, ${threadLineage("parentThreadId")}
++      FROM ancestry
++      CROSS JOIN orchestration_v2_projection_threads AS thread
++        ON thread.thread_id = ancestry.thread_id
++      WHERE ${threadLineage("relationshipToParent")} = 'subagent'
++    )
++    SELECT thread_id FROM worked
++    EXCEPT
++    SELECT ancestry.worked_id
++    FROM ancestry
++    CROSS JOIN orchestration_v2_projection_threads AS thread
++      ON thread.thread_id = ancestry.thread_id
++    WHERE thread.thread_id = ${restoredThreadId}
++      OR (thread.deleted_at IS NOT NULL AND ${threadLineage("sideChat")} = 1)
++  `;
++};
++
++const scopes = "orchestration_v2_projection_checkpoint_scopes";
++const jsonField = (sql: SqlClient.SqlClient, row: string, name: string) =>
++  sql`CASE WHEN json_valid(${sql(row)}.payload_json)
++    THEN json_extract(${sql(row)}.payload_json, ${`$.${name}`}) END`;
++
++/**
++ * The payload that a run's checkpoint scope stores. A thread has one scope of its own, and each run
++ * writes its folder anew, so the row also keeps the folders the thread has left, each with the
++ * start of the first run elsewhere. Only the database knows them: an event never carries them.
++ */
++export const scopePayloadWithLeftFolders = (sql: SqlClient.SqlClient) => {
++  const left = jsonField(sql, scopes, "leftFolders");
++  const moved = sql`${jsonField(sql, scopes, "cwd")} <> json_extract(excluded.payload_json, '$.cwd')`;
++  return sql`CASE WHEN ${moved} OR ${left} IS NOT NULL
++    THEN json_set(excluded.payload_json, '$.leftFolders', json_patch(
++      COALESCE(${left}, '{}'),
++      CASE WHEN ${moved}
++        THEN json_object(${jsonField(sql, scopes, "cwd")}, excluded.created_at) ELSE '{}' END
++    ))
++    ELSE excluded.payload_json END`;
++};
++
++/**
++ * The left folders where a turn that began before the thread left was still at work after `since`.
++ * One without an end counts until the thread left, so no folder is blocked for good.
++ */
++export const leftFoldersAtWorkSince = (
++  sql: SqlClient.SqlClient,
++  since: DateTime.Utc | undefined,
++) => sql`
++  SELECT scope.thread_id, folder.key AS cwd
++  FROM ${sql(scopes)} AS scope, json_each(scope.payload_json, '$.leftFolders') AS folder
++  WHERE EXISTS (
++    SELECT 1 FROM orchestration_v2_projection_provider_turns AS turn
++    WHERE turn.thread_id = scope.thread_id
++      AND COALESCE(turn.started_at, '') < folder.value
++      AND COALESCE(turn.completed_at, folder.value)
++        > ${since === undefined ? "" : DateTime.formatIso(since)}
++  )
++`;
++
++/**
++ * For the clean-up after a deletion: the own scope of a thread that has left a folder, for another
++ * project or another checkout. Only this row still says that the thread worked there. A tracked
++ * repository's scope goes: it has no time, and would speak against a restore it has no part in.
++ */
++export const isScopeOfMovedThread = (sql: SqlClient.SqlClient) =>
++  sql`(${jsonField(sql, scopes, "repositoryPath")} IS NULL
++    AND (${jsonField(sql, scopes, "leftFolders")} IS NOT NULL OR EXISTS (
++      SELECT 1 FROM orchestration_v2_projection_threads AS thread
++      LEFT JOIN projection_projects AS project ON project.project_id = thread.project_id
++      WHERE thread.thread_id = ${sql(scopes)}.thread_id
++        AND ${jsonField(sql, scopes, "cwd")}
++          <> COALESCE(${jsonField(sql, "thread", "worktreePath")}, project.workspace_root)
++    )))`;
+diff --git a/apps/server/src/storageCleanup.ts b/apps/server/src/storageCleanup.ts
+index 4a1e6a0ab31fd85aad9d551ffeae8880ce68ea88..da36169fa3734a32092e4528cda44cf5f991d47e 100644
+--- a/apps/server/src/storageCleanup.ts
++++ b/apps/server/src/storageCleanup.ts
+@@ -60,2 +60,3 @@ import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManag
+ import { checkpointRefForScopeOrdinal } from "./orchestration-v2/CheckpointService.ts";
++import { isScopeOfMovedThread } from "./orchestration-v2/deletedThreadWork.ts";
+ import { providerThreadLogPath } from "./provider/EventNdjsonLogger.ts";
+@@ -3302,2 +3303,3 @@ const make = Effect.gen(function* () {
+               AND ${stillDeleted("orchestration_v2_projection_checkpoint_scopes")}
++              AND NOT ${isScopeOfMovedThread(sql)}
+           `;

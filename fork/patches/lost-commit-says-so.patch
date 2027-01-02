@@ -1,0 +1,713 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 04:14:16 +0000
+Subject: [PATCH] web, mobile: a Git action that got no answer says so
+
+Intent: when the connection dropped while a commit, a push, a pull request or a pull was on its way, the button of the web app went back without a word, whether the action was done or not: a commit that never arrived looked like one that worked. It now says that the connection dropped before the answer came, and to check whether it was done: the words of the other presses, "before this finished", read as not done, also when the commit was there. The phone app in apps/mobile, which showed the raw reason of the interrupt, gets the same sentence, alone, where it stood under "Git action failed" or "Could not pull"; the one in apps/mobile-nitro said a sentence of this kind already, and it no longer stands under "Git action failed" there either, in a thread or in the menu of a new one. Switching a branch, making a branch and making a worktree say the same there when the line is lost, and so does merging a thread back; an error that the server did answer with is still called a failure. The server ends the action's stream with an interrupt only when the request itself ends, so the sentence is true there too; the story that expected a bare interrupt follows. Cancelling a push stays silent, and a branch that the action had already created is followed as before.
+
+Kind: temporary. Goes when upstream's Git commands give a lost request a reason of its own.
+
+Upstream: none known.
+
+Check: lostGitAction.test.ts (packages/client-runtime/src/state), lostGitReply.browser.test.tsx (apps/web/src/components) and 'got no answer' in use-selected-thread-git-actions.test.ts (apps/mobile/src/state), threadGit.test.ts (apps/mobile-nitro/src/features/thread/git). By hand: press Commit and cut the connection before it is done.
+Fork-Patch: lost-commit-says-so.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/mobile-nitro/src/features/newChat/useDraftGitMenu.ts b/apps/mobile-nitro/src/features/newChat/useDraftGitMenu.ts
+index 6a1297233b83eddbca9e3d1dc86c586d3c34a574..719a192e174ba52ea875de352c40456d6cd03a0d 100644
+--- a/apps/mobile-nitro/src/features/newChat/useDraftGitMenu.ts
++++ b/apps/mobile-nitro/src/features/newChat/useDraftGitMenu.ts
+@@ -5,3 +5,2 @@ import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+ import {
+-  gitActionDoneTitle,
+   requiresDefaultBranchConfirmation,
+@@ -20,3 +19,2 @@ import { randomUUID } from "../../platform/native.ts";
+ import type { DetailRoutes } from "../../routes.ts";
+-import { commandError } from "../../state/forge.ts";
+ import { appAtomRegistry } from "../../state/registry.ts";
+@@ -26,3 +24,3 @@ import type { HeaderMenu } from "../../ui/NavigationBar.tsx";
+ import { alert, showToast } from "../../ui/uikit.ts";
+-import { openExistingPullRequest } from "../thread/git/threadGit.ts";
++import { openExistingPullRequest, showGitFailure } from "../thread/git/threadGit.ts";
+ import { compactStatus, quickActionIcon } from "../thread/git/useThreadGitMenu.ts";
+@@ -86,6 +84,3 @@ export function useDraftGitMenu(
+   const fail = (result: AsyncResult.Failure<unknown, unknown>) =>
+-    alert(
+-      gitActionDoneTitle(result, mNow) ?? mNow(msg("Git action failed")),
+-      commandError(result) ?? mNow(msg("An error occurred.")),
+-    );
++    showGitFailure(result, mNow(msg("An error occurred.")));
+   const runQuickAction = async () => {
+diff --git a/apps/mobile-nitro/src/features/thread/git/threadGit.test.ts b/apps/mobile-nitro/src/features/thread/git/threadGit.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..b0d175e41e5aaa0fc2084999d96ca4b59c5134c4
+--- /dev/null
++++ b/apps/mobile-nitro/src/features/thread/git/threadGit.test.ts
+@@ -0,0 +1,82 @@
++// oxlint-disable t3code/no-mock-soup-in-tests -- the native window and the connection exist only in the app.
++import { EnvironmentRpcUnavailableError } from "@t3tools/client-runtime/rpc";
++import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import * as Cause from "effect/Cause";
++import * as AsyncResult from "effect/reactivity/AsyncResult";
++import { expect, it, vi } from "vite-plus/test";
++
++const { showAlert, track } = vi.hoisted(() => ({ showAlert: vi.fn(), track: vi.fn() }));
++
++vi.mock("../../../i18n/messages.ts", () => ({ m: String, useMessages: vi.fn() }));
++vi.mock("../../../platform/native.ts", () => ({}));
++vi.mock("../../../state/forge.ts", () => ({
++  commandError: ({ cause }: { cause: Cause.Cause<Error> }) =>
++    (Cause.squash(cause) as Error).message,
++}));
++vi.mock("../../../state/server.ts", () => ({ readEnvironmentScope: () => true }));
++vi.mock("../../../state/threadList.ts", () => ({ workspaceConnections: {} }));
++vi.mock("../../../state/threads.ts", () => ({}));
++vi.mock("../../../state/vcs.ts", () => ({ vcsActionManager: { track }, vcsEnvironment: {} }));
++vi.mock("../../../ui/uikit.ts", () => ({ showAlert, showToast: vi.fn() }));
++
++import {
++  checkoutThreadBranch,
++  createThreadBranch,
++  createThreadWorktree,
++  pullThreadBranch,
++  showGitFailure,
++} from "./threadGit.ts";
++
++const target = {
++  environmentId: EnvironmentId.make("env"),
++  threadId: ThreadId.make("thread"),
++  cwd: "/work",
++  workspaceRoot: "/work",
++  worktreePath: null,
++  branch: "main",
++  projectId: "project",
++};
++const message = "The connection dropped before the answer came. Check whether it was done.";
++
++it("does not call a Git action failed that got no answer", async () => {
++  for (const error of [
++    new EnvironmentRpcUnavailableError({ environmentId: "env", message, outcomeUnknown: true }),
++    new Error("The remote refused."),
++  ]) {
++    track.mockResolvedValueOnce(AsyncResult.failure(Cause.fail(error)));
++    await pullThreadBranch(target);
++  }
++  expect(showAlert.mock.calls).toEqual([
++    [message, ""],
++    ["Git action failed", "The remote refused."],
++  ]);
++});
++
++it.each([
++  ["a switched branch", () => checkoutThreadBranch(target, "other")],
++  ["a new branch", () => createThreadBranch(target, "new")],
++  ["a new worktree", () => createThreadWorktree(target, { baseBranch: "main", newBranch: "new" })],
++])("does not call %s failed when the line was gone before the answer", async (_what, act) => {
++  showAlert.mockClear();
++  // These commands end with the bare interrupt; a defect is an answer of the server's.
++  for (const cause of [Cause.interrupt(1), Cause.die(new Error("It broke."))]) {
++    track.mockResolvedValueOnce(AsyncResult.failure(cause));
++    await act();
++  }
++  expect(showAlert.mock.calls).toEqual([
++    [message, ""],
++    ["Git action failed", "It broke."],
++  ]);
++});
++
++it("does not say that a merge back failed when the line was gone before the answer", () => {
++  showAlert.mockClear();
++  const title = "Couldn't merge back";
++  for (const cause of [Cause.interrupt(1), Cause.fail(new Error("The thread is busy."))]) {
++    showGitFailure(AsyncResult.failure(cause), title, title);
++  }
++  expect(showAlert.mock.calls).toEqual([
++    [message, ""],
++    [title, "The thread is busy."],
++  ]);
++});
+diff --git a/apps/mobile-nitro/src/features/thread/git/threadGit.ts b/apps/mobile-nitro/src/features/thread/git/threadGit.ts
+index d85e123aeecbab9c00c71025ebfc15de92ebe99f..eb32532654565c1a1e6564feda0bb3fd0b523de2 100644
+--- a/apps/mobile-nitro/src/features/thread/git/threadGit.ts
++++ b/apps/mobile-nitro/src/features/thread/git/threadGit.ts
+@@ -2,3 +2,9 @@ import { useAtomMount, useAtomValue } from "@effect/atom-react";
+ import { resolveChangeRequestLinkTarget } from "@t3tools/client-runtime/change-request-links";
+-import { type AtomCommandResult, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
++import { isLostTransportCause } from "@t3tools/client-runtime/rpc";
++import {
++  type AtomCommandResult,
++  isEnvironmentRpcUnavailable,
++  runAtomCommand,
++  squashAtomCommandFailure,
++} from "@t3tools/client-runtime/state/runtime";
+ import {
+@@ -152,2 +158,18 @@ function showFailure(message: string, title = m(msg("Git action failed"))) {
+ 
++export function showGitFailure(
++  result: AsyncResult.Failure<unknown, unknown>,
++  fallback: string,
++  title = gitActionDoneTitle(result, m) ?? undefined,
++) {
++  const lost = isLostTransportCause(result.cause);
++  const message = lost
++    ? m(msg("The connection dropped before the answer came. Check whether it was done."))
++    : failureMessage(result, fallback);
++  const error = squashAtomCommandFailure(result);
++  // Without an answer it may have worked, so nothing says that it failed.
++  if (lost || (isEnvironmentRpcUnavailable(error) && error.outcomeUnknown === true))
++    void showAlert(message, "");
++  else showFailure(message, title);
++}
++
+ function failureMessage(result: AtomCommandResult<unknown, unknown>, fallback: string): string {
+@@ -215,6 +237,3 @@ async function mutate<T>(
+   if (AsyncResult.isFailure(result)) {
+-    showFailure(
+-      failureMessage(result, m(msg("Git action failed."))),
+-      gitActionDoneTitle(result, m) ?? undefined,
+-    );
++    showGitFailure(result, m(msg("Git action failed.")));
+     return null;
+diff --git a/apps/mobile-nitro/src/features/thread/git/useThreadGitMenu.ts b/apps/mobile-nitro/src/features/thread/git/useThreadGitMenu.ts
+index c7ef0de4c81f661d9aebbbb7ea30a0b32838a841..05a0ed2f9497cc18236a1b63cb8903edd240ae66 100644
+--- a/apps/mobile-nitro/src/features/thread/git/useThreadGitMenu.ts
++++ b/apps/mobile-nitro/src/features/thread/git/useThreadGitMenu.ts
+@@ -24,3 +24,2 @@ import { m as mNow, type MessageResolver, useMessages } from "../../../i18n/mess
+ import type { DetailRoutes } from "../../../routes.ts";
+-import { commandError } from "../../../state/forge.ts";
+ import { useReconciledThreadPullRequests } from "../../../state/pullRequestObservations.ts";
+@@ -30,3 +29,2 @@ import { environmentThreadShells, threadEnvironment } from "../../../state/threa
+ import type { MenuItem } from "../../../ui/NavigationBar.tsx";
+-import { showAlert } from "../../../ui/uikit.ts";
+ import {
+@@ -39,2 +37,3 @@ import {
+   runThreadGitActionWithPrompt,
++  showGitFailure,
+   termKind,
+@@ -211,6 +210,5 @@ export function useThreadGitMenu(input: {
+     mergingBack.current = false;
+-    const failure = commandError(result);
+-    if (failure !== null) {
+-      void showAlert(mNow(msg("Couldn't merge back")), failure);
+-      return;
++    if (result._tag === "Failure") {
++      const title = mNow(msg("Couldn't merge back"));
++      return showGitFailure(result, title, title);
+     }
+diff --git a/apps/mobile/src/features/threads/DraftThreadHeader.tsx b/apps/mobile/src/features/threads/DraftThreadHeader.tsx
+index f7b97730720503d89d4a819910e7be21e18cad24..4e841a4820bae96f7e6278e3166a98ba9ae05796 100644
+--- a/apps/mobile/src/features/threads/DraftThreadHeader.tsx
++++ b/apps/mobile/src/features/threads/DraftThreadHeader.tsx
+@@ -3,3 +3,8 @@ import * as Dialog from "../../components/ui/Dialog";
+ import { useNavigation } from "@react-navigation/native";
+-import { atomCommandFailureMessage } from "@t3tools/client-runtime/state/runtime";
++import {
++  atomCommandFailureMessage,
++  type AtomCommandResult,
++  isEnvironmentRpcUnavailable,
++  squashAtomCommandFailure,
++} from "@t3tools/client-runtime/state/runtime";
+ import { gitActionDoneTitle, vcsActionLabelText } from "@t3tools/client-runtime/state/vcs";
+@@ -47,2 +52,12 @@ export function DraftThreadHeader(props: {
+   };
++  const alertFailure = (
++    title: string,
++    result: Extract<AtomCommandResult<unknown, unknown>, { readonly _tag: "Failure" }>,
++  ) => {
++    const error = squashAtomCommandFailure(result);
++    const sentence = atomCommandFailureMessage(result, messages);
++    // Without an answer it may have worked, so nothing says that it failed.
++    if (isEnvironmentRpcUnavailable(error) && error.outcomeUnknown === true) Dialog.alert(sentence);
++    else Dialog.alert(title, sentence);
++  };
+   const requiresThread = () =>
+@@ -81,4 +96,3 @@ export function DraftThreadHeader(props: {
+           const result = await pull({ environmentId, input: { cwd: props.cwd } });
+-          if (AsyncResult.isFailure(result))
+-            Dialog.alert(gt`Could not pull`, atomCommandFailureMessage(result, messages));
++          if (AsyncResult.isFailure(result)) alertFailure(gt`Could not pull`, result);
+         },
+@@ -92,6 +106,3 @@ export function DraftThreadHeader(props: {
+           if (AsyncResult.isFailure(result)) {
+-            Dialog.alert(
+-              gitActionDoneTitle(result, messages) ?? gt`Git action failed`,
+-              atomCommandFailureMessage(result, messages),
+-            );
++            alertFailure(gitActionDoneTitle(result, messages) ?? gt`Git action failed`, result);
+             return null;
+diff --git a/apps/mobile/src/state/use-selected-thread-git-actions.test.ts b/apps/mobile/src/state/use-selected-thread-git-actions.test.ts
+index ad5bc405f358f2d76d2b98be29d1dc92e693d8e4..440fb9382f5fb2f66d2697fb3accde0c9ae972cb 100644
+--- a/apps/mobile/src/state/use-selected-thread-git-actions.test.ts
++++ b/apps/mobile/src/state/use-selected-thread-git-actions.test.ts
+@@ -4,2 +4,3 @@ import {
+ } from "@t3tools/contracts/auth";
++import { EnvironmentRpcUnavailableError } from "@t3tools/client-runtime/rpc";
+ import type { VcsListRefsResult } from "@t3tools/contracts/git";
+@@ -26,3 +27,4 @@ const state = vi.hoisted(() => ({
+   metadataRequests: [] as { environmentId: string; branch: string }[],
+-  results: [] as { type: string; description?: string }[],
++  results: [] as { type: string; title?: string; description?: string }[],
++  lostReply: null as Error | null,
+   afterGitAction: undefined as (() => void) | undefined,
+@@ -121,3 +123,6 @@ vi.mock("./vcs", () => ({
+     },
+-    pull: async () => AsyncResult.success({ status: "pulled", refName: state.branch }),
++    pull: async () =>
++      state.lostReply
++        ? AsyncResult.failure(Cause.fail(state.lostReply))
++        : AsyncResult.success({ status: "pulled", refName: state.branch }),
+   },
+@@ -129,2 +134,3 @@ vi.mock("./vcs", () => ({
+         state.actionCwds.push(target.cwd);
++        if (state.lostReply) return AsyncResult.failure(Cause.fail(state.lostReply));
+         if (input.featureBranch) state.branch = "feature";
+@@ -159,2 +165,3 @@ describe("thread Git mutation permissions", () => {
+     state.results = [];
++    state.lostReply = null;
+     state.afterGitAction = undefined;
+@@ -163,2 +170,18 @@ describe("thread Git mutation permissions", () => {
+ 
++  it("does not call a commit or a pull failed that got no answer", async () => {
++    const message = "The connection dropped before the answer came. Check whether it was done.";
++    state.lostReply = new EnvironmentRpcUnavailableError({
++      environmentId: "environment",
++      message,
++      outcomeUnknown: true,
++    });
++    const actions = useSelectedThreadGitActions();
++    await actions.onRunSelectedThreadGitAction({ action: "commit" });
++    await actions.onPullSelectedThreadBranch();
++    expect(state.results.map(({ title, description }) => [title, description])).toEqual([
++      [message, undefined],
++      [message, undefined],
++    ]);
++  });
++
+   it.each([false, true])(
+diff --git a/apps/mobile/src/state/use-selected-thread-git-actions.ts b/apps/mobile/src/state/use-selected-thread-git-actions.ts
+index cd25abc551ccd46f9de9f32a1b7e72b54f2559fa..d2e5211669b6ca96c4df7487fa327ec626d4eefb 100644
+--- a/apps/mobile/src/state/use-selected-thread-git-actions.ts
++++ b/apps/mobile/src/state/use-selected-thread-git-actions.ts
+@@ -4,3 +4,6 @@ import { errorDisplayMessage, gitCommandErrorDetail } from "@t3tools/client-runt
+ import { EnvironmentProject, EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+-import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
++import {
++  type AtomCommandResult,
++  isEnvironmentRpcUnavailable,
++} from "@t3tools/client-runtime/state/runtime";
+ import {
+@@ -242,7 +245,12 @@ export function useSelectedThreadGitActions(repository?: GitRepositoryTarget) {
+       setPendingConnectionError(message);
+-      reportGitActionResult({
+-        type: "error",
+-        title: gitActionDoneTitle(result, m) ?? m(msg("Git action failed")),
+-        description: message,
+-      });
++      reportGitActionResult(
++        // Without an answer it may have worked, so nothing says that it failed.
++        isEnvironmentRpcUnavailable(error) && error.outcomeUnknown === true
++          ? { type: "error", title: message }
++          : {
++              type: "error",
++              title: gitActionDoneTitle(result, m) ?? m(msg("Git action failed")),
++              description: message,
++            },
++      );
+       return null;
+diff --git a/apps/web/src/components/GitActionsControl.tsx b/apps/web/src/components/GitActionsControl.tsx
+index 63b3a1daa21cf0b6c236bf799c2e58209273bc79..a693f26cebc82db07e8cdcf9ced875dc5a7eb443 100644
+--- a/apps/web/src/components/GitActionsControl.tsx
++++ b/apps/web/src/components/GitActionsControl.tsx
+@@ -77,2 +77,3 @@ import { WizardPopup, WizardHeader, WizardSteps, WizardPanel, WizardFooter } fro
+ import { StartTruncatedPath } from "./StartTruncatedPath";
++import { toastLostReply } from "./toastLostReply";
+ import { Button } from "~/components/ui/button";
+@@ -1360,3 +1361,3 @@ function CheckoutGitActionsControl({
+       onFailed?.(submittedSelection ? createdBranch : undefined);
+-      if (isAtomCommandInterrupted(result)) {
++      if (isAtomCommandInterrupted(result) || toastLostReply(result, messages, scopedToastData)) {
+         if (featureBranch && createdBranch && gitCwd !== null && branchFollower?.canFollow()) {
+@@ -1485,3 +1486,6 @@ function CheckoutGitActionsControl({
+         if (result._tag === "Failure") {
+-          if (isAtomCommandInterrupted(result)) {
++          if (
++            isAtomCommandInterrupted(result) ||
++            toastLostReply(result, messages, threadToastData)
++          ) {
+             return;
+diff --git a/apps/web/src/components/lostGitReply.browser.test.tsx b/apps/web/src/components/lostGitReply.browser.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..1515bac37309cbf2c224f5f6050687c38c9ddc53
+--- /dev/null
++++ b/apps/web/src/components/lostGitReply.browser.test.tsx
+@@ -0,0 +1,125 @@
++import { RegistryContext } from "@effect/atom-react";
++import { scopeThreadRef } from "@t3tools/client-runtime/environment";
++import { WS_METHODS } from "@t3tools/contracts/rpc";
++import type * as Context from "effect/Context";
++import * as Effect from "effect/Effect";
++import * as Stream from "effect/Stream";
++import { expect, it, vi } from "vite-plus/test";
++import { page } from "vite-plus/test/browser";
++
++// Loads the lazy chat route before the test's own time starts.
++import "~/components/ChatView";
++import { GitActionsControl } from "~/components/GitActionsControl";
++import "~/index.css";
++import { appAtomRegistry } from "~/rpc/atomRegistry";
++import {
++  ENVIRONMENT_ID,
++  answerRpc,
++  installFakeEnvironment,
++  threadWithHistory,
++  type FakeDriver,
++} from "../../test/fakeEnvironment";
++import { openApp } from "../../test/openApp";
++import { render } from "../../test/render";
++
++// The socket is the only fake layer, as in upstream's own tests of the whole app.
++// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- the fake environment is reached only so.
++vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (importOriginal) => {
++  const [actual, { fakeDriver }, Layer] = await Promise.all([
++    importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
++    import("../../test/fakeEnvironment"),
++    import("effect/Layer"),
++  ]);
++  return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
++});
++
++const finished = {
++  action: "commit",
++  branch: { status: "skipped_not_requested" },
++  commit: { status: "created", commitSha: "abc1234", subject: "Add notes" },
++  push: { status: "skipped_not_requested" },
++  pr: { status: "skipped_not_requested" },
++  toast: { title: "Committed abc1234", cta: { kind: "none" } },
++};
++
++/** The app on a thread, and the button alone: its panel hides it until somebody picks it there. */
++async function openGitButton(name: string, changed: boolean) {
++  const thread = threadWithHistory(name, 1);
++  // A folder of its own: the app refreshes the project's, and Git commands of one folder queue.
++  const cwd = `/workspace/${thread.id}`;
++  const files = changed ? [{ path: "notes.txt", insertions: 1, deletions: 0 }] : [];
++  const scope = new DisposableStack();
++  scope.use(installFakeEnvironment([thread]));
++  scope.use(
++    answerRpc(WS_METHODS.subscribeVcsStatus, () =>
++      Stream.concat(
++        Stream.succeed({
++          _tag: "snapshot",
++          local: {
++            isRepo: true,
++            hasPrimaryRemote: !changed,
++            isDefaultRef: false,
++            refName: "main",
++            hasWorkingTreeChanges: changed,
++            workingTree: { files, insertions: files.length, deletions: 0 },
++          },
++          remote: { hasUpstream: !changed, aheadCount: 0, behindCount: changed ? 0 : 1, pr: null },
++        }),
++        Stream.never,
++      ),
++    ),
++  );
++  await page.viewport(1400, 900);
++  const app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
++  await expect.element(page.getByText(`${thread.id}: question 0`).first()).toBeVisible();
++  const control = await render(
++    <RegistryContext.Provider value={appAtomRegistry}>
++      <GitActionsControl
++        target={{ key: thread.id, cwd, name: "render" }}
++        threadRef={scopeThreadRef(ENVIRONMENT_ID, thread.id)}
++      />
++    </RegistryContext.Provider>,
++  );
++  return {
++    control,
++    [Symbol.asyncDispose]: async () => {
++      await control[Symbol.asyncDispose]();
++      await app[Symbol.asyncDispose]();
++      scope.dispose();
++    },
++  };
++}
++
++const sentence = "The connection dropped before the answer came. Check whether it was done.";
++
++// A connection that drops interrupts the request.
++it.each([
++  {
++    button: "Commit",
++    method: WS_METHODS.gitRunStackedAction,
++    lost: () => Stream.fromEffect(Effect.interrupt),
++  },
++  { button: "Pull", method: WS_METHODS.vcsPull, lost: () => Effect.interrupt },
++])("says that $button got no answer", async ({ button, method, lost }) => {
++  using _action = answerRpc(method, lost);
++  await using app = await openGitButton(`lost-${button.toLowerCase()}`, button === "Commit");
++  await app.control.getByRole("button", { name: button, exact: true }).click();
++  await expect.element(page.getByText(sentence).first()).toBeVisible();
++  // Asked once: a notice goes by itself, and a repeated question would wait for that.
++  expect(page.getByText(/^(Action|Pull) failed$/).query()).toBeNull();
++});
++
++it("shows a Commit as done that finished before the connection dropped", async () => {
++  using _action = answerRpc(
++    WS_METHODS.gitRunStackedAction,
++    ({ actionId, cwd, action }: { readonly [key in "actionId" | "cwd" | "action"]: string }) =>
++      Stream.concat(
++        Stream.succeed({ actionId, cwd, action, kind: "action_finished", result: finished }),
++        Stream.fromEffect(Effect.interrupt),
++      ),
++  );
++  await using app = await openGitButton("lost-reply-only", true);
++  await app.control.getByRole("button", { name: "Commit", exact: true }).click();
++  await expect.element(app.control.getByText("Committed abc1234").first()).toBeVisible();
++  expect(page.getByText(sentence).query()).toBeNull();
++});
+diff --git a/apps/web/src/components/toastLostReply.ts b/apps/web/src/components/toastLostReply.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..a9db7bd15912c60ff35e47bf5665f26d8e4b2123
+--- /dev/null
++++ b/apps/web/src/components/toastLostReply.ts
+@@ -0,0 +1,32 @@
++import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
++import {
++  type AtomCommandResult,
++  isEnvironmentRpcUnavailable,
++  squashAtomCommandFailure,
++} from "@t3tools/client-runtime/state/runtime";
++import type { M } from "gt-react";
++
++import { stackedThreadToast, toastManager } from "./ui/toast";
++
++/**
++ * Says that a command got no answer, and returns whether it did. Without an answer it may have
++ * worked, so the title does not say that it failed.
++ */
++export function toastLostReply(
++  result: AtomCommandResult<unknown, unknown>,
++  resolve: M,
++  data: Parameters<typeof stackedThreadToast>[0]["data"],
++): boolean {
++  if (result._tag !== "Failure") return false;
++  const error = squashAtomCommandFailure(result);
++  if (!isEnvironmentRpcUnavailable(error) || error.outcomeUnknown !== true) return false;
++  toastManager.add(
++    stackedThreadToast({
++      type: "error",
++      title: errorDisplayMessage(error, resolve),
++      timeout: 0,
++      ...(data === undefined ? {} : { data }),
++    }),
++  );
++  return true;
++}
+diff --git a/packages/client-runtime/src/state/lostGitAction.test.ts b/packages/client-runtime/src/state/lostGitAction.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..c296fd78828ac882f36ec48b21d640bf9a7618ca
+--- /dev/null
++++ b/packages/client-runtime/src/state/lostGitAction.test.ts
+@@ -0,0 +1,89 @@
++import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
++import * as Effect from "effect/Effect";
++import * as Layer from "effect/Layer";
++import * as Stream from "effect/Stream";
++import * as Atom from "effect/reactivity/Atom";
++import * as AtomRegistry from "effect/reactivity/AtomRegistry";
++import { describe, expect, it, vi } from "vite-plus/test";
++
++import { EnvironmentRegistry } from "../connection/registry.ts";
++import { EnvironmentCacheStore } from "../platform/persistence.ts";
++import {
++  type AtomCommandResult,
++  isAtomCommandInterrupted,
++  runAtomCommand,
++  squashAtomCommandFailure,
++} from "./runtime.ts";
++import { createVcsActionManager, createVcsEnvironmentAtoms } from "./vcs.ts";
++
++const environmentId = EnvironmentId.make("remote");
++const target = { environmentId, cwd: "/repo" };
++
++/** Both Git commands against an environment whose requests end in `request`. */
++const commandsWhere = (request: Effect.Effect<never>) => {
++  const runtime = Atom.runtime(
++    Layer.merge(
++      Layer.succeed(EnvironmentRegistry, {
++        run: () => request,
++        runStream: () => Stream.fromEffect(request),
++      } as never),
++      Layer.succeed(EnvironmentCacheStore, {
++        clearVcsRefs: () => Effect.void,
++      } as never),
++    ),
++  );
++  return {
++    manager: createVcsActionManager<never, never>(runtime as never),
++    pull: createVcsEnvironmentAtoms<never, never>(runtime as never).pull,
++  };
++};
++
++describe("a Git action whose connection drops", () => {
++  const { manager, pull } = commandsWhere(Effect.interrupt);
++
++  const quiet = { reportFailure: false };
++
++  it.each([
++    {
++      name: "commit",
++      run: (registry: AtomRegistry.AtomRegistry): Promise<AtomCommandResult<unknown, unknown>> =>
++        runAtomCommand(
++          registry,
++          manager.runStackedAction(target),
++          { actionId: "one", action: "commit" },
++          quiet,
++        ),
++    },
++    {
++      name: "pull",
++      run: (registry: AtomRegistry.AtomRegistry): Promise<AtomCommandResult<unknown, unknown>> =>
++        runAtomCommand(registry, pull, { environmentId, input: { cwd: target.cwd } }, quiet),
++    },
++  ])("fails with a reason to show: $name", async ({ run }) => {
++    const registry = AtomRegistry.make();
++    const result = await run(registry);
++    const { isRunning } = registry.get(manager.stateAtom(target));
++    registry.dispose();
++    expect(result._tag === "Failure" && squashAtomCommandFailure(result)).toMatchObject({
++      message: "The connection dropped before the answer came. Check whether it was done.",
++      outcomeUnknown: true,
++    });
++    expect(isRunning).toBe(false);
++  });
++
++  it("stays an interrupt when the person cancels a push", async () => {
++    const registry = AtomRegistry.make();
++    const hanging = commandsWhere(Effect.never).manager;
++    const push = runAtomCommand(
++      registry,
++      hanging.runStackedAction(target),
++      { actionId: "two", action: "push" },
++      quiet,
++    );
++    await vi.waitFor(() => expect(registry.get(hanging.stateAtom(target)).cancel).toBeTruthy());
++    registry.get(hanging.stateAtom(target)).cancel?.();
++    const result = await push;
++    registry.dispose();
++    expect(isAtomCommandInterrupted(result)).toBe(true);
++  });
++});
+diff --git a/packages/client-runtime/src/state/lostGitAction.ts b/packages/client-runtime/src/state/lostGitAction.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..ecdf9c879189ad3d16e093c0684f855e36ffc9a3
+--- /dev/null
++++ b/packages/client-runtime/src/state/lostGitAction.ts
+@@ -0,0 +1,31 @@
++import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
++import { msg } from "gt-i18n";
++
++import type { EnvironmentRpcUnavailableError } from "../rpc/client.ts";
++import type { AtomCommand } from "./runtime.ts";
++import { toldWhenLost } from "./toldWhenLost.ts";
++
++/** `toldWhenLost` in words that fit a commit, a push or a pull: it can be done all the same. */
++export const gitToldWhenLost = <W extends { readonly environmentId: EnvironmentId }, A, E>(
++  command: AtomCommand<W, A, E>,
++) =>
++  toldWhenLost(command, [
++    msg("The connection dropped before the answer came. Check whether it was done."),
++  ]);
++
++/** The same for a command that is made for one environment. A person's Cancel stays silent. */
++export function gitActionToldWhenLost<W, A, E>(
++  environmentId: EnvironmentId | null,
++  command: AtomCommand<W, A, E>,
++): AtomCommand<W, A, E | EnvironmentRpcUnavailableError> {
++  if (environmentId === null) return command;
++  const told = gitToldWhenLost({
++    label: command.label,
++    run: (registry, target: { readonly environmentId: EnvironmentId; readonly input: W }) =>
++      command.run(registry, target.input),
++  });
++  return {
++    label: command.label,
++    run: (registry, input) => told.run(registry, { environmentId, input }),
++  };
++}
+diff --git a/packages/client-runtime/src/state/toldWhenLost.ts b/packages/client-runtime/src/state/toldWhenLost.ts
+index 7fa6c10d3343c6396d655545e13ebb88989b6ac4..cf6547eaeb5181cdba99aa48c696cd248bc3fb52 100644
+--- a/packages/client-runtime/src/state/toldWhenLost.ts
++++ b/packages/client-runtime/src/state/toldWhenLost.ts
+@@ -5,3 +5,3 @@ import { msg } from "gt-i18n";
+ 
+-import { translatableMessage } from "../errors/translatable.ts";
++import { type MarkedText, translatableMessage } from "../errors/translatable.ts";
+ import { EnvironmentRpcUnavailableError, isLostTransportCause } from "../rpc/client.ts";
+@@ -16,2 +16,3 @@ export function toldWhenLost<W extends { readonly environmentId: EnvironmentId }
+   command: AtomCommand<W, A, E>,
++  lost: MarkedText = [msg("The connection dropped before this finished.")],
+ ): AtomCommand<W, A, E | EnvironmentRpcUnavailableError> {
+@@ -28,3 +29,3 @@ export function toldWhenLost<W extends { readonly environmentId: EnvironmentId }
+                 outcomeUnknown: true,
+-                ...translatableMessage(msg("The connection dropped before this finished.")),
++                ...translatableMessage(...lost),
+               }),
+diff --git a/packages/client-runtime/src/state/vcs.ts b/packages/client-runtime/src/state/vcs.ts
+index 02f76c58bcbcf0b6aeb16c9702b2e054fca96011..05789d80b4affcae698334c21e778ec5dbe58250 100644
+--- a/packages/client-runtime/src/state/vcs.ts
++++ b/packages/client-runtime/src/state/vcs.ts
+@@ -38,2 +38,3 @@ import {
+ import { type AtomCommand, followStreamInEnvironment, runAtomCommand } from "./runtime.ts";
++import { gitToldWhenLost } from "./lostGitAction.ts";
+ import { toldWhenLost } from "./toldWhenLost.ts";
+@@ -453,9 +454,11 @@ export function createVcsEnvironmentAtoms<R, E>(
+     },
+-    pull: createEnvironmentRpcCommand(runtime, {
+-      label: "environment-data:vcs:pull",
+-      tag: WS_METHODS.vcsPull,
+-      scheduler: vcsCommandScheduler,
+-      concurrency: vcsCommandConcurrency,
+-      onSettled: invalidateRefs,
+-    }),
++    pull: gitToldWhenLost(
++      createEnvironmentRpcCommand(runtime, {
++        label: "environment-data:vcs:pull",
++        tag: WS_METHODS.vcsPull,
++        scheduler: vcsCommandScheduler,
++        concurrency: vcsCommandConcurrency,
++        onSettled: invalidateRefs,
++      }),
++    ),
+     refreshStatus: createEnvironmentRpcCommand(runtime, {
+diff --git a/packages/client-runtime/src/state/vcsAction.ts b/packages/client-runtime/src/state/vcsAction.ts
+index 342252ae70fbe54fe73386ab5dab651f5cca65e8..e07c038d17111c56d0f8c52e9a58b47fd8876d68 100644
+--- a/packages/client-runtime/src/state/vcsAction.ts
++++ b/packages/client-runtime/src/state/vcsAction.ts
+@@ -37,2 +37,3 @@ import { createCommandPermissions } from "./commandPermissions.ts";
+ import { noteDoneSteps } from "./gitActionDone.ts";
++import { gitActionToldWhenLost } from "./lostGitAction.ts";
+ import { vcsCommandScheduler } from "./vcsCommandScheduler.ts";
+@@ -591,4 +592,5 @@ export function createVcsActionManager<R, E>(
+     });
+-    runStackedActionCommands.set(commandKey, command);
+-    return command;
++    const told = gitActionToldWhenLost(requestedTarget.environmentId, command);
++    runStackedActionCommands.set(commandKey, told);
++    return told;
+   };
+diff --git a/packages/client-runtime/stories/Vcs.story.ts b/packages/client-runtime/stories/Vcs.story.ts
+index 3134318d070c806b0a7f92ef821212768032297e..e686b152312135e1d11efe3b36d75fa5477abd04 100644
+--- a/packages/client-runtime/stories/Vcs.story.ts
++++ b/packages/client-runtime/stories/Vcs.story.ts
+@@ -463,3 +463,3 @@ describe("Spec: VCS Subscriptions, Cached Refs, and Stacked Actions", () => {
+ 
+-        // 3. Interruption yields an interrupt-only failure, clears action state, and invalidates refs.
++        // 3. A reply that got lost is a failure with a reason, clears action state, and invalidates refs.
+         Vcs.configureRefs(box, { cache: { cwd, refs: Vcs.CACHED_REFS } }),
+@@ -469,3 +469,3 @@ describe("Spec: VCS Subscriptions, Cached Refs, and Stacked Actions", () => {
+           actionId: "invalidate-interrupted",
+-          expectResult: "interrupt",
++          expectResult: "failure",
+           expectActionState: "empty",

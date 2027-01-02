@@ -1,0 +1,508 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 21:04:07 +0000
+Subject: [PATCH] web: a message that is back in its field says that it was not
+ sent
+
+Intent: after a reload or a closed window the text of a message that had not reached the server stood in its field again, without a word: whoever looked away could take it for sent. The notice that an archived thread's message already had now comes for every message that is put back: "Message not sent", with the text. It goes by itself when the message arrives after all, or as soon as the field shows something else. When it goes because the message arrived, the text goes out of the field too, however late that is, so that Enter does not send it twice; a text that was changed stays. A file whose bytes the page finds again, or that it uploads again, by itself is no such change. And a second window that was open before the text was typed heard nothing when the first one was closed: the text came back only when the second one was reloaded. It now waits for every message of another window, and not only for a text that it showed itself; about ten seconds after that window was closed the text is in the field here, with the same notice, or is offered for copying when something else stands there. Not covered: a message whose files were still uploading is back without a notice, as before; and a new thread's draft that the second window does not know comes back at its next reload.
+
+Kind: temporary. Goes together with sent-message-survives-reload.patch.
+
+Upstream: #68651, in part: a queue that is kept on the device.
+
+Check: 'says that a message it gave back', 'after more than two minutes' and 'takes the bytes and the upload of a file' in apps/web/src/state/waitingMessages.browser.test.tsx, and 'that it never showed' and 'once the tab that kept it is closed' in waitingSecondTab.browser.test.tsx, where each test now starts with empty storage and one page of its own.
+Fork-Patch: unsent-message-says-so.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/state/waitingMessages.browser.test.tsx b/apps/web/src/state/waitingMessages.browser.test.tsx
+index 7970faaf3ee30f21cafce4284c098fbab10c1385..9d2530ffd3168384e6d6a28e540beb275bee0cbe 100644
+--- a/apps/web/src/state/waitingMessages.browser.test.tsx
++++ b/apps/web/src/state/waitingMessages.browser.test.tsx
+@@ -67,2 +67,4 @@ const hangingLine = {
+ const MESSAGE_DISPATCH_TIMEOUT_MS = 60_000;
++/** Ends the two minutes in which a text that was put back is taken out again. */
++const afterTwoMinutes: Array<() => void> = [];
+ const { setTimeout: startTimer } = window;
+@@ -75,3 +77,5 @@ vi.spyOn(window, "setTimeout").mockImplementation(((
+     ? 0
+-    : startTimer(handler, delay, ...args)) as typeof startTimer);
++    : delay === 2 * MESSAGE_DISPATCH_TIMEOUT_MS
++      ? afterTwoMinutes.push(handler as () => void)
++      : startTimer(handler, delay, ...args)) as typeof startTimer);
+ 
+@@ -143,2 +147,3 @@ async function send(
+ async function reloadPage(threadStateAtom = environmentThreadDetails.stateAtom) {
++  toastManager.close();
+   window.dispatchEvent(new Event("beforeunload"));
+@@ -205,2 +210,87 @@ it("gives each unconfirmed message back to its own thread, and none that did arr
+ 
++it.each(["typed", "arrived"])(
++  "says that a message it gave back was not sent, until something is %s",
++  async (what) => {
++    const thread = threadWithHistory(`wait-says-so-${what}`, 1);
++    using _environment = installFakeEnvironment([thread], hangingLine);
++    const messageId = await send(thread, "nobody got this");
++    await reloadPage();
++    await using _app = await openApp(pathOf(thread));
++    await expect.element(editor).toHaveTextContent("nobody got this");
++    const notice = page.getByRole("dialog", { name: "Message not sent" });
++    await expect.element(notice).toHaveTextContent("Message not sentnobody got this");
++    expect(page.getByText("Copy message", { exact: true }).query()).toBeNull();
++
++    if (what === "typed") {
++      await userEvent.click(editor);
++      await cdp().send("Input.insertText", { text: "!" });
++    } else pushMessage(thread, messageId, "it is there");
++    await expect.element(notice).not.toBeInTheDocument();
++    if (what === "typed") expect(fieldOf(thread)).toMatch(/!/);
++    else expect(fieldOf(thread)).toBe("");
++  },
++);
++
++it("empties the field with the notice when the message arrives after more than two minutes", async () => {
++  const thread = threadWithHistory("wait-arrived-late", 1);
++  using _environment = installFakeEnvironment([thread], hangingLine);
++  const messageId = await send(thread, "there in the end");
++  afterTwoMinutes.length = 0;
++  await reloadPage();
++  await using _app = await openApp(pathOf(thread));
++  const notice = page.getByRole("dialog", { name: "Message not sent" });
++  await expect.element(notice).toBeVisible();
++  await vi.waitFor(() => expect(afterTwoMinutes).not.toEqual([]));
++  for (const passed of afterTwoMinutes) passed();
++
++  pushMessage(thread, messageId, "it is there");
++  await expect.element(notice).not.toBeInTheDocument();
++  expect(fieldOf(thread)).toBe("");
++});
++
++it("takes the bytes and the upload of a file that it gave back for no change of the person's", async () => {
++  const thread = threadWithHistory("wait-file-again", 1);
++  using _environment = installFakeEnvironment([thread], hangingLine);
++  using _uploads = acceptUploads();
++  {
++    await using _app = await openApp(pathOf(thread));
++    await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
++    await pickTextFile(thread);
++    await userEvent.click(editor);
++    await cdp().send("Input.insertText", { text: "read the notes" });
++    // The text file stands in the field too.
++    await vi.waitFor(() => expect(fieldOf(thread)).toContain("read the notes"));
++    await userEvent.keyboard("{Enter}");
++    await vi.waitFor(() => expect(sentMessages()).toHaveLength(1));
++  }
++  const [{ messageId }] = sentMessages() as [ReturnType<typeof sentMessages>[number]];
++  await reloadPage();
++  await using _app = await openApp(pathOf(thread));
++  await expect.element(page.getByRole("dialog", { name: "Message not sent" })).toBeVisible();
++
++  const threadRef = scopeThreadRef(ENVIRONMENT_ID, thread.id);
++  const store = useComposerDraftStore.getState();
++  using close = vi.spyOn(toastManager, "close");
++  const [file] = store.getComposerDraft(threadRef)!.files;
++  // What a reload finds of a recording: first its name, and then its bytes.
++  expect(file!.file).toBeNull();
++  store.markFileUploadMissing(
++    threadRef,
++    file!.id,
++    file!.uploadEnvironmentId!,
++    file!.uploadedAttachmentId!,
++  );
++  store.restoreFileBytes(threadRef, file!.id, new File(["some notes"], "notes.txt"));
++  expect(store.getComposerDraft(threadRef)!.files[0]!.file).not.toBeNull();
++  store.setFileUpload(threadRef, file!.id, ENVIRONMENT_ID, "upload-again");
++  expect(store.getComposerDraft(threadRef)!.files[0]).toMatchObject({
++    uploadedAttachmentId: "upload-again",
++  });
++  await new Promise((resolve) => startTimer(resolve));
++  expect(close).not.toHaveBeenCalled();
++
++  pushMessage(thread, messageId, "it is there");
++  await vi.waitFor(() => expect(fieldOf(thread)).toBe(""));
++});
++
+ it("asks when the loaded end of the thread starts after the send", async () => {
+diff --git a/apps/web/src/state/waitingMessages.ts b/apps/web/src/state/waitingMessages.ts
+index 134bd8fb61d42bdaa45ab7c95af104ccd5c970b8..f8ee3ba9b41144e482c4d263af1a31e3f8e5d919 100644
+--- a/apps/web/src/state/waitingMessages.ts
++++ b/apps/web/src/state/waitingMessages.ts
+@@ -482,5 +482,29 @@ function putBack(waiting: WaitingMessage): ComposerThreadTarget | null {
+ 
+-/** What the person sees of a draft. Settings and how its pictures are stored do not count. */
++/** Where the upload of a file went. The composer uploads a restored one again by itself. */
++const UPLOADED_TO = new Set(["uploadedAttachmentId", "uploadEnvironmentId"]);
++
++/**
++ * What the person sees of a draft. Settings do not count, nor how its pictures and files are stored:
++ * the bytes of a file can come back after its name, type and size.
++ */
+ function contentOf(draft: unknown): string {
+-  return JSON.stringify(draft, (key, value: unknown) => (NOT_CONTENT.has(key) ? undefined : value));
++  return JSON.stringify(draft, (key, value: unknown) =>
++    NOT_CONTENT.has(key) || UPLOADED_TO.has(key) || (key === "file" && isBytes(value))
++      ? undefined
++      : value,
++  );
++}
++
++const isBytes = (value: unknown) => value === null || value instanceof File;
++
++/** Finds the text that was just put back here, for as long as nothing about it was changed. */
++function givenText(waiting: WaitingMessage, target: ComposerThreadTarget) {
++  const given = contentOf(readDrafts().getComposerDraft(target));
++  // A draft whose thread turns up after all moves its text to the thread's own field.
++  return () =>
++    [target, waiting.threadRef].find(
++      (place) =>
++        contentOf(readDrafts().getComposerDraft(place)) === given &&
++        !hasPendingKeys(composerTargetKey(place)),
++    );
+ }
+@@ -496,10 +520,3 @@ async function takeBackOnArrival(
+ ): Promise<void> {
+-  const given = contentOf(readDrafts().getComposerDraft(target));
+-  // A draft whose thread turns up after all moves its text to the thread's own field.
+-  const findGiven = () =>
+-    [target, waiting.threadRef].find(
+-      (place) =>
+-        contentOf(readDrafts().getComposerDraft(place)) === given &&
+-        !hasPendingKeys(composerTargetKey(place)),
+-    );
++  const findGiven = givenText(waiting, target);
+   const over = makeSignal();
+@@ -529,5 +546,17 @@ const isDraft = ({ draftKey }: WaitingMessage) =>
+ 
++/** Resolves with the next change of what the person sees in this field. */
++function fieldChanged(target: ComposerThreadTarget): Promise<void> {
++  const shown = () => contentOf(readDrafts().getComposerDraft(target));
++  const before = shown();
++  const changed = makeSignal();
++  const stop = useComposerDraftStore.subscribe(() => {
++    if (shown() !== before) changed.give();
++  });
++  return changed.given.finally(stop);
++}
++
+ /**
+- * Offers the text for copying until the person copied it, closed the notice, or it arrived. A notice
+- * that cannot tell also ends with the first answer that can, and returns it.
++ * Offers the text for copying until the person copied it, closed the notice, or it arrived, and at
++ * most until `until`. A notice that cannot tell also ends with the first answer that can, and
++ * returns it.
+  */
+@@ -538,2 +567,3 @@ async function offerCopy(
+   inField: boolean,
++  until?: Promise<void>,
+ ): Promise<Answer | null> {
+@@ -562,3 +592,3 @@ async function offerCopy(
+           ? [m(msg("This thread is no longer available")), text.trim()].filter(Boolean).join(": ")
+-          : told === "missing"
++          : told === "missing" && !inField
+             ? m(msg("Your new draft was kept. Copy the failed message to send it again."))
+@@ -571,3 +601,4 @@ async function offerCopy(
+       data: { hideCopyButton: true },
+-      ...(text.trim().length > 0
++      // What is in a field that people look at needs no copy.
++      ...(text.trim().length > 0 && until === undefined
+         ? {
+@@ -587,2 +618,3 @@ async function offerCopy(
+   });
++  void until?.then(() => toastManager.close(toastId));
+   // A thread that is gone is asked for again and again while somebody watches it.
+@@ -620,2 +652,3 @@ async function giveBack(messageId: MessageId, threadStateAtom: ThreadStateAtom):
+     if (target !== null) {
++      const findGiven = givenText(waiting, target);
+       void takeBackOnArrival(waiting, threadStateAtom, target);
+@@ -623,5 +656,13 @@ async function giveBack(messageId: MessageId, threadStateAtom: ThreadStateAtom):
+       leaveToField(messageId);
+-      if (answer !== "archived") return;
+-    }
+-    answer = await offerCopy(waiting, threadStateAtom, answer, target !== null);
++      // Seen in its field only by who looks there. That notice needs no lock, so nobody waits for it.
++      const until = answer === "archived" ? undefined : fieldChanged(target);
++      const told = offerCopy(waiting, threadStateAtom, answer, true, until).then((later) => {
++        // The notice can hear of it later than the text is taken back, and its end says that it is there.
++        const place = later === "arrived" ? findGiven() : undefined;
++        if (place !== undefined) readDrafts().clearComposerContent(place);
++        return later;
++      });
++      if (until !== undefined) return;
++      answer = await told;
++    } else answer = await offerCopy(waiting, threadStateAtom, answer, false);
+   }
+@@ -733,4 +774,4 @@ function showAgain(waiting: WaitingMessage, threadStateAtom: ThreadStateAtom, re
+  * what stands in a field here, the field is emptied. Should that tab close before the answer, the
+- * message is given back here, as on page start, and at once when that tab could not send it.
+- * Without locks nobody can tell, so the text stays.
++ * message is given back here, as on page start, also when no field here showed it, and at once when
++ * that tab could not send it. Without locks nobody can tell, so the text stays.
+  */
+@@ -753,5 +794,7 @@ function followOtherTabs(threadStateAtom: ThreadStateAtom, reloadMs: number): vo
+     const target = isDraft(waiting) ? DraftId.make(draftKey) : threadRef;
+-    if (hasPendingKeys(composerTargetKey(target)) || !showsMessage(waiting)) return;
+-    readDrafts().clearComposerContent(target);
+-    takeFieldForSaved(draftKey);
++    if (!hasPendingKeys(composerTargetKey(target)) && showsMessage(waiting)) {
++      readDrafts().clearComposerContent(target);
++      takeFieldForSaved(draftKey);
++      // A new thread's draft that this tab does not know has no field here.
++    } else if (!isDraft(waiting) && draftKey !== composerTargetKey(threadRef)) return;
+     void giveBackOnceClosed(messageId, threadStateAtom, reloadMs);
+diff --git a/apps/web/src/state/waitingSecondTab.browser.test.tsx b/apps/web/src/state/waitingSecondTab.browser.test.tsx
+index 4556bc2c3145429ecc04cf67f082aabdebebaaf6..78333901906383642805a5eddb5f23e2321ee616 100644
+--- a/apps/web/src/state/waitingSecondTab.browser.test.tsx
++++ b/apps/web/src/state/waitingSecondTab.browser.test.tsx
+@@ -18,2 +18,3 @@ import { cdp, page, userEvent } from "vite-plus/test/browser";
+ import "~/components/ChatView";
++import { toastManager } from "~/components/ui/toast";
+ import {
+@@ -64,2 +65,19 @@ const saveNow = () => window.dispatchEvent(new Event("beforeunload"));
+ const savedDrafts = () => localStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY)!;
++// The send of a tab that is closed here goes on in this page, and 60 seconds later its notice would
++// stand in the test that runs then. Its clock stops, as it does with a tab that is really closed.
++const MESSAGE_DISPATCH_TIMEOUT_MS = 60_000;
++/** Ends the two minutes in which a text that was put back is taken out again. */
++const afterTwoMinutes: Array<() => void> = [];
++const { setTimeout: startTimer } = window;
++vi.spyOn(window, "setTimeout").mockImplementation(((
++  handler: TimerHandler,
++  delay?: number,
++  ...args: unknown[]
++) =>
++  delay === MESSAGE_DISPATCH_TIMEOUT_MS
++    ? 0
++    : delay === 2 * MESSAGE_DISPATCH_TIMEOUT_MS
++      ? afterTwoMinutes.push(handler as () => void)
++      : startTimer(handler, delay, ...args)) as typeof startTimer);
++
+ /** What the app waits in place of ten seconds. */
+@@ -158,2 +176,18 @@ async function becomeSecondTab(unsent: ReadonlyArray<[string, string]>) {
+ 
++/** A test starts with nothing stored, no notice and no tab of the test before, and one page. */
++function newBrowser(...environment: Parameters<typeof installFakeEnvironment>) {
++  for (const frame of otherTabs) frame.remove();
++  otherTabs.clear();
++  localStorage.clear();
++  useComposerDraftStore.setState({
++    ...useComposerDraftStore.getInitialState(),
++    draftsByThreadKey: {},
++    draftThreadsByThreadKey: {},
++    sendingDraftsByThreadKey: {},
++    logicalProjectDraftThreadKeyByLogicalProjectKey: {},
++  });
++  startPage();
++  return installFakeEnvironment(...environment);
++}
++
+ let closePage = () => {};
+@@ -162,2 +196,3 @@ function startPage(threadStateAtom = environmentThreadDetails.stateAtom) {
+   closePage();
++  toastManager.close();
+   using listen = vi.spyOn(window, "addEventListener");
+@@ -188,2 +223,3 @@ function draftsWith(thread: FakeThread, prompt: string): string {
+ 
++const otherTabs = new Set<HTMLIFrameElement>();
+ /** A frame of the same origin: its writes reach this page as the browser's own storage events. */
+@@ -192,2 +228,3 @@ async function openOtherTab(key: string) {
+   document.body.append(frame);
++  otherTabs.add(frame);
+   const { localStorage: storage, navigator: other } = frame.contentWindow!;
+@@ -302,3 +339,3 @@ it("empties the field when another tab sends what stands there, and gives it bac
+   const [thread, elsewhere] = [threadWithHistory("tab-same", 1), threadWithHistory("tab-else", 1)];
+-  using _environment = installFakeEnvironment([thread, elsewhere], hangingLine);
++  using _environment = newBrowser([thread, elsewhere], hangingLine);
+   const { key, entry } = await sentElsewhere(inThread(thread), "sent in the first tab", () =>
+@@ -339,5 +376,56 @@ it("empties the field when another tab sends what stands there, and gives it bac
+ 
++it("gives a message back that it never showed, and says so, once the other tab is closed", async () => {
++  const thread = threadWithHistory("tab-unseen", 1);
++  using _environment = newBrowser([thread], hangingLine);
++  const { key, entry } = await sentElsewhere(inThread(thread), "typed over there");
++  useComposerDraftStore.getState().clearComposerContent(refOf(thread));
++  saveNow();
++  await using _app = await openApp(inThread(thread).path);
++  await expect.element(page.getByText(inThread(thread).ready).first()).toBeVisible();
++  const otherTab = await openOtherTab(key);
++  otherTab.storage.setItem(key, entry);
++  await vi.waitFor(async () =>
++    expect((await navigator.locks.query()).pending?.map(({ name }) => name)).toContain(key),
++  );
++  expect(draftOf(thread)?.prompt ?? "").toBe("");
++
++  otherTab.close();
++  await expect.element(editor).toHaveTextContent("typed over there");
++  await expect
++    .element(page.getByRole("dialog", { name: "Message not sent" }))
++    .toHaveTextContent("Message not senttyped over there");
++  await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
++});
++
++it.each([
++  ["as it was sent", false],
++  ["as it was changed there since", true],
++])("offers a message %s once the tab that kept it is closed", async (_how, changedThere) => {
++  const thread = threadWithHistory(`tab-kept-${changedThere}`, 1);
++  using _environment = newBrowser([thread], hangingLine);
++  const { key, entry } = await sentElsewhere(inThread(thread), "failed over there");
++  useComposerDraftStore.getState().setPrompt(refOf(thread), "typed here since");
++  saveNow();
++  await using _app = await openApp(inThread(thread).path);
++  await expect.element(editor).toHaveTextContent("typed here since");
++  const otherTab = await openOtherTab(key);
++  otherTab.storage.setItem(key, entry);
++  if (changedThere) {
++    const waiting = JSON.parse(entry);
++    waiting.draft.prompt += " and more";
++    otherTab.storage.setItem(key, JSON.stringify({ ...waiting, changed: true }));
++  }
++
++  otherTab.close();
++  await expectNoticeAndSaved("typed here since");
++  expect(draftOf(thread)?.prompt).toBe("typed here since");
++  using copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
++  await page.getByText("Copy message", { exact: true }).click();
++  expect(copy).toHaveBeenCalledWith(`failed over there${changedThere ? " and more" : ""}`);
++  await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
++});
++
+ it("shows a message again as soon as the other tab could not send it, and never loses it", async () => {
+   const thread = threadWithHistory("tab-failed", 1);
+-  using _environment = installFakeEnvironment([thread], hangingLine);
++  using _environment = newBrowser([thread], hangingLine);
+   using there = await failedElsewhere(thread, "not sent over there");
+@@ -377,3 +465,3 @@ it("brings back a picture too large for the saved draft with the message", async
+   const thread = threadWithHistory("tab-failed-large", 1);
+-  using _environment = installFakeEnvironment([thread], hangingLine);
++  using _environment = newBrowser([thread], hangingLine);
+   using there = await failedElsewhere(thread, "look at the large one");
+@@ -396,3 +484,3 @@ it("stays empty when the message was answered, though the saved draft still has
+   const thread = threadWithHistory("tab-answered", 1);
+-  using _environment = installFakeEnvironment([thread], hangingLine);
++  using _environment = newBrowser([thread], hangingLine);
+   const { key, entry } = await sentElsewhere(inThread(thread), "answered at once");
+@@ -415,3 +503,3 @@ it("stays empty when the thread has the message and only its answer was lost", a
+   const thread = threadWithHistory("tab-arrived", 1);
+-  using _environment = installFakeEnvironment([thread], hangingLine);
++  using _environment = newBrowser([thread], hangingLine);
+   using there = await failedElsewhere(thread, "there after all");
+@@ -448,3 +536,3 @@ it("keeps what was typed here meanwhile, and the failed message too", async () =
+   const thread = threadWithHistory("tab-failed-typed", 1);
+-  using _environment = installFakeEnvironment([thread], hangingLine);
++  using _environment = newBrowser([thread], hangingLine);
+   using there = await failedElsewhere(thread, "not sent over there");
+@@ -478,3 +566,3 @@ it.each([
+   const thread = threadWithHistory(id, 1);
+-  using _environment = installFakeEnvironment([thread], hangingLine);
++  using _environment = newBrowser([thread], hangingLine);
+   using there = await failedElsewhere(thread, "not sent over there");
+@@ -528,3 +616,3 @@ it("goes on showing a message that a third tab writes down again, and holds it a
+   const thread = threadWithHistory("tab-third", 1);
+-  using _environment = installFakeEnvironment([thread], hangingLine);
++  using _environment = newBrowser([thread], hangingLine);
+   using there = await failedElsewhere(thread, "not sent over there");
+@@ -551,3 +639,3 @@ it("goes on showing a message that a third tab writes down again, and holds it a
+   expect(localStorage.getItem(there.key)).toBe(there.entry);
+-  useComposerDraftStore.getState().setPrompt(refOf(thread), "changed here");
++  useComposerDraftStore.getState().clearComposerContent(refOf(thread));
+   await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
+@@ -558,3 +646,3 @@ it("takes a message out again that the server turns out to have after a long tim
+   const thread = threadWithHistory("tab-away", 1);
+-  using _environment = installFakeEnvironment([thread], hangingLine);
++  using _environment = newBrowser([thread], hangingLine);
+   using there = await failedElsewhere(thread, "there after all");
+@@ -569,10 +657,3 @@ it("takes a message out again that the server turns out to have after a long tim
+ 
+-  const afterTwoMinutes: Array<() => void> = [];
+-  const { setTimeout: startTimer } = window;
+-  using _clock = vi
+-    .spyOn(window, "setTimeout")
+-    .mockImplementation(((handler: () => void, delay?: number, ...args: unknown[]) =>
+-      delay === 2 * 60_000
+-        ? afterTwoMinutes.push(handler)
+-        : startTimer(handler, delay, ...args)) as typeof startTimer);
++  afterTwoMinutes.length = 0;
+   there.fail(otherTab.storage);
+@@ -598,3 +679,3 @@ it("holds its own failed message while another tab has something newer, until it
+   const thread = threadWithHistory("tab-failed-here", 1);
+-  using _environment = installFakeEnvironment([thread], hangingLine);
++  using _environment = newBrowser([thread], hangingLine);
+   using _there = await failedElsewhere(thread, "not sent here", async (otherTab, key) => {
+@@ -617,3 +698,3 @@ it("tells the other tabs when a reload finds the message in its field, as it nev
+   const thread = threadWithHistory("tab-never-left", 1);
+-  using _environment = installFakeEnvironment([thread], hangingLine);
++  using _environment = newBrowser([thread], hangingLine);
+   const { key, entry } = await sentElsewhere(inThread(thread), "never left");
+@@ -621,3 +702,3 @@ it("tells the other tabs when a reload finds the message in its field, as it nev
+   localStorage.setItem(key, entry);
+-  restoreWaitingMessages(environmentThreadDetails.stateAtom, RELOAD_MS);
++  startPage();
+   await vi.waitFor(() => expect(otherTab.heard.slice(1)).toEqual(shownAgain(entry)));
+@@ -629,3 +710,3 @@ it("empties the field once for a message, not again when it leaves the other tab
+   const thread = threadWithHistory("tab-again", 1);
+-  using _environment = installFakeEnvironment([thread], hangingLine);
++  using _environment = newBrowser([thread], hangingLine);
+   const { key, entry } = await sentElsewhere(inThread(thread), "yes");
+@@ -651,3 +732,3 @@ it("leaves the message to the tab that sent it, however often that is reloaded",
+   const thread = threadWithHistory("tab-reload", 1);
+-  using _environment = installFakeEnvironment([thread], hangingLine);
++  using _environment = newBrowser([thread], hangingLine);
+   const { key, entry } = await sentElsewhere(inThread(thread), "goes on over there");
+@@ -674,3 +755,3 @@ it("offers the message for copying when the other tab has saved a newer text", a
+   const thread = threadWithHistory("tab-newer", 1);
+-  using _environment = installFakeEnvironment([thread], hangingLine);
++  using _environment = newBrowser([thread], hangingLine);
+   const { key, entry } = await sentElsewhere(inThread(thread), "sent over there");
+@@ -694,5 +775,34 @@ it("offers the message for copying when the other tab has saved a newer text", a
+ 
++it("gives one notice for a message that it finds at its start and hears of as well", async () => {
++  const thread = threadWithHistory("tab-one-notice", 1);
++  using _environment = newBrowser([thread], hangingLine);
++  const { key, entry } = await sentElsewhere(inThread(thread), "sent over there");
++  await using _app = await openApp(inThread(thread).path);
++  await expect.element(editor).toHaveTextContent("sent over there");
++  const otherTab = await openOtherTab(key);
++  otherTab.storage.setItem(COMPOSER_DRAFT_STORAGE_KEY, draftsWith(thread, "typed there since"));
++  // The browser tells of the write only after this page has started and read it.
++  otherTab.storage.setItem(key, entry);
++  startPage();
++  await expect.element(editor).toHaveTextContent("");
++  otherTab.close();
++  await expectNoticeAndSaved("typed there since");
++  const { held, pending } = await navigator.locks.query();
++  expect(held?.map(({ name }) => name)).toContain(key);
++  expect(pending?.map(({ name }) => name)).toContain(key);
++  expect(page.getByText("Message not sent").elements()).toHaveLength(1);
++
++  using copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
++  await page.getByText("Copy message", { exact: true }).click();
++  expect(copy).toHaveBeenCalledWith("sent over there");
++  await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
++  // The second wait has its turn now, and finds nothing left to give.
++  using read = vi.spyOn(Storage.prototype, "getItem");
++  await vi.waitFor(() => expect(read).toHaveBeenCalledWith(key), { timeout: 4_000 });
++  await vi.waitFor(() => expect(page.getByText("Message not sent").query()).toBeNull());
++});
++
+ it("finds a newer text under the key of the thread that a draft has become", async () => {
+   const thread = threadWithHistory("tab-grown", 1);
+-  using _environment = installFakeEnvironment([thread], hangingLine);
++  using _environment = newBrowser([thread], hangingLine);
+   const draftId = DraftId.make("draft-grown");
+@@ -717,3 +827,3 @@ it("finds a newer text under the key of the thread that a draft has become", asy
+   localStorage.setItem(`t3code:waiting-message:v1:${waiting.messageId}`, JSON.stringify(waiting));
+-  restoreWaitingMessages(environmentThreadDetails.stateAtom, RELOAD_MS);
++  startPage();
+   await using _app = await openApp(inThread(thread).path);
+@@ -726,2 +836,3 @@ it("finds a newer text under the key of the thread that a draft has become", asy
+ it("saves a new thread's draft as unsent when it is given back", async () => {
++  using _environment = newBrowser([]);
+   const draftId = DraftId.make("draft-tab");
+@@ -736,3 +847,2 @@ it("saves a new thread's draft as unsent when it is given back", async () => {
+   );
+-  using _environment = installFakeEnvironment([]);
+   const environmentFetch = globalThis.fetch;
+@@ -784,3 +894,3 @@ it("leaves a field alone that holds more than another tab sent", async () => {
+   const thread = threadWithHistory("tab-more", 1);
+-  using _environment = installFakeEnvironment([thread], hangingLine);
++  using _environment = newBrowser([thread], hangingLine);
+   const { key, entry } = await sentElsewhere(inThread(thread), "begun together", () =>

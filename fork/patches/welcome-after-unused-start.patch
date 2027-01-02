@@ -1,0 +1,211 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 21:38:14 -0600
+Subject: [PATCH] The Welcome page still comes when the first start was stopped
+ before its link was opened
+
+Intent: Somebody who started T3 Code on a new computer, stopped it before opening the link (to start it in another way, for example) and started it again got an empty thread in place of "Set up your agents". The page opens Welcome only for a project and a thread that the server calls new, and the server called new only what this very start had made. The project now counts as new while nobody has used the server, whichever start made it: there is no thread, or only the one a start makes, not deleted or archived, without a message or a run. A deleted thread leaves its row, and that counts as use; so do threads from an older version, and a database that cannot be read. So nobody who works with the app gets the page again in a new browser, also not after deleting everything. A browser that has finished or left Welcome keeps its own note, as before.
+
+Limits: after a first start in one folder and a second in another there are two projects, and Welcome stays away as before. It can be opened in Settings, About.
+
+Kind: temporary. Goes when upstream's Welcome page survives a start that nobody used.
+
+Upstream: none known.
+
+Check: apps/server/src/serverRuntimeStartup.test.ts
+Fork-Patch: welcome-after-unused-start.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/neverUsed.ts b/apps/server/src/neverUsed.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..092ca82d685e2a6181c3c2688336fcd401910a72
+--- /dev/null
++++ b/apps/server/src/neverUsed.ts
+@@ -0,0 +1,27 @@
++import * as Effect from "effect/Effect";
++import * as SqlClient from "effect/sql/SqlClient";
++
++/**
++ * Whether nobody has used this server yet: it has no thread, or only the one that a start makes
++ * for its folder, as that start left it. A deleted thread keeps its row, but not its messages and
++ * runs, so the row alone counts as use; so do an archived thread and one from an older version.
++ * When it cannot be read, the answer is no.
++ */
++export const neverUsed = Effect.gen(function* () {
++  const sql = yield* SqlClient.SqlClient;
++  const threads = yield* sql<{ readonly untouched: number }>`
++    SELECT deleted_at IS NULL
++      AND archived_at IS NULL
++      AND json_extract(payload_json, '$.createdBy') IS 'system'
++      AND json_extract(payload_json, '$.creationSource') IS 'server'
++      AND json_extract(payload_json, '$.historyOrigin') IS NULL
++      AND NOT EXISTS (
++        SELECT 1 FROM orchestration_v2_projection_messages m WHERE m.thread_id = t.thread_id)
++      AND NOT EXISTS (
++        SELECT 1 FROM orchestration_v2_projection_runs r WHERE r.thread_id = t.thread_id)
++      AS untouched
++    FROM orchestration_v2_projection_threads t
++    LIMIT 2
++  `;
++  return threads.length === 0 || (threads.length === 1 && threads[0]?.untouched === 1);
++}).pipe(Effect.orElseSucceed(() => false));
+diff --git a/apps/server/src/serverRuntimeStartup.test.ts b/apps/server/src/serverRuntimeStartup.test.ts
+index 4d4f9309f4e5804f98e00c0a62cda4593b515661..e995a889bd1402504d0f1bf833ce73f030e0b052 100644
+--- a/apps/server/src/serverRuntimeStartup.test.ts
++++ b/apps/server/src/serverRuntimeStartup.test.ts
+@@ -6,3 +6,6 @@ import {
+   EnvironmentId,
++  MessageId,
+   ProjectId,
++  RunId,
++  ThreadId,
+   TrimmedNonEmptyString,
+@@ -32,2 +35,3 @@ import * as Path from "effect/Path";
+ import * as Ref from "effect/Ref";
++import * as SqlClient from "effect/sql/SqlClient";
+ import * as Stream from "effect/Stream";
+@@ -35,2 +39,10 @@ import * as TestClock from "effect/testing/TestClock";
+ 
++import {
++  makeMessage,
++  makeRun,
++  makeThread,
++  messageUpdatedEvent,
++  runEvent,
++  threadCreatedEvent,
++} from "../testkit/PersistenceFixtures.ts";
+ import * as ProviderTurnStartServiceTestkit from "../testkit/ProviderTurnStartFixtures.ts";
+@@ -53,2 +65,5 @@ import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
+ import * as EffectOutbox from "./orchestration-v2/EffectOutbox.ts";
++import * as EffectWorker from "./orchestration-v2/EffectWorker.ts";
++import * as EventSink from "./orchestration-v2/EventSink.ts";
++import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
+ import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
+@@ -1005 +1020,100 @@ it.effect("automatic pull only updates enabled, behind, clean default-branch che
+ );
++
++const STARTED = { createdBy: "system", creationSource: "server" } as const;
++it.effect.each([
++  { label: "an earlier start that nobody used", thread: STARTED, isNew: true },
++  { label: "a start whose thread failed", isNew: true },
++  {
++    label: "a thread that was used and deleted",
++    thread: STARTED,
++    used: true,
++    end: "thread",
++    isNew: false,
++  },
++  {
++    label: "a project that was used and deleted",
++    thread: STARTED,
++    used: true,
++    end: "project",
++    isNew: false,
++  },
++  { label: "a thread that was archived", thread: STARTED, end: "archive", isNew: false },
++  { label: "a message without a run", thread: STARTED, used: "message", isNew: false },
++  { label: "an older version", thread: { ...STARTED, historyOrigin: "v1_import" }, isNew: false },
++] as const)("the folder's project counts as new after $label: $isNew", (earlier) =>
++  Effect.gen(function* () {
++    const { isNew, thread, used, end } = earlier as {
++      readonly isNew: boolean;
++      readonly thread?: Parameters<typeof makeThread>[2];
++      readonly used?: true | "message";
++      readonly end?: "thread" | "project" | "archive";
++    };
++    const fs = yield* FileSystem.FileSystem;
++    const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-startup-again-" });
++    yield* Effect.gen(function* () {
++      const sql = yield* SqlClient.SqlClient;
++      const projects = yield* ProjectService.ProjectService;
++      const projectId = ProjectId.make("made-by-an-earlier-start");
++      const threadId = ThreadId.make("thread:first");
++      const now = yield* DateTime.now;
++      const commandId = CommandId.make(`earlier:${end}`);
++      yield* projects.create({
++        commandId: CommandId.make("earlier-start"),
++        projectId,
++        title: "earlier",
++        workspaceRoot: cwd,
++      });
++      const events = thread
++        ? [
++            threadCreatedEvent("thread", makeThread(threadId, now, { ...thread, projectId })),
++            ...(used
++              ? [
++                  messageUpdatedEvent(
++                    "message",
++                    makeMessage(threadId, MessageId.make("sent"), now, { role: "user" }),
++                  ),
++                ]
++              : []),
++            ...(used === true
++              ? [runEvent("run", "run.created", makeRun(threadId, RunId.make("run"), now))]
++              : []),
++          ]
++        : [];
++      if (events.length > 0) yield* (yield* EventSink.EventSinkV2).write({ events });
++      if (end === "project") yield* projects.delete({ commandId, projectId, force: true });
++      else if (end !== undefined) {
++        const type = end === "thread" ? "thread.delete" : "thread.archive";
++        yield* (yield* Orchestrator.OrchestratorV2).dispatch({ type, commandId, threadId });
++      }
++      yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain();
++      // What a deletion cleans up leaves only the thread's own row.
++      const left = yield* sql<{ readonly count: number }>`
++        SELECT (SELECT COUNT(*) FROM orchestration_v2_projection_runs)
++          + (SELECT COUNT(*) FROM orchestration_v2_projection_messages) AS count`;
++      assert.equal(left[0]?.count, used === "message" ? 1 : 0);
++
++      yield* Effect.gen(function* () {
++        const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
++        yield* startup.markHttpListening;
++        yield* startup.awaitCommandReady;
++      }).pipe(Effect.provide(ServerRuntimeStartup.layerWithOptions()));
++      const { events: said } = yield* (yield* ServerLifecycleEvents.ServerLifecycleEvents).snapshot;
++      const welcome = said.find((event) => event.type === "welcome");
++      assert.isTrue(welcome?.type === "welcome");
++      if (welcome?.type !== "welcome") return;
++      assert.equal(welcome.payload.bootstrapProjectId === projectId, end !== "project");
++      assert.equal(welcome.payload.bootstrapProjectCreated, isNew);
++      if (thread !== undefined && isNew) {
++        assert.equal(welcome.payload.bootstrapThreadId, threadId);
++        assert.isTrue(welcome.payload.bootstrapThreadCreated);
++      }
++      // The page tells one start from the next by it.
++      assert.isString(welcome.payload.startedAt);
++    }).pipe(
++      Effect.provide(
++        layerStartupDependencies({ cwd, config: { autoBootstrapProjectFromCwd: true } }),
++      ),
++      Effect.provideService(ServerActivation, Effect.never),
++    );
++  }).pipe(Effect.provide(NodeServices.layer)),
++);
+diff --git a/apps/server/src/serverRuntimeStartup.ts b/apps/server/src/serverRuntimeStartup.ts
+index f0e4e9e4aea4b5f53e69338c038e85b744eaebbf..577bab2f277f818e7ce7df9c7407075aa5b76e24 100644
+--- a/apps/server/src/serverRuntimeStartup.ts
++++ b/apps/server/src/serverRuntimeStartup.ts
+@@ -60,2 +60,3 @@ import * as AgentAwarenessRelay from "./relay/AgentAwarenessRelay.ts";
+ import * as HostResources from "./resourceTelemetry/HostResources.ts";
++import { neverUsed } from "./neverUsed.ts";
+ import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
+@@ -232,4 +233,6 @@ interface AutoBootstrapWelcomeTargets {
+   readonly bootstrapThreadId?: ThreadId;
+-  // True when this start made the project or thread. The web first-run gate opens the Welcome
+-  // page only for a workspace whose one project and thread it can prove are that new.
++  // The project: true while nobody has used the server, whichever start made it. The thread: true
++  // when this start made it, or an earlier one did and nobody has used the server since. The web
++  // first-run gate opens the Welcome page only for a workspace whose one project and thread it can
++  // prove are that new.
+   readonly bootstrapProjectCreated?: boolean;
+@@ -382,3 +385,4 @@ const resolveAutoBootstrapWelcomeTargets = Effect.gen(function* () {
+     const { project } = bootstrapped;
+-    bootstrapProjectCreated = bootstrapped.created;
++    const unused = yield* neverUsed;
++    bootstrapProjectCreated = unused;
+     const existingThreadId = yield* threads.findWelcomeThreadId(project.id);
+@@ -427,2 +431,3 @@ const resolveAutoBootstrapWelcomeTargets = Effect.gen(function* () {
+       bootstrapThreadId = existingThreadId;
++      bootstrapThreadCreated = unused;
+     }

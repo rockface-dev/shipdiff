@@ -1,0 +1,323 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 07:32:13 +0000
+Subject: [PATCH] fix: trim the end of a text without trying every character
+ inside it
+
+Intent: A path with thousands of slashes in a row, in a message or in a repository's `.gitmodules`, held up the window or the server for seconds to minutes. So did long runs of spaces, `>` or commas in a pull request's text, and of spaces or `#` in a Jira issue. Now such texts are read at once, with the same result.
+
+Kind: temporary. Goes when upstream trims slashes, spaces, `>`, commas and `#` from the end of the text only.
+
+Upstream: none known.
+
+Check: packages/shared/src/path.trailingSlashes.test.ts, apps/server/src/workspace/WorkspaceFolders.longSubmodulePath.test.ts, apps/web/src/markdown/wordsHast.longRuns.test.ts, apps/web/src/components/pullRequest/pullRequestDetail.quoteMarks.test.ts, packages/issue-tracker-jira/src/server/adf.longRuns.test.ts
+
+Fork-Patch: slow-trailing-runs.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/workspace/WorkspaceFolders.longSubmodulePath.test.ts b/apps/server/src/workspace/WorkspaceFolders.longSubmodulePath.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..492b8ca8fd637bd030c6a8334e0b11825a05d770
+--- /dev/null
++++ b/apps/server/src/workspace/WorkspaceFolders.longSubmodulePath.test.ts
+@@ -0,0 +1,15 @@
++import { assert, it } from "@effect/vitest";
++
++import { parseGitmodulesPaths } from "./WorkspaceFolders.ts";
++
++// A repository's own file. Long enough that looking for the end of the path from every slash would
++// not finish.
++it("reads a submodule path with a long run of slashes inside", () => {
++  const path = `a${"/".repeat(1_000_000)}b`;
++  assert.deepEqual(parseGitmodulesPaths(`[submodule "x"]\n\tpath = ${path}//\n`), [path]);
++});
++
++it("reads a submodule path that continues over many lines", () => {
++  const text = `[submodule "x"]\n\tpath = ${"a\\\n".repeat(1_000_000)}b\n`;
++  assert.deepEqual(parseGitmodulesPaths(text), [`${"a".repeat(1_000_000)}b`]);
++});
+diff --git a/apps/server/src/workspace/WorkspaceFolders.ts b/apps/server/src/workspace/WorkspaceFolders.ts
+index 7ec891a86fd05288c880d4048189a6a16145c43b..404be0deab32a3bb33f86d83d5c2fc29a28fe8da 100644
+--- a/apps/server/src/workspace/WorkspaceFolders.ts
++++ b/apps/server/src/workspace/WorkspaceFolders.ts
+@@ -16,3 +16,3 @@ import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
+ import * as HostProcess from "@t3tools/shared/HostProcess";
+-import { isWindowsAbsolutePath } from "@t3tools/shared/path";
++import { isWindowsAbsolutePath, trimTrailingSlashes } from "@t3tools/shared/path";
+ import { fromLenientJson } from "@t3tools/shared/schemaJson";
+@@ -152,4 +152,7 @@ export const parseGitmodulesPaths = (text: string): ReadonlyArray<string> => {
+       else if (char !== "\\") value += char;
+-      else if (index === raw.length - 1) raw += lines[++lineIndex] ?? "";
+-      else {
++      else if (index === raw.length - 1) {
++        // Only the next line: a value put together again for each of many lines is quadratic.
++        raw = lines[++lineIndex] ?? "";
++        index = -1;
++      } else {
+         const next = raw[++index] ?? "";
+@@ -159,3 +162,3 @@ export const parseGitmodulesPaths = (text: string): ReadonlyArray<string> => {
+     if (submoduleName !== undefined && entry[1]?.toLowerCase() === "path") {
+-      paths.set(submoduleName, value.replace(/\/+$/, ""));
++      paths.set(submoduleName, trimTrailingSlashes(value, false));
+     }
+diff --git a/apps/web/src/components/pullRequest/pullRequestDetail.logic.ts b/apps/web/src/components/pullRequest/pullRequestDetail.logic.ts
+index ec866b86977b90bdee6b2f48142bc3ea21d8a440..43b95f10d599a5d596bf33d7181cd5fa5a27f540 100644
+--- a/apps/web/src/components/pullRequest/pullRequestDetail.logic.ts
++++ b/apps/web/src/components/pullRequest/pullRequestDetail.logic.ts
+@@ -672,5 +672,6 @@ function readableBody(raw: string): string | null {
+     // A line that was all comment is dropped rather than left as a blank one.
+-    const ownLine = /(?:^|\n)[ \t>]*$/u.test(readable) && /^[ \t]*(?:\n|$)/u.test(body.slice(end));
++    const line = readable.slice(readable.lastIndexOf("\n") + 1);
++    const ownLine = /^[ \t>]*$/u.test(line) && /^[ \t]*(?:\n|$)/u.test(body.slice(end));
+     if (ownLine) {
+-      readable = readable.replace(/[ \t>]*$/u, "");
++      readable = readable.slice(0, readable.length - line.length);
+       from = end + (/^[ \t]*\n/u.exec(body.slice(end))?.[0].length ?? 0);
+diff --git a/apps/web/src/components/pullRequest/pullRequestDetail.quoteMarks.test.ts b/apps/web/src/components/pullRequest/pullRequestDetail.quoteMarks.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..4a20ba8dd64e4aa86abde9a7827b1c3026adf657
+--- /dev/null
++++ b/apps/web/src/components/pullRequest/pullRequestDetail.quoteMarks.test.ts
+@@ -0,0 +1,32 @@
++import { expect, it } from "vite-plus/test";
++
++import { buildPullRequestCommentContext } from "./pullRequestDetail.logic";
++
++const quoted = (body: string) =>
++  buildPullRequestCommentContext(
++    { number: 1, url: "https://github.com/o/r/pull/1", reviewThreads: [] },
++    {
++      kind: "comment",
++      comment: {
++        id: "remark",
++        kind: "issue-comment",
++        author: null,
++        body,
++        createdAt: "2026-10-02T12:06:00Z",
++        url: null,
++        path: null,
++        reviewState: null,
++      },
++    },
++  )?.text;
++
++it("leaves out a line that holds only a comment, with its quote marks", () => {
++  expect(quoted("> a\n> <!-- x -->\nb")).toContain("> a\nb");
++  expect(quoted("a > <!-- x -->\nb")).toContain("a > \nb");
++});
++
++// Long enough that looking for the line's end from every `>` would not finish.
++it("quotes a remark with a long run of `>` before a comment", () => {
++  const run = `a${">".repeat(500_000)}b`;
++  expect(quoted(`${run}\n<!-- x -->\nc`)).toContain(`${run}\nc`);
++});
+diff --git a/apps/web/src/markdown/wordsHast.longRuns.test.ts b/apps/web/src/markdown/wordsHast.longRuns.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..d0fb14a378bf661fdca0b5b933df29cdcbb0f31c
+--- /dev/null
++++ b/apps/web/src/markdown/wordsHast.longRuns.test.ts
+@@ -0,0 +1,39 @@
++import { expect, it } from "vite-plus/test";
++
++import { wordsHast } from "./wordsHast";
++
++const render = (markdown: string) =>
++  wordsHast(markdown, {
++    math: false,
++    breaks: true,
++    escapeHtml: false,
++    insights: false,
++    extensions: {},
++  }).children[0];
++
++const lines = (markdown: string) => {
++  const paragraph = render(markdown);
++  return paragraph?.type === "element"
++    ? paragraph.children.map((node) => (node.type === "text" ? node.value : node.type))
++    : [];
++};
++
++const picture = (srcSet: string) =>
++  JSON.stringify(
++    render(
++      `<picture><source media="(prefers-color-scheme: dark)" srcset="${srcSet}"><img src="a.png"></picture>`,
++    ),
++  );
++
++it("drops spaces before a line break, and commas after a picture's address", () => {
++  expect(lines("a  b \nc")).toEqual(["a  b", "element", "\nc"]);
++  expect(picture("b,c.png,,")).toContain('"dataDarkSrc":"b,c.png"');
++});
++
++// Long enough that looking for the end from every character of the run would not finish.
++it("renders long runs of spaces in a line and of commas in a picture's address", () => {
++  const line = `a${" ".repeat(500_000)}b`;
++  expect(lines(`${line}\nc`)).toEqual([line, "element", "\nc"]);
++  const address = `b${",".repeat(500_000)}.png`;
++  expect(picture(address)).toContain(`"dataDarkSrc":"${address}"`);
++});
+diff --git a/apps/web/src/markdown/wordsHast.ts b/apps/web/src/markdown/wordsHast.ts
+index ec7774a98f8c618e58145df9eed40c9aeeb35de9..ad8453b4ab89a96f0145064f276d6d1963100ecf 100644
+--- a/apps/web/src/markdown/wordsHast.ts
++++ b/apps/web/src/markdown/wordsHast.ts
+@@ -112,2 +112,5 @@ const CODEX_DIRECTIVES = ["codex-file-citation", "codex-followup", "artifact-tem
+ 
++// Without the lookbehind, a long run of spaces inside the text is tried from each of them.
++const SPACES_AT_END = /(?<![ \t])[ \t]+$/;
++
+ const RAW_HEADING = /<h[12][\s/>]/i;
+@@ -1334,3 +1337,3 @@ function breakLines(paragraph: Element, breaks: boolean) {
+     if (beforeTrailing.type === "text") {
+-      beforeTrailing.value = beforeTrailing.value.replace(/[ \t]+$/, "");
++      beforeTrailing.value = beforeTrailing.value.replace(SPACES_AT_END, "");
+       if (!beforeTrailing.value) items.splice(trailing - 1, 1);
+@@ -1374,3 +1377,3 @@ function breakLines(paragraph: Element, breaks: boolean) {
+           const previous = parts.at(-1);
+-          if (previous?.type === "text") previous.value = previous.value.replace(/[ \t]+$/, "");
++          if (previous?.type === "text") previous.value = previous.value.replace(SPACES_AT_END, "");
+           parts.push(BREAK);
+diff --git a/packages/issue-tracker-jira/src/server/adf.longRuns.test.ts b/packages/issue-tracker-jira/src/server/adf.longRuns.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..38c447ea1c45bd821754253962c7cd65908c80a8
+--- /dev/null
++++ b/packages/issue-tracker-jira/src/server/adf.longRuns.test.ts
+@@ -0,0 +1,26 @@
++import { expect, it } from "@effect/vitest";
++
++import { adfToMarkdown } from "./adf.ts";
++
++const doc = (type: string, text: string, marks?: ReadonlyArray<object>) => ({
++  type: "doc",
++  content: [{ type, content: [{ type: "text", text, ...(marks ? { marks } : {}) }] }],
++});
++
++it("keeps spaces at the edges outside the marks, and escapes a heading's last `#`", () => {
++  expect(adfToMarkdown(doc("paragraph", " \ta b ", [{ type: "strong" }]))).toBe(" \t**a b** ");
++  expect(adfToMarkdown(doc("paragraph", "x", [{ type: "code" }]))).toBe("`x`");
++  expect(adfToMarkdown(doc("paragraph", " x ", [{ type: "code" }]))).toBe("`  x  `");
++  expect(adfToMarkdown(doc("paragraph", " x", [{ type: "code" }]))).toBe("` x`");
++  expect(adfToMarkdown(doc("heading", "a # b##"))).toBe("# a # b\\##");
++});
++
++// Long enough that trying the text's end from every character of the run would not finish.
++it("reads long runs of spaces and `#` in a description", () => {
++  const spaces = `a${" ".repeat(1_000_000)}b`;
++  expect(adfToMarkdown(doc("paragraph", spaces))).toBe(spaces);
++  const code = ` ${"a".repeat(1_000_000)}`;
++  expect(adfToMarkdown(doc("paragraph", code, [{ type: "code" }]))).toBe(`\`${code}\``);
++  const heading = `${"#".repeat(1_000_000)}b`;
++  expect(adfToMarkdown(doc("heading", heading))).toBe(`# ${heading}`);
++});
+diff --git a/packages/issue-tracker-jira/src/server/adf.ts b/packages/issue-tracker-jira/src/server/adf.ts
+index 230e078c942e39205a3e7c4ab4b25102bd205425..d7a1ccfb6bc26df1ba9dbf1b959f7c8d0baa3e1e 100644
+--- a/packages/issue-tracker-jira/src/server/adf.ts
++++ b/packages/issue-tracker-jira/src/server/adf.ts
+@@ -48,3 +48,3 @@ function codeSpan(code: string): string {
+   // A space keeps an edge backtick off the fence; markdown strips one from each end.
+-  const pad = /^`|`$|^ .*[^ ].* $/s.test(code) ? " " : "";
++  const pad = /^`|`$/.test(code) || (/^ +[^ ]/.test(code) && code.endsWith(" ")) ? " " : "";
+   const ticks = fence(code, 1);
+@@ -72,4 +72,6 @@ function inline(node: AdfNode): string {
+       // A delimiter beside whitespace does not close, so edge spaces stay outside the marks.
+-      const [, before = "", core = "", after = ""] = /^(\s*)(.*?)(\s*)$/su.exec(raw) ?? [];
++      const core = raw.trim();
+       if (core.length === 0) return raw;
++      const before = raw.slice(0, raw.length - raw.trimStart().length);
++      const after = raw.slice(raw.trimEnd().length);
+       let text = escape(core);
+@@ -161,3 +163,3 @@ function block(node: AdfNode): string {
+       // A trailing `#` would read as the heading's closing sequence.
+-      return `${"#".repeat(level)} ${inlines(node).replace(/#+$/, "\\$&")}`;
++      return `${"#".repeat(level)} ${inlines(node).replace(/(?<!#)#+$/, "\\$&")}`;
+     }
+diff --git a/packages/shared/src/markdownHast.ts b/packages/shared/src/markdownHast.ts
+index c06d0998c1aca49dfa19daadac5a03595e93da5b..32827469c2855abc7bb1978626e22c653928df55 100644
+--- a/packages/shared/src/markdownHast.ts
++++ b/packages/shared/src/markdownHast.ts
+@@ -133,3 +133,3 @@ function moveColorSchemeSourcesToImage(picture: MarkdownImageHastNode) {
+       typeof candidate === "string"
+-        ? (FIRST_SRCSET_URL.exec(candidate)?.[1]?.replace(/,+$/, "") ?? "")
++        ? (FIRST_SRCSET_URL.exec(candidate)?.[1]?.replace(/(?<!,),+$/, "") ?? "")
+         : "";
+diff --git a/packages/shared/src/markdownLinks.ts b/packages/shared/src/markdownLinks.ts
+index 0b2ce29106f209dba38b8fcaee0d3f96cd237ef8..284e607b2e6b1aebcbc0a9ca4401e905d05f89d5 100644
+--- a/packages/shared/src/markdownLinks.ts
++++ b/packages/shared/src/markdownLinks.ts
+@@ -14,2 +14,3 @@ import {
+   stripSlashPrefixedWindowsDrive,
++  trimTrailingSlashes,
+   workspaceRelativeFilePath,
+@@ -344,3 +345,3 @@ export function inlineCodeFilePathCandidate(codeText: string): string | null {
+     if (looksLikeHostname(firstSegment, hasPosition)) return null;
+-    const path = withoutPosition.replace(/[/\\]+$/, "");
++    const path = trimTrailingSlashes(withoutPosition, true);
+     const basename = path.slice(nameStart(path, true));
+@@ -513,3 +514,3 @@ export function isMarkdownFileLinkLabel(label: string, href: string): boolean {
+   const normalize = (path: string) =>
+-    path.replaceAll("\\", "/").replace(/^\.\//, "").replace(/\/+$/, "");
++    trimTrailingSlashes(path.replaceAll("\\", "/").replace(/^\.\//, ""), false);
+   const trimmed = label.trim();
+diff --git a/packages/shared/src/path.trailingSlashes.test.ts b/packages/shared/src/path.trailingSlashes.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..66a2d7f016a56af5388742343420e9a68ebb46de
+--- /dev/null
++++ b/packages/shared/src/path.trailingSlashes.test.ts
+@@ -0,0 +1,27 @@
++import { expect, it } from "vite-plus/test";
++
++import { inlineCodeFilePathCandidate, isMarkdownFileLinkLabel } from "./markdownLinks.ts";
++import {
++  fileBasename,
++  trimTrailingPathSeparators,
++  trimTrailingSlashes,
++  workspaceRelativeFilePath,
++} from "./path.ts";
++
++it("trims slashes, and backslashes only when they separate folders", () => {
++  expect(trimTrailingSlashes("/a/b//", false)).toBe("/a/b");
++  expect(trimTrailingSlashes("a\\/\\", true)).toBe("a");
++  expect(trimTrailingSlashes("a\\/", false)).toBe("a\\");
++  expect(trimTrailingSlashes("//", false)).toBe("");
++});
++
++// Long enough that looking for the end of the path from every slash would not finish.
++it("reads a path with a long run of slashes inside", () => {
++  const path = `a${"/".repeat(1_000_000)}b.ts`;
++  expect(fileBasename(path)).toBe("b.ts");
++  expect(fileBasename(`/${path}`)).toBe("b.ts");
++  expect(trimTrailingPathSeparators(path)).toBe(path);
++  expect(workspaceRelativeFilePath(`/repo/${path}`, "/repo")).toBe(path);
++  expect(inlineCodeFilePathCandidate(path)).toBe(path);
++  expect(isMarkdownFileLinkLabel("b.ts", `/${path}`)).toBe(true);
++});
+diff --git a/packages/shared/src/path.ts b/packages/shared/src/path.ts
+index 4e2dc7f83fde0ffe944347093cbafa0576b15f60..3e7f5debc474b08b176031b3be1e0a912959af4e 100644
+--- a/packages/shared/src/path.ts
++++ b/packages/shared/src/path.ts
+@@ -47,2 +47,9 @@ function isRootPath(value: string): boolean {
+ 
++/** A `/\/+$/` replace would be quadratic on a long run of slashes that doesn't end the path. */
++export function trimTrailingSlashes(path: string, backslashes: boolean): string {
++  let end = path.length;
++  while (path[end - 1] === "/" || (backslashes && path[end - 1] === "\\")) end -= 1;
++  return path.slice(0, end);
++}
++
+ export function trimTrailingPathSeparators(value: string): string {
+@@ -51,5 +58,3 @@ export function trimTrailingPathSeparators(value: string): string {
+   }
+-  const trimmed = value.startsWith("/")
+-    ? value.replace(/\/+$/g, "")
+-    : value.replace(/[\\/]+$/g, "");
++  const trimmed = trimTrailingSlashes(value, !value.startsWith("/"));
+   if (trimmed.length === 0) {
+@@ -178,3 +183,3 @@ export function fileBasename(path: string): string {
+   const isPosix = isPosixAbsolutePath(path);
+-  const trimmed = path.replace(isPosix ? /\/+$/ : /[/\\]+$/, "");
++  const trimmed = trimTrailingSlashes(path, !isPosix);
+   if (trimmed.length === 0) return path;
+@@ -209,3 +214,3 @@ export function workspaceRelativeFilePath(
+   const rootForCompare = caseInsensitive ? normalizedRoot.toLowerCase() : normalizedRoot;
+-  if (pathForCompare.replace(/\/+$/, "") === rootForCompare) return ".";
++  if (trimTrailingSlashes(pathForCompare, false) === rootForCompare) return ".";
+   if (!pathForCompare.startsWith(`${rootForCompare}/`)) return null;

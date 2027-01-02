@@ -1,0 +1,1234 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 00:24:55 -0600
+Subject: [PATCH] web, mobile: the first Git button opens the commit window
+ when files were left out
+
+Intent: a person took a file out of a commit, a password file for example, or typed a message, and closed the window with Esc, or a hook refused the commit. The window kept the choice, but the first button beside it, "Commit, push & PR", did not look at it: it committed and pushed every file, under a generated message. The same happened after a commit that worked: the file it had left out went with the next press. Now that button opens the window while something is kept for the repository. A file left out stays left out, after a commit that worked and on any branch, also when the branch changes while the window is open, and the window shows it as "Excluded". While anything is left out, the commit names its files, so a file that is back before the window lists it does not go along. Where Git lists a folder with only new files as one row, the row counts as left out when a file in it is. Cancel, the X, or ticking the files again ends that, on the phone too. A commit that found nothing to commit keeps the choice too. On the phone the same button opens the sheet after a refused commit and while a file is left out of one that worked. A new thread's draft in that folder has no commit window yet; its button commits nothing then, and says that this needs a saved thread.
+
+"Push" in the menu beside the button works while a file is left out.
+
+Not covered: other tabs and devices do not know the choice. When a file that was left out is gone for good, the button still opens the window until Cancel, and Git refuses a commit during a merge until then, as it does for every commit of only some files. A renamed file is a new one: it is ticked, in the window that opens first. On the phone a sheet closed without a commit keeps nothing, and the app forgets the choice when it is closed. The new phone app (apps/mobile-nitro) has none of this yet.
+
+Kind: temporary. Goes when upstream's quick action respects the files left out in the commit window.
+
+Upstream: none known.
+
+Check: apps/web/src/components/GitActionsControl.leftOut.browser.test.tsx
+Check: apps/mobile/src/features/threads/git/quickActionOpensSheet.test.tsx
+Check: packages/client-runtime/src/state/leftOutFiles.test.ts
+
+Fork-Patch: git-button-respects-left-out.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/mobile/src/features/threads/DraftThreadHeader.tsx b/apps/mobile/src/features/threads/DraftThreadHeader.tsx
+index 4e841a4820bae96f7e6278e3166a98ba9ae05796..4cd44159a2507696a393b846eca1fcd13c97297b 100644
+--- a/apps/mobile/src/features/threads/DraftThreadHeader.tsx
++++ b/apps/mobile/src/features/threads/DraftThreadHeader.tsx
+@@ -75,6 +75,7 @@ export function DraftThreadHeader(props: {
+         environmentId,
+         threadId: props.thread.id,
+         hasThread: false,
++        draftCwd: props.cwd,
+         tracksRepositories: (props.project.trackedFolders?.length ?? 0) > 0,
+         currentBranch: props.thread.branch,
+         gitStatus: status.data,
+diff --git a/apps/mobile/src/features/threads/ThreadGitControls.tsx b/apps/mobile/src/features/threads/ThreadGitControls.tsx
+index 2c7449a433d2f1be757efaaa36f4c5bd0a9023b1..2e0877fcf8140e124d6cae5a54594fea21ac4744 100644
+--- a/apps/mobile/src/features/threads/ThreadGitControls.tsx
++++ b/apps/mobile/src/features/threads/ThreadGitControls.tsx
+@@ -1,3 +1,4 @@
++import { useAtomValue } from "@effect/atom-react";
+ import { mSource, useGT, useMessages, select } from "gt-react-native";
+ 
+ import * as Dialog from "../../components/ui/Dialog";
+@@ -28,6 +29,7 @@ import { useThreadShell } from "../../state/entities";
+ import { useReconciledThreadPullRequests } from "../../state/pull-request-observations";
+ import { useEnvironmentScope } from "../../state/session";
+ import { useRemoteEnvironmentRuntime } from "../../state/use-remote-environment-registry";
++import { useSelectedThreadWorktree } from "../../state/use-selected-thread-worktree";
+ import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
+ import { buildThreadTerminalMenu, type TerminalMenuSession } from "../terminal/terminalMenu";
+ import {
+@@ -35,6 +37,7 @@ import {
+   linkedPullRequestMenuIcon,
+   linkedPullRequestMenuSubtitle,
+ } from "./ThreadGitControls.logic";
++import { opensCommitSheet, retainedCommitDraftAtom } from "./git/retainedCommitDraft";
+ 
+ const NO_LINKED_PULL_REQUESTS: ReadonlyArray<ThreadPullRequestLink> = [];
+ 
+@@ -49,6 +52,8 @@ export type ThreadGitMenuProps = {
+   readonly threadId: ThreadId | string;
+   readonly currentBranch: string | null;
+   readonly hasThread?: boolean;
++  /** The folder of a new thread's draft, which no selected thread stands for. */
++  readonly draftCwd?: string | null;
+   /** The project tracks repositories besides its folder, which then need not be one itself. */
+   readonly tracksRepositories?: boolean;
+   readonly gitStatus: VcsStatusResult | null;
+@@ -87,6 +92,8 @@ function useThreadGitControlModel(props: ThreadGitMenuProps) {
+       ? { environmentId: resolvedEnvironmentId, threadId: ThreadId.make(String(threadId)) }
+       : null;
+   const thread = useThreadShell(threadRef);
++  const { selectedThreadCwd } = useSelectedThreadWorktree();
++  const commitDrafts = useAtomValue(retainedCommitDraftAtom);
+   const runtime = useRemoteEnvironmentRuntime(resolvedEnvironmentId);
+   const supportsPullRequestLinks = (runtime?.serverConfig ?? null) !== null;
+   const reconciledPullRequests = useReconciledThreadPullRequests(
+@@ -255,7 +262,16 @@ function useThreadGitControlModel(props: ThreadGitMenuProps) {
+       return;
+     }
+     if (quickAction.kind === "run_action" && quickAction.action) {
+-      await runActionWithPrompt({ action: quickAction.action });
++      const { action } = quickAction;
++      const cwd = props.hasThread === false ? (props.draftCwd ?? null) : selectedThreadCwd;
++      const root = cwd === null ? null : (gitStatus?.workingTree.rootPath ?? cwd);
++      if (opensCommitSheet(action, commitDrafts, String(environmentId), root)) {
++        // A draft has no commit sheet yet, and says so as for its other thread actions.
++        if (threadRef === null) props.onOpenGitInspector?.();
++        else navigation.navigate("GitCommit", threadRef);
++        return;
++      }
++      await runActionWithPrompt({ action });
+     }
+   };
+ 
+diff --git a/apps/mobile/src/features/threads/git/GitCommitSheet.test.tsx b/apps/mobile/src/features/threads/git/GitCommitSheet.test.tsx
+index 865827e5e499c2aff2635ffef5a2f221df77f686..3134d529f9be55a81aeb8ec2766dfb6df96b04aa 100644
+--- a/apps/mobile/src/features/threads/git/GitCommitSheet.test.tsx
++++ b/apps/mobile/src/features/threads/git/GitCommitSheet.test.tsx
+@@ -231,7 +231,7 @@ it("keeps excluded files and commit message after a failed commit until a commit
+   expect(retry.isIncluded("later.ts")).toBe(false);
+   expect(retry.isIncluded("include.ts")).toBe(true);
+   expect(retry.message()).toBe("  fix: preserve commit message  ");
+-  state.result = { commit: { status: "created" } };
++  state.result = { branch: {}, commit: { status: "created" } };
+   await retry.commit();
+   expect(state.ran).toEqual([
+     {
+@@ -251,7 +251,7 @@ it("keeps excluded files and commit message after a failed commit until a commit
+   ]);
+ 
+   const afterSuccess = openSheet();
+-  expect(afterSuccess.isIncluded("later.ts")).toBe(true);
++  expect(afterSuccess.isIncluded("later.ts")).toBe(false);
+   expect(afterSuccess.message()).toBe("");
+   afterSuccess.close();
+ });
+@@ -369,7 +369,7 @@ it("shows full-file subscription errors with retry for initial and refresh failu
+ 
+ it("treats mismatched full-file status as pending and binds expectedBranch once full status matches", async () => {
+   state.cwd = "/repo/snapshot-expected-branch";
+-  state.result = { commit: { status: "created" } };
++  state.result = { branch: {}, commit: { status: "created" } };
+   state.ran = [];
+   const featureSlim = {
+     refName: "feature/next",
+@@ -548,7 +548,7 @@ it("keeps excluded files when reopening after a failed feature-branch commit wit
+     expect(secondRetry.isIncluded("include.ts")).toBe(true);
+     expect(secondRetry.isIncluded("later.ts")).toBe(false);
+ 
+-    state.result = { commit: { status: "created" } };
++    state.result = { branch: {}, commit: { status: "created" } };
+     await secondRetry.commit();
+     expect(state.ran).toEqual([
+       {
+@@ -579,7 +579,7 @@ it("keeps excluded files when reopening after a failed feature-branch commit wit
+ 
+ it("keeps exclusions from clearing prematurely when slim status advances before full status catches up", async () => {
+   state.cwd = "/repo/open-slim-ahead-of-full";
+-  state.result = { commit: { status: "created" } };
++  state.result = { branch: {}, commit: { status: "created" } };
+   state.ran = [];
+   const mainSlim = {
+     refName: "main",
+@@ -641,7 +641,7 @@ it("keeps exclusions from clearing prematurely when slim status advances before
+     expect(sheet.isLoading()).toBe(false);
+     expect(sheet.isIncluded("later.ts")).toBe(false);
+ 
+-    // Once slim and full both advance to feature/next, branch, files, and exclusions update together.
++    // Once slim and full both advance to feature/next, branch and files update together.
+     state.slimStatus = { data: featureSlim };
+     sheet.refresh();
+     expect(sheet.isLoading()).toBe(true);
+@@ -649,7 +649,7 @@ it("keeps exclusions from clearing prematurely when slim status advances before
+     sheet.refresh();
+     expect(sheet.isLoading()).toBe(false);
+     expect(sheet.hasFile("feature.ts")).toBe(true);
+-    expect(sheet.isIncluded("later.ts")).toBe(true);
++    expect(sheet.isIncluded("later.ts")).toBe(false);
+     expect(sheet.isButtonDisabled("Commit changes")).toBe(false);
+ 
+     await sheet.commit();
+@@ -658,6 +658,7 @@ it("keeps exclusions from clearing prematurely when slim status advances before
+         action: "commit",
+         featureBranch: false,
+         expectedBranch: "feature/next",
++        filePaths: ["feature.ts"],
+       },
+     ]);
+   } finally {
+diff --git a/apps/mobile/src/features/threads/git/GitCommitSheet.tsx b/apps/mobile/src/features/threads/git/GitCommitSheet.tsx
+index 8f0956037549f5feab01b3860d659cd83893072c..9899c1ab37e43101e03f828f996bbbe863f344a7 100644
+--- a/apps/mobile/src/features/threads/git/GitCommitSheet.tsx
++++ b/apps/mobile/src/features/threads/git/GitCommitSheet.tsx
+@@ -1,5 +1,4 @@
+ import { useAtomSet, useAtomValue } from "@effect/atom-react";
+-import * as Atom from "effect/reactivity/Atom";
+ import { FitSheet } from "../../../components/ui/FitSheet";
+ import { SheetHeader } from "../../../components/ui/SheetHeader";
+ import { Button } from "../../../components/ui/Button";
+@@ -8,6 +7,7 @@ import { T, useGT, Var } from "gt-react-native";
+ import { useState } from "react";
+ import { ActivityIndicator, Pressable, View } from "react-native";
+ import { formatDiffCount } from "@t3tools/client-runtime/diff-count";
++import { isLeftOut, toggleLeftOut } from "@t3tools/client-runtime/state/vcs";
+ 
+ import { SymbolView } from "../../../components/ui/AppSymbol";
+ import { AppText as Text, AppTextInput as TextInput } from "../../../components/ui/AppText";
+@@ -23,6 +23,7 @@ import { useSelectedThreadGitActions } from "../../../state/use-selected-thread-
+ import { useSelectedThreadGitState } from "../../../state/use-selected-thread-git-state";
+ import { useSelectedThreadWorktree } from "../../../state/use-selected-thread-worktree";
+ import { vcsEnvironment } from "../../../state/vcs";
++import { commitDraftKey, retainedCommitDraftAtom } from "./retainedCommitDraft";
+ 
+ type GitCommitSheetProps = StaticScreenProps<
+   {
+@@ -31,19 +32,6 @@ type GitCommitSheetProps = StaticScreenProps<
+   } & GitRepositoryRouteParams
+ >;
+ 
+-// The sheet unmounts on submit, but a reopened sheet needs to observe the action settling.
+-const retainedCommitDraftAtom = Atom.make<
+-  ReadonlyMap<
+-    string,
+-    {
+-      readonly refName: string | null;
+-      readonly excluded: ReadonlySet<string>;
+-      readonly commitMessage: string;
+-      readonly createdBranch: string | null | undefined;
+-    }
+-  >
+->(new Map()).pipe(Atom.keepAlive);
+-
+ export function GitCommitSheet(props: GitCommitSheetProps) {
+   const repository = gitRepositoryTargetFromRoute(props.route.params);
+   const gt = useGT();
+@@ -94,7 +82,10 @@ export function GitCommitSheet(props: GitCommitSheetProps) {
+ 
+   const selectionKey =
+     selectedThread !== null && selectedThreadCwd !== null
+-      ? `${selectedThread.environmentId}\u0000${selectedThreadCwd}`
++      ? commitDraftKey(
++          selectedThread.environmentId,
++          commitStatus?.workingTree.rootPath ?? selectedThreadCwd,
++        )
+       : null;
+   const retained = useAtomValue(retainedCommitDraftAtom, (entries) =>
+     selectionKey === null ? undefined : entries.get(selectionKey),
+@@ -107,13 +98,17 @@ export function GitCommitSheet(props: GitCommitSheetProps) {
+   const [previousRetained, setPreviousRetained] = useState(retained);
+   if (previousRetained !== retained) {
+     setPreviousRetained(retained);
+-    if (retained === undefined) {
+-      if (previousRetained?.excluded === excludedFiles) {
+-        setExcludedFiles(new Set());
+-      }
+-      if (previousRetained?.commitMessage === dialogCommitMessage) {
+-        setDialogCommitMessage("");
+-      }
++    if (retained === undefined && previousRetained?.excluded === excludedFiles) {
++      setExcludedFiles(new Set());
++    }
++    // A commit that left files out keeps only those: its message is used up.
++    if (previousRetained?.commitMessage === dialogCommitMessage) {
++      setDialogCommitMessage(retained?.commitMessage ?? "");
++    }
++    // The status names the repository, so what waits for it can turn up in a sheet that is open.
++    if (previousRetained === undefined && retained !== undefined) {
++      if (excludedFiles.size === 0) setExcludedFiles(retained.excluded);
++      if (dialogCommitMessage === "") setDialogCommitMessage(retained.commitMessage);
+     }
+   }
+   const [selectionBranch, setSelectionBranch] = useState(
+@@ -133,12 +128,10 @@ export function GitCommitSheet(props: GitCommitSheetProps) {
+   ) {
+     setSelectionBranch(commitStatus.refName);
+     setConsumedTransfer(retained);
+-    if (createdBranch !== commitStatus.refName) {
+-      setExcludedFiles(new Set());
+-    }
++    // Files left out stay out on any branch.
+   }
+ 
+-  const selectedFiles = allFiles.filter((file) => !excludedFiles.has(file.path));
++  const selectedFiles = allFiles.filter((file) => !isLeftOut(excludedFiles, file.path));
+   const allSelected = selectedFiles.length === allFiles.length;
+   const noneSelected = selectedFiles.length === 0;
+   const selectedInsertions = selectedFiles.reduce((sum, file) => sum + file.insertions, 0);
+@@ -180,7 +173,14 @@ export function GitCommitSheet(props: GitCommitSheetProps) {
+         if (entries.get(selectionKey) !== submitted) return entries;
+         const next = new Map(entries);
+         if (result?.commit.status === "created") {
+-          next.delete(selectionKey);
++          if (excludedFiles.size === 0) next.delete(selectionKey);
++          // The files this commit left out would go with the next press of the quick action.
++          else
++            next.set(selectionKey, {
++              ...submitted,
++              commitMessage: "",
++              createdBranch: result.branch.name,
++            });
+         } else {
+           next.set(selectionKey, {
+             ...submitted,
+@@ -192,6 +192,18 @@ export function GitCommitSheet(props: GitCommitSheetProps) {
+     }
+   };
+ 
++  const cancel = () => {
++    // A commit that still runs needs what it left out when it is refused.
++    if (selectionKey !== null && !busy) {
++      setRetainedCommitDraft((entries) => {
++        const next = new Map(entries);
++        next.delete(selectionKey);
++        return next;
++      });
++    }
++    navigation.goBack();
++  };
++
+   return (
+     <FitSheet
+       header={
+@@ -203,7 +215,7 @@ export function GitCommitSheet(props: GitCommitSheetProps) {
+           ]
+             .filter(Boolean)
+             .join(" · ")}
+-          onCancel={() => navigation.goBack()}
++          onCancel={cancel}
+           accessibilityLabel={gt`Cancel commit`}
+         />
+       }
+@@ -293,7 +305,7 @@ export function GitCommitSheet(props: GitCommitSheetProps) {
+           </Text>
+         ) : (
+           allFiles.map((file) => {
+-            const included = !excludedFiles.has(file.path);
++            const included = !isLeftOut(excludedFiles, file.path);
+             const slash = file.path.lastIndexOf("/");
+             const name = file.path.slice(slash + 1);
+             const directory = slash >= 0 ? file.path.slice(0, slash) : null;
+@@ -305,12 +317,7 @@ export function GitCommitSheet(props: GitCommitSheetProps) {
+                 accessibilityLabel={file.path}
+                 accessibilityState={{ checked: included }}
+                 onPress={() =>
+-                  setExcludedFiles((current) => {
+-                    const next = new Set(current);
+-                    if (next.has(file.path)) next.delete(file.path);
+-                    else next.add(file.path);
+-                    return next;
+-                  })
++                  setExcludedFiles((current) => toggleLeftOut(current, file.path, allFiles))
+                 }
+               >
+                 <View
+diff --git a/apps/mobile/src/features/threads/git/quickActionOpensSheet.test.tsx b/apps/mobile/src/features/threads/git/quickActionOpensSheet.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..f13a7ca755644b6bc61c9c3ef2deee27f7b7aba6
+--- /dev/null
++++ b/apps/mobile/src/features/threads/git/quickActionOpensSheet.test.tsx
+@@ -0,0 +1,284 @@
++// oxlint-disable t3code/no-mock-soup-in-tests -- the native views and the connection exist only in the app.
++import type { VcsStatusResult } from "@t3tools/contracts/git";
++import { act, type ReactNode } from "react";
++import { createRoot } from "react-dom/client";
++import { beforeEach, expect, it, vi } from "vite-plus/test";
++
++type Press = {
++  label?: string;
++  accessibilityLabel?: string;
++  accessibilityState?: { checked?: boolean };
++  onPress: () => void;
++};
++const state = vi.hoisted(() => ({
++  rootPath: undefined as string | undefined,
++  hasStatus: true,
++  gitOperationLabel: null as string | null,
++  result: null as object | null,
++  pressed: [] as Press[],
++  ran: [] as object[],
++  opened: [] as string[],
++}));
++const status = {
++  isRepo: true,
++  hasPrimaryRemote: true,
++  isDefaultRef: false,
++  refName: "feature",
++  hasWorkingTreeChanges: true,
++  workingTree: {
++    get rootPath() {
++      return state.rootPath;
++    },
++    files: ["app.ts", "private.ts"].map((path) => ({ path, insertions: 1, deletions: 0 })),
++    insertions: 2,
++    deletions: 0,
++  },
++  hasUpstream: true,
++  aheadCount: 0,
++  behindCount: 0,
++  pr: null,
++} as unknown as VcsStatusResult;
++
++vi.mock("react-native", () => ({
++  ActivityIndicator: () => null,
++  View: ({ children }: { children: ReactNode }) => children,
++  Pressable: (props: Press) => {
++    state.pressed.push(props);
++    return null;
++  },
++}));
++vi.mock("@react-navigation/native", () => ({
++  useNavigation: () => ({
++    goBack: () => {},
++    navigate: (screen: string) => state.opened.push(screen),
++  }),
++}));
++vi.mock("../../diffs/useDiffColorOverrides", () => ({ useDiffColorOverrides: () => null }));
++vi.mock("../../../components/ui/SheetHeader", () => ({
++  SheetHeader: ({ onCancel }: { readonly onCancel: () => void }) => {
++    state.pressed.push({ label: "Cancel commit", onPress: onCancel });
++    return null;
++  },
++}));
++vi.mock("../../../components/ui/FitSheet", () => ({
++  FitSheet: ({ header, children }: { header: ReactNode; children: ReactNode }) => (
++    <>
++      {header}
++      {children}
++    </>
++  ),
++}));
++vi.mock("../../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
++vi.mock("../../../components/ui/AppText", () => ({
++  AppText: () => null,
++  AppTextInput: () => null,
++}));
++vi.mock("../../../components/ui/Button", () => ({
++  Button: (props: Press) => {
++    state.pressed.push(props);
++    return null;
++  },
++}));
++vi.mock("../../../components/ui/Dialog", () => ({ alert: () => {} }));
++vi.mock("../../../native/useOpenPullRequest", () => ({ useOpenPullRequest: () => () => {} }));
++vi.mock("../../../state/query", () => ({
++  useEnvironmentQuery: () => ({
++    data: state.hasStatus ? status : null,
++    error: null,
++    isPending: false,
++    refresh: () => {},
++  }),
++}));
++vi.mock("../../../state/entities", () => ({ useThreadShell: () => null }));
++vi.mock("../../../state/pull-request-observations", () => ({
++  useReconciledThreadPullRequests: () => [],
++}));
++vi.mock("../../../state/session", () => ({ useEnvironmentScope: () => true }));
++vi.mock("../../../state/use-remote-environment-registry", () => ({
++  useRemoteEnvironmentRuntime: () => null,
++}));
++vi.mock("../../../state/use-thread-selection", () => ({
++  useThreadSelection: () => ({ selectedThread: { environmentId: "environment" } }),
++}));
++vi.mock("../../../state/use-selected-thread-worktree", () => ({
++  useSelectedThreadWorktree: () => ({ selectedThreadCwd: "/repo" }),
++}));
++vi.mock("../../../state/use-selected-thread-git-state", () => ({
++  useSelectedThreadGitState: () => ({ gitOperationLabel: state.gitOperationLabel }),
++}));
++vi.mock("../../../state/use-selected-thread-git-actions", () => ({
++  useSelectedThreadGitActions: () => ({
++    canWriteSourceControl: true,
++    canCreateFeatureBranch: true,
++    onRunSelectedThreadGitAction: async ({ action, filePaths }: Record<string, unknown>) => {
++      state.ran.push({ action, filePaths });
++      return state.result;
++    },
++  }),
++}));
++vi.mock("../../../state/vcs", () => ({ vcsEnvironment: { status: () => null } }));
++
++import type { AppBarMenu, AppBarMenuItem } from "../../../components/ui/AppBar.types";
++import { useThreadGitMenuDefinition } from "../ThreadGitControls";
++import { GitCommitSheet } from "./GitCommitSheet";
++
++beforeEach(() => {
++  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
++  state.ran = [];
++  state.opened = [];
++  state.rootPath = undefined;
++  state.hasStatus = true;
++  state.gitOperationLabel = null;
++});
++
++async function show(element: ReactNode, use: () => void) {
++  const root = createRoot(document.createElement("div"));
++  state.pressed = [];
++  act(() => root.render(element));
++  await act(async () => use());
++  act(() => root.unmount());
++}
++
++const sheet = () => (
++  <GitCommitSheet route={{ params: { environmentId: "environment", threadId: "thread" } }} />
++);
++
++/** Commits from the sheet and returns whether the private file was ticked when it opened. */
++const commitFromSheet = async (withPrivateFile: boolean) => {
++  const root = createRoot(document.createElement("div"));
++  state.pressed = [];
++  act(() => root.render(sheet()));
++  const last = (name: string) =>
++    state.pressed.findLast((item) => (item.label ?? item.accessibilityLabel) === name)!;
++  const wasTicked = last("private.ts").accessibilityState?.checked;
++  if (wasTicked !== withPrivateFile) act(() => last("private.ts").onPress());
++  await act(async () => last("Commit changes").onPress());
++  act(() => root.unmount());
++  return wasTicked;
++};
++
++function Menu({
++  onMenu,
++  draftCwd,
++}: {
++  readonly onMenu: (menu: AppBarMenu | null) => void;
++  readonly draftCwd: string | undefined;
++}) {
++  onMenu(
++    useThreadGitMenuDefinition({
++      environmentId: "environment",
++      threadId: "thread",
++      currentBranch: "feature",
++      ...(draftCwd === undefined
++        ? {}
++        : {
++            hasThread: false,
++            draftCwd,
++            onOpenGitInspector: () => state.opened.push("needs a saved thread"),
++          }),
++      gitStatus: status,
++      gitOperationLabel: null,
++      onPull: async () => {},
++      onRunAction: async ({ action, filePaths }) => {
++        state.ran.push({ action, filePaths });
++        return null;
++      },
++    }),
++  );
++  return null;
++}
++/** In the thread, or in a new thread's draft in `draftCwd`. */
++const pressQuickAction = async (draftCwd?: string) => {
++  let menu: AppBarMenu | null = null;
++  await show(<Menu draftCwd={draftCwd} onMenu={(current) => (menu = current)} />, () => {
++    const items = (menu as AppBarMenu | null)?.items as ReadonlyArray<AppBarMenuItem>;
++    const item = items.find(({ id }) => id === "git-quick-action")!;
++    expect(item.title).toBe("Commit, push & PR");
++    if ("onPress" in item) item.onPress();
++  });
++};
++const everything = { action: "commit_push_pr", filePaths: undefined };
++const partial = { action: "commit", filePaths: ["app.ts"] };
++
++it("commits and pushes at once when nothing was left out", async () => {
++  await pressQuickAction();
++  expect(state.ran).toEqual([everything]);
++  expect(state.opened).toEqual([]);
++});
++
++const created = { branch: {}, commit: { status: "created" } };
++const all = { action: "commit", filePaths: undefined };
++
++it("keeps a file left out of a commit that worked, until the sheet commits it", async () => {
++  state.result = created;
++  await commitFromSheet(false);
++  await pressQuickAction();
++  await pressQuickAction();
++  expect(state.opened).toEqual(["GitCommit", "GitCommit"]);
++  expect(state.ran).toEqual([partial]);
++
++  expect(await commitFromSheet(false)).toBe(false);
++  expect(await commitFromSheet(true)).toBe(false);
++  await pressQuickAction();
++  expect(state.opened).toHaveLength(2);
++  expect(state.ran).toEqual([partial, partial, all, everything]);
++});
++
++it("commits nothing from a draft in the folder while a file is left out", async () => {
++  state.result = created;
++  await commitFromSheet(false);
++  await pressQuickAction("/repo");
++  await pressQuickAction("/repo");
++  expect(state.opened).toEqual(["needs a saved thread", "needs a saved thread"]);
++  expect(state.ran).toEqual([partial]);
++
++  await pressQuickAction("/other");
++  expect(state.ran).toEqual([partial, everything]);
++});
++
++it("opens the commit sheet each time while a refused commit waits in it", async () => {
++  state.result = null;
++  await commitFromSheet(false);
++  await pressQuickAction();
++  await pressQuickAction();
++  expect(state.opened).toEqual(["GitCommit", "GitCommit"]);
++  expect(state.ran).toEqual([partial]);
++});
++
++const cancelSheet = () =>
++  show(sheet(), () => state.pressed.findLast(({ label }) => label === "Cancel commit")!.onPress());
++
++it("commits everything again after Cancel, but not while the commit it cancels still runs", async () => {
++  state.result = created;
++  await commitFromSheet(false);
++  state.gitOperationLabel = "Committing…";
++  await cancelSheet();
++  state.gitOperationLabel = null;
++  await pressQuickAction();
++  expect(state.opened).toEqual(["GitCommit"]);
++  expect(state.ran).toEqual([partial]);
++
++  await cancelSheet();
++  await pressQuickAction();
++  expect(state.opened).toEqual(["GitCommit"]);
++  expect(state.ran).toEqual([partial, everything]);
++});
++
++it("keeps a file left out in another project of the same repository", async () => {
++  state.rootPath = "/repository";
++  state.result = created;
++  await commitFromSheet(false);
++  await pressQuickAction("/repository/packages/site");
++  expect(state.opened).toEqual(["needs a saved thread"]);
++  expect(state.ran).toEqual([partial]);
++
++  // The sheet can open before the status has named the repository.
++  const root = createRoot(document.createElement("div"));
++  state.hasStatus = false;
++  act(() => root.render(sheet()));
++  state.hasStatus = true;
++  act(() => root.render(sheet()));
++  const row = state.pressed.findLast((item) => item.accessibilityLabel === "private.ts");
++  expect(row?.accessibilityState?.checked).toBe(false);
++  act(() => root.unmount());
++});
+diff --git a/apps/mobile/src/features/threads/git/retainedCommitDraft.ts b/apps/mobile/src/features/threads/git/retainedCommitDraft.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..57fc14b08231610d19ec6be551bea09141fd8819
+--- /dev/null
++++ b/apps/mobile/src/features/threads/git/retainedCommitDraft.ts
+@@ -0,0 +1,27 @@
++import * as Atom from "effect/reactivity/Atom";
++
++interface RetainedCommitDraft {
++  readonly refName: string | null;
++  readonly excluded: ReadonlySet<string>;
++  readonly commitMessage: string;
++  readonly createdBranch: string | null | undefined;
++}
++
++// The sheet unmounts on submit, but a reopened sheet needs to observe the action settling.
++export const retainedCommitDraftAtom = Atom.make<ReadonlyMap<string, RetainedCommitDraft>>(
++  new Map(),
++).pipe(Atom.keepAlive);
++
++export const commitDraftKey = (environmentId: string, cwd: string) =>
++  `${environmentId}\u0000${cwd}`;
++
++/**
++ * Whether a quick action opens the commit sheet instead of committing: a refused commit waits
++ * there with its message and files, or the last commit left files out.
++ */
++export const opensCommitSheet = (
++  action: string,
++  drafts: ReadonlyMap<string, unknown>,
++  environmentId: string,
++  cwd: string | null,
++) => action.startsWith("commit") && cwd !== null && drafts.has(commitDraftKey(environmentId, cwd));
+diff --git a/apps/mobile/vite.config.ts b/apps/mobile/vite.config.ts
+index 692b277d2e16c738f4caa79fec4469fae2ac077e..ab6fe521b5a3d1c74386c9bf2fcf1a346f0b81bb 100644
+--- a/apps/mobile/vite.config.ts
++++ b/apps/mobile/vite.config.ts
+@@ -22,6 +22,7 @@ const reactTests = [
+   "src/features/threads/git/GitBranchesSheet.test.tsx",
+   "src/features/threads/git/GitConfirmSheet.test.tsx",
+   "src/features/threads/git/GitCommitSheet.test.tsx",
++  "src/features/threads/git/quickActionOpensSheet.test.tsx",
+   "src/features/threads/new-task-flow-provider.test.tsx",
+   "src/features/layout/AdaptiveWorkspaceLayout.test.tsx",
+   "src/features/layout/workspace/workspace-tabs-state.test.ts",
+diff --git a/apps/web/src/components/GitActionsControl.leftOut.browser.test.tsx b/apps/web/src/components/GitActionsControl.leftOut.browser.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..080c84db0cb23341ac67f374c7c654b7e0c85bd6
+--- /dev/null
++++ b/apps/web/src/components/GitActionsControl.leftOut.browser.test.tsx
+@@ -0,0 +1,289 @@
++// oxlint-disable t3code/no-mock-soup-in-tests -- the folder's state and the Git action come only from a server.
++// The first button of the Git row, after files were left out of a commit or a message was typed.
++import "~/index.css";
++
++import { RegistryContext } from "@effect/atom-react";
++import { AuthSourceControlWriteScope } from "@t3tools/contracts/auth";
++import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import * as Effect from "effect/Effect";
++import * as AsyncResult from "effect/reactivity/AsyncResult";
++import * as Atom from "effect/reactivity/Atom";
++import { expect, it, vi } from "vite-plus/test";
++import { page, userEvent } from "vite-plus/test/browser";
++
++const state = vi.hoisted(() => ({
++  sent: [] as object[],
++  commit: "created" as "created" | "skipped_no_changes" | "refused",
++  change: (_files: readonly string[]) => {},
++  switchTo: (_refName: string) => {},
++}));
++
++vi.mock(import("~/state/server"), async (importOriginal) => {
++  const actual = await importOriginal();
++  const config = Atom.make({ environment: { capabilities: {} }, settings: {} });
++  return {
++    ...actual,
++    serverEnvironment: { ...actual.serverEnvironment, configValueAtom: (() => config) as never },
++  };
++});
++// The row shows what the last action did for ten seconds before the button can be pressed again.
++vi.mock(import("./GitActionsControl.logic"), async (importOriginal) => ({
++  ...(await importOriginal()),
++  GIT_ACTION_SUCCESS_VISIBLE_MS: 100 as never,
++}));
++vi.mock(import("~/state/session"), async (importOriginal) => ({
++  ...(await importOriginal()),
++  useEnvironmentScope: (_environmentId, scope) => scope === AuthSourceControlWriteScope,
++  readEnvironmentScope: (_environmentId, scope) => scope === AuthSourceControlWriteScope,
++}));
++vi.mock(import("~/state/vcs"), async (importOriginal) => {
++  const actual = await importOriginal();
++  const statusOn = (cwd: string, refName: string, files: readonly string[]) =>
++    AsyncResult.success({
++      isRepo: true,
++      hasPrimaryRemote: true,
++      isDefaultRef: false,
++      refName,
++      hasWorkingTreeChanges: true,
++      workingTree: {
++        rootPath: cwd.replace(/\/packages\/.*/, ""),
++        files: files.map((path) => ({ path, insertions: 1, deletions: 0 })),
++        insertions: 2,
++        deletions: 0,
++      },
++      hasUpstream: true,
++      aheadCount: 0,
++      behindCount: 0,
++      aheadOfDefaultCount: 0,
++      pr: null,
++    });
++  const branch = Atom.make("feature").pipe(Atom.keepAlive);
++  const files = Atom.make<readonly string[]>([]).pipe(Atom.keepAlive);
++  const status = Atom.family((cwd: string) =>
++    Atom.make((get) => statusOn(cwd, get(branch), get(files))),
++  );
++  state.switchTo = (refName) => appAtomRegistry.set(branch, refName);
++  state.change = (paths) => appAtomRegistry.set(files, paths);
++  return {
++    ...actual,
++    vcsEnvironment: {
++      ...actual.vcsEnvironment,
++      status: (({ input }: { input: { cwd: string } }) => status(input.cwd)) as never,
++    },
++    vcsActionManager: {
++      ...actual.vcsActionManager,
++      runStackedAction: () => ({
++        label: "commit",
++        run: (_registry, { action, commitMessage, featureBranch, filePaths }) =>
++          Effect.suspend(() => {
++            state.sent.push({
++              action,
++              ...(commitMessage === undefined ? {} : { commitMessage }),
++              ...(filePaths === undefined ? {} : { filePaths }),
++            });
++            return state.commit === "refused"
++              ? Effect.fail("Rejected by hook")
++              : Effect.succeed({
++                  action,
++                  branch: featureBranch
++                    ? { status: "created", name: "new" }
++                    : { status: "skipped_not_requested" },
++                  commit: { status: state.commit },
++                  push: { status: "skipped_not_requested" },
++                  pr: { status: "skipped_not_requested" },
++                  toast: { title: "Committed", cta: { kind: "none" } },
++                } as const);
++          }),
++      }),
++    },
++  };
++});
++
++import { render } from "../../test/render";
++import { appAtomRegistry } from "../rpc/atomRegistry";
++import { GitActionsControl } from "./GitActionsControl";
++
++const message = page.getByPlaceholder("Leave empty to auto-generate");
++const quickAction = page.getByRole("button", { name: "Commit, push & PR", exact: true });
++const pressQuickAction = async () => {
++  await expect.element(quickAction).toBeEnabled();
++  await quickAction.click();
++};
++const leaveOutPrivateFile = async (path = "private.txt") => {
++  await page.getByRole("button", { name: "Git action options" }).click();
++  await page.getByRole("menuitem", { name: "Commit", exact: true }).click();
++  await page.getByRole("button", { name: "Edit", exact: true }).click();
++  await page.getByRole("checkbox", { name: `Include ${path}` }).click();
++};
++const excluded = page.getByText("Excluded", { exact: true });
++const pressEscape = async () => {
++  await userEvent.keyboard("{Escape}");
++  await expect.element(message).not.toBeInTheDocument();
++};
++const showFolder = (folder: string, commit: typeof state.commit = "created") => {
++  state.sent = [];
++  state.commit = commit;
++  state.switchTo("feature");
++  state.change(["app.txt", "private.txt"]);
++  return render(
++    <RegistryContext.Provider value={appAtomRegistry}>
++      <GitActionsControl
++        target={{ key: folder, cwd: folder, name: "repo" }}
++        threadRef={{
++          environmentId: EnvironmentId.make("environment"),
++          threadId: ThreadId.make("thread"),
++        }}
++      />
++    </RegistryContext.Provider>,
++  );
++};
++
++it("opens the window with the files left out before Esc, and commits nothing", async () => {
++  await using _screen = await showFolder("/work/esc");
++  await leaveOutPrivateFile();
++  await message.fill("Explain the change");
++  await pressEscape();
++
++  await pressQuickAction();
++  await expect.element(message).toHaveValue("Explain the change");
++  await expect.element(excluded).toBeInTheDocument();
++  expect(state.sent).toEqual([]);
++
++  // Cancel throws the choice away, and the button does what it says again.
++  await page.getByRole("button", { name: "Cancel", exact: true }).click();
++  await expect.element(message).not.toBeInTheDocument();
++  await pressQuickAction();
++  await vi.waitFor(() => expect(state.sent).toEqual([{ action: "commit_push_pr" }]));
++});
++
++it.each(["refused", "skipped_no_changes"] as const)(
++  "opens the window after a commit that left a file out and ended %s",
++  async (commit) => {
++    await using _screen = await showFolder(`/work/${commit}`, commit);
++    await leaveOutPrivateFile();
++    await message.fill("Explain the change");
++    await page.getByRole("button", { name: "Commit", exact: true }).click();
++    const submitted = {
++      action: "commit",
++      commitMessage: "Explain the change",
++      filePaths: ["app.txt"],
++    };
++    await vi.waitFor(() => expect(state.sent).toEqual([submitted]));
++
++    await pressQuickAction();
++    await expect.element(message).toHaveValue("Explain the change");
++    await expect.element(excluded).toBeInTheDocument();
++    expect(state.sent).toEqual([submitted]);
++  },
++);
++
++const partial = { action: "commit", filePaths: ["app.txt"] };
++
++it("keeps a file left out of a commit that worked, until the window commits it", async () => {
++  await using _screen = await showFolder("/work/partial");
++  await leaveOutPrivateFile();
++  await page.getByRole("button", { name: "Commit", exact: true }).click();
++  await vi.waitFor(() => expect(state.sent).toEqual([partial]));
++
++  await pressQuickAction();
++  await expect.element(excluded).toBeInTheDocument();
++  await expect.element(message).toHaveValue("");
++  await pressEscape();
++  await pressQuickAction();
++  await expect.element(excluded).toBeInTheDocument();
++  expect(state.sent).toEqual([partial]);
++
++  await page.getByRole("button", { name: "Edit", exact: true }).click();
++  await page.getByRole("checkbox", { name: "Include private.txt" }).click();
++  await page.getByRole("button", { name: "Commit", exact: true }).click();
++  await pressQuickAction();
++  await vi.waitFor(() =>
++    expect(state.sent).toEqual([partial, { action: "commit" }, { action: "commit_push_pr" }]),
++  );
++});
++
++it("keeps it left out on the branch that the commit made", async () => {
++  await using _screen = await showFolder("/work/new-branch");
++  await leaveOutPrivateFile();
++  await page.getByRole("button", { name: "Commit on new branch", exact: true }).click();
++  await vi.waitFor(() => expect(state.sent).toEqual([partial]));
++
++  // The folder's state can say so only after the window is open.
++  await pressQuickAction();
++  await expect.element(excluded).toBeInTheDocument();
++  state.switchTo("new");
++  await expect.element(page.getByText("new", { exact: true })).toBeInTheDocument();
++  expect(excluded.query()).not.toBeNull();
++  await pressEscape();
++  await pressQuickAction();
++  await expect.element(excluded).toBeInTheDocument();
++  expect(state.sent).toEqual([partial]);
++});
++
++it("keeps it left out when the branch changes while the window is open", async () => {
++  await using _screen = await showFolder("/work/switched-open");
++  await leaveOutPrivateFile();
++  await expect.element(excluded).toBeInTheDocument();
++
++  state.switchTo("other");
++  await expect.element(page.getByText("other", { exact: true })).toBeInTheDocument();
++  expect(excluded.query()).not.toBeNull();
++  await pressEscape();
++  await pressQuickAction();
++  await expect.element(excluded).toBeInTheDocument();
++  expect(state.sent).toEqual([]);
++});
++
++it("does not commit a file left out that is back before the window lists it", async () => {
++  await using _screen = await showFolder("/work/stashed");
++  await leaveOutPrivateFile();
++  // Every file the window lists is ticked then.
++  state.change(["app.txt"]);
++  await expect.element(excluded).not.toBeInTheDocument();
++  await page.getByRole("button", { name: "Commit", exact: true }).click();
++  await vi.waitFor(() => expect(state.sent).toEqual([partial]));
++
++  state.change(["app.txt", "private.txt"]);
++  await pressQuickAction();
++  await expect.element(excluded).toBeInTheDocument();
++  expect(state.sent).toEqual([partial]);
++});
++
++it("keeps a file left out when Git lists only its folder", async () => {
++  await using _screen = await showFolder("/work/folder-row");
++  state.change(["app.txt", "config/private.txt"]);
++  await leaveOutPrivateFile("config/private.txt");
++  state.change(["app.txt", "config/"]);
++  await expect
++    .element(page.getByRole("checkbox", { name: "Include config/", exact: true }))
++    .not.toBeChecked();
++  await page.getByRole("button", { name: "Commit", exact: true }).click();
++  await vi.waitFor(() => expect(state.sent).toEqual([partial]));
++});
++
++it("keeps it left out in another project of the same repository", async () => {
++  {
++    await using _screen = await showFolder("/work/shared");
++    await leaveOutPrivateFile();
++    await pressEscape();
++  }
++  await using _screen = await showFolder("/work/shared/packages/site");
++  await pressQuickAction();
++  await expect.element(excluded).toBeInTheDocument();
++  expect(state.sent).toEqual([]);
++});
++
++it("keeps it left out, and shows so, on a branch switched to since", async () => {
++  await using _screen = await showFolder("/work/switched");
++  await leaveOutPrivateFile();
++  await pressEscape();
++
++  state.switchTo("other");
++  await pressQuickAction();
++  await expect.element(page.getByText("other", { exact: true })).toBeInTheDocument();
++  await expect.element(excluded).toBeInTheDocument();
++  await pressEscape();
++  await pressQuickAction();
++  await expect.element(excluded).toBeInTheDocument();
++  expect(state.sent).toEqual([]);
++});
+diff --git a/apps/web/src/components/GitActionsControl.tsx b/apps/web/src/components/GitActionsControl.tsx
+index 6664a69fe6e7b3e0689f14920895844e8172b4f3..d813c8bbbeb6c2940d38d380fd8a653b97c36e79 100644
+--- a/apps/web/src/components/GitActionsControl.tsx
++++ b/apps/web/src/components/GitActionsControl.tsx
+@@ -1,7 +1,7 @@
+ import { changesBaseRefLabel } from "@t3tools/client-runtime/state/vcs";
+ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+ import { sourceControlInstallHintText } from "@t3tools/client-runtime/contract-labels";
+-import { gitActionDoneTitle } from "@t3tools/client-runtime/state/vcs";
++import { gitActionDoneTitle, isLeftOut, toggleLeftOut } from "@t3tools/client-runtime/state/vcs";
+ import { mSource, msg, T, useGT, useMessages, Var, select } from "gt-react";
+ import type { MessageResolver } from "../i18n/messages";
+ import { changeRequestTermKind } from "./pullRequest/changeRequestTerm";
+@@ -1071,7 +1071,6 @@ function CheckoutGitActionsControl({
+   const [isCommitDialogOpen, setIsCommitDialogOpen] = useState(false);
+   const [dialogCommitMessage, setDialogCommitMessage] = useState("");
+   const [excludedFiles, setExcludedFiles] = useState<ReadonlySet<string>>(new Set());
+-  const failedCommitKey = JSON.stringify([activeEnvironmentId, gitCwd]);
+   const [featureCommitSelection, setFeatureCommitSelection] = useState<{
+     readonly createdBranch: string | null;
+   } | null>(null);
+@@ -1103,6 +1102,11 @@ function CheckoutGitActionsControl({
+   const isRepo = gitStatus?.isRepo ?? true;
+   const hasPrimaryRemote = gitStatus?.hasPrimaryRemote ?? false;
+   const gitStatusForActions = gitStatus;
++  // A commit takes the whole repository, so two projects inside one share what waits for it.
++  const failedCommitKey = JSON.stringify([
++    activeEnvironmentId,
++    gitStatus?.workingTree.rootPath ?? gitCwd,
++  ]);
+   const ignoreWhitespaceSetting = useClientSettings((settings) => settings.diffIgnoreWhitespace);
+   const ignoreWhitespace =
+     useDiffPanelSessionStore((state) => state.ignoreWhitespace) ?? ignoreWhitespaceSetting;
+@@ -1183,9 +1187,7 @@ function CheckoutGitActionsControl({
+   ) {
+     setSelectionBranch(commitFilesStatus.refName);
+     setFeatureCommitSelection(null);
+-    if (featureCommitSelection?.createdBranch !== commitFilesStatus.refName) {
+-      setExcludedFiles(new Set());
+-    }
++    // Files left out stay out on any branch: an agent can switch it while the window is open.
+   }
+   const rawCommitFilesError = isCommitDialogOpen
+     ? (commitFilesStatusQuery.error ?? (!hasFullCommitFiles ? gitStatusError : null) ?? null)
+@@ -1201,8 +1203,9 @@ function CheckoutGitActionsControl({
+   // Changed-file paths are repository-relative, so they must resolve against
+   // the worktree root from the same status snapshot, not the project cwd.
+   const workingTreeRoot = commitFilesStatus?.workingTree.rootPath ?? null;
+-  // A stash can temporarily hide excluded paths. Only current files affect the commit.
+-  const selectedFiles = allFiles.filter((f) => !excludedFiles.has(f.path));
++  // A stash can temporarily hide excluded paths, and they can be back before the list shows them.
++  const leavesFilesOut = excludedFiles.size > 0;
++  const selectedFiles = allFiles.filter((f) => !isLeftOut(excludedFiles, f.path));
+   const allSelected = selectedFiles.length === allFiles.length;
+   const noneSelected = selectedFiles.length === 0;
+   const selectedInsertions = selectedFiles.reduce((sum, f) => sum + f.insertions, 0);
+@@ -1348,6 +1351,11 @@ function CheckoutGitActionsControl({
+       },
+     });
+ 
++    // Then what was left out is still for the next commit, as after a refused one.
++    const nothingCommitted =
++      result._tag === "Success" && result.value.commit.status === "skipped_no_changes";
++    if (nothingCommitted) createdBranch = result.value.branch.name;
++
+     if (submittedSelection) {
+       setFeatureCommitSelection((current) =>
+         current === submittedSelection
+@@ -1395,8 +1403,17 @@ function CheckoutGitActionsControl({
+     const actionResult = result.value;
+     if (actionResult.commit.status === "created") {
+       failedCommits.delete(failedCommitKey);
++      // The files this commit left out would go with the next press of the quick action.
++      if (filePaths)
++        failedCommits.set(failedCommitKey, {
++          message: "",
++          excludedFiles,
++          selectionBranch,
++          createdBranch: undefined,
++        });
+       setExcludedFiles((current) => (current === excludedFiles ? new Set() : current));
+     }
++    if (nothingCommitted) onFailed?.(submittedSelection ? createdBranch : undefined);
+     const branchUpdate = resolveThreadBranchUpdate(actionResult);
+     if (branchUpdate) branchFollower?.follow(branchUpdate.branch);
+     const createdPullRequest = actionResult.pr.status === "created";
+@@ -1414,7 +1431,7 @@ function CheckoutGitActionsControl({
+       description: createdPullRequest ? null : (actionResult.toast.description ?? null),
+       expiresAtMs: inlineSuccessExpiresAt(),
+     });
+-    return true;
++    return !nothingCommitted;
+   }
+ 
+   const continuePendingDefaultBranchAction = (featureBranch: boolean) => {
+@@ -1447,7 +1464,7 @@ function CheckoutGitActionsControl({
+     const committed = await runGitActionWithToast({
+       action: "commit",
+       ...(commitMessage ? { commitMessage } : {}),
+-      ...(!allSelected ? { filePaths: selectedFiles.map((f) => f.path) } : {}),
++      ...(leavesFilesOut ? { filePaths: selectedFiles.map((f) => f.path) } : {}),
+       ...(commitFilesStatus?.refName ? { expectedBranch: commitFilesStatus.refName } : {}),
+       statusOverride: commitFilesStatus,
+       featureBranch,
+@@ -1475,6 +1492,20 @@ function CheckoutGitActionsControl({
+     setIsEditingFiles(false);
+   };
+ 
++  const openCommitDialog = () => {
++    const saved = failedCommits.get(failedCommitKey);
++    if (saved) {
++      setDialogCommitMessage(saved.message);
++      setExcludedFiles(saved.excludedFiles);
++      setSelectionBranch(saved.selectionBranch);
++      setFeatureCommitSelection(
++        saved.createdBranch ? { createdBranch: saved.createdBranch } : null,
++      );
++    }
++    setIsEditingFiles(false);
++    setIsCommitDialogOpen(true);
++  };
++
+   const runQuickAction = () => {
+     if (quickAction.kind === "open_publish") {
+       setIsPublishDialogOpen(true);
+@@ -1530,6 +1561,11 @@ function CheckoutGitActionsControl({
+       });
+       return;
+     }
++    // Files left out and a typed message are for a commit that the user looks at first.
++    if (quickAction.action?.startsWith("commit") && failedCommits.has(failedCommitKey)) {
++      openCommitDialog();
++      return;
++    }
+     if (quickAction.action) {
+       void runGitActionWithToast({ action: quickAction.action });
+     }
+@@ -1545,17 +1581,7 @@ function CheckoutGitActionsControl({
+       void runGitActionWithToast({ action: "create_pr" });
+       return;
+     }
+-    const saved = failedCommits.get(failedCommitKey);
+-    if (saved && !dialogCommitMessage && excludedFiles.size === 0) {
+-      setDialogCommitMessage(saved.message);
+-      setExcludedFiles(saved.excludedFiles);
+-      setSelectionBranch(saved.selectionBranch);
+-      setFeatureCommitSelection(
+-        saved.createdBranch ? { createdBranch: saved.createdBranch } : null,
+-      );
+-    }
+-    setIsEditingFiles(false);
+-    setIsCommitDialogOpen(true);
++    openCommitDialog();
+   };
+ 
+   const openChangedFileInEditor = (filePath: string) => {
+@@ -2018,7 +2044,9 @@ function CheckoutGitActionsControl({
+                         indeterminate={!allSelected && !noneSelected}
+                         onCheckedChange={() => {
+                           setExcludedFiles(
+-                            allSelected ? new Set(allFiles.map((f) => f.path)) : new Set(),
++                            allSelected
++                              ? new Set([...excludedFiles, ...allFiles.map((f) => f.path)])
++                              : new Set(),
+                           );
+                         }}
+                       />
+@@ -2077,17 +2105,9 @@ function CheckoutGitActionsControl({
+                       <ScrollArea>
+                         <div className="space-y-1 p-1">
+                           {allFiles.map((file) => {
+-                            const isExcluded = excludedFiles.has(file.path);
++                            const isExcluded = isLeftOut(excludedFiles, file.path);
+                             const toggleExcluded = () => {
+-                              setExcludedFiles((prev) => {
+-                                const next = new Set(prev);
+-                                if (next.has(file.path)) {
+-                                  next.delete(file.path);
+-                                } else {
+-                                  next.add(file.path);
+-                                }
+-                                return next;
+-                              });
++                              setExcludedFiles((prev) => toggleLeftOut(prev, file.path, allFiles));
+                             };
+                             return (
+                               <div
+diff --git a/packages/client-runtime/src/state/leftOutFiles.test.ts b/packages/client-runtime/src/state/leftOutFiles.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..54ba790f610fa10f5dd1b38306814e6599f4898e
+--- /dev/null
++++ b/packages/client-runtime/src/state/leftOutFiles.test.ts
+@@ -0,0 +1,26 @@
++import { expect, it } from "vite-plus/test";
++
++import { isLeftOut, toggleLeftOut } from "./leftOutFiles.ts";
++
++it("counts a folder's row as left out when a file in it is, and the other way round", () => {
++  const file = new Set(["config/private.txt"]);
++  expect(
++    ["config/private.txt", "config/", "config/app.txt", "con/"].map((p) => isLeftOut(file, p)),
++  ).toEqual([true, true, false, false]);
++  const folder = new Set(["config/"]);
++  expect(["config/", "config/deep/a.txt", "config.txt"].map((p) => isLeftOut(folder, p))).toEqual([
++    true,
++    true,
++    false,
++  ]);
++});
++
++it("takes back in only the row that was ticked", () => {
++  const listed = ["config/app.txt", "config/private.txt"].map((path) => ({ path }));
++  expect(toggleLeftOut(new Set(["config/", "stashed.txt"]), "config/app.txt", listed)).toEqual(
++    new Set(["stashed.txt", "config/private.txt"]),
++  );
++  expect(toggleLeftOut(new Set(["config/private.txt"]), "config/", [{ path: "config/" }])).toEqual(
++    new Set(),
++  );
++});
+diff --git a/packages/client-runtime/src/state/leftOutFiles.ts b/packages/client-runtime/src/state/leftOutFiles.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..99c274f173490618ecfed86251e6491cb1152458
+--- /dev/null
++++ b/packages/client-runtime/src/state/leftOutFiles.ts
+@@ -0,0 +1,31 @@
++/**
++ * Whether a row of the changed files is left out of the commit. Git lists a folder with only new
++ * files as one row, `folder/`, and its files one by one once it holds a tracked one, so a file that
++ * was left out counts for its folder's row and the other way round.
++ */
++export function isLeftOut(leftOut: ReadonlySet<string>, path: string): boolean {
++  if (leftOut.has(path)) return true;
++  if (path.endsWith("/")) {
++    for (const left of leftOut) if (left.startsWith(path)) return true;
++  }
++  for (let slash = path.indexOf("/"); slash !== -1; slash = path.indexOf("/", slash + 1)) {
++    if (leftOut.has(path.slice(0, slash + 1))) return true;
++  }
++  return false;
++}
++
++/** Leaves a listed row out, or takes it back in. */
++export function toggleLeftOut(
++  leftOut: ReadonlySet<string>,
++  path: string,
++  listed: ReadonlyArray<{ readonly path: string }>,
++): ReadonlySet<string> {
++  if (!isLeftOut(leftOut, path)) return new Set([...leftOut, path]);
++  return new Set([
++    ...[...leftOut].filter((left) => !isLeftOut(new Set([left]), path)),
++    // Files that were left out as one folder stay out when one of them is taken back in.
++    ...listed
++      .map((file) => file.path)
++      .filter((other) => other !== path && isLeftOut(leftOut, other)),
++  ]);
++}
+diff --git a/packages/client-runtime/src/state/vcs.ts b/packages/client-runtime/src/state/vcs.ts
+index 05789d80b4affcae698334c21e778ec5dbe58250..293a331f0614cc45ed36e93fd1ac3168f1f46c22 100644
+--- a/packages/client-runtime/src/state/vcs.ts
++++ b/packages/client-runtime/src/state/vcs.ts
+@@ -538,6 +538,7 @@ export function createVcsEnvironmentAtoms<R, E>(
+ 
+ export * from "./gitActions.ts";
+ export { gitActionDoneTitle } from "./gitActionDone.ts";
++export { isLeftOut, toggleLeftOut } from "./leftOutFiles.ts";
+ export * from "./vcsAction.ts";
+ export * from "./vcsRef.ts";
+ export * from "./vcsStatusRevalidation.ts";

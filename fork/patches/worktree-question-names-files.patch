@@ -1,0 +1,1071 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 11:40:50 +0000
+Subject: [PATCH] web: the question about deleting a worktree names the files
+ and commits that go with it, and its Cancel cancels
+
+Intent: Deleting the last thread of a worktree asks "Delete the worktree too?" and then removes it by force, with uncommitted work and an ignored .env in it, and the question said nothing of them. It now counts both and names the first three, an .env before the rest. A folder that git ignores whole is named too, but not node_modules and three others that tools always make again. When the worktree cannot be read within three seconds it says so, also when only the ignored files could not all be listed (git failed, or an older server), and when files beside the repositories of a task folder go unchecked. It also counts the commits that only the worktree holds: those of a detached HEAD on no branch, tag or remote-tracking branch, and those in its submodules on no remote-tracking branch, because Git keeps a submodule's history, its local branches and stashes too, inside the worktree's own data. What a submodule's clone and first checkout brought is not counted. The server answers this within two seconds or not at all, and without an answer, also from an older server, the question says that it could not check. Commits that only a reflog holds, and commits of a submodule that only a tag holds, are not named. A clean worktree gets upstream's question unchanged. "Cancel" at that question still deleted the conversation for good and only kept the folder. The window now has three answers, "Cancel", "Keep worktree" and "Delete worktree", and with Cancel, Escape or a closed window nothing is deleted.
+
+Kind: temporary. Goes when upstream's question says what is deleted and its Cancel keeps the thread.
+
+Upstream: #37769, #64704; in part #48310 and #48404, on what Cancel does there.
+
+Check: apps/web/src/hooks/useWorktreeContents.test.ts, "names the uncommitted and ignored files a worktree takes along", "asks before a worktree goes with ..." and "deletes nothing on Cancel, and only the thread on Keep worktree" in useThreadActions.permissions.test.ts, and useWorktreeContents.browser.test.tsx, which fail with upstream's question, and listIgnoredFiles in WorkspaceEntries.test.ts and worktreeOnlyCommits.test.ts (apps/server/src/workspace), the latter on real repositories.
+Fork-Patch: worktree-question-names-files.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/workspace/WorkspaceEntries.test.ts b/apps/server/src/workspace/WorkspaceEntries.test.ts
+index 0a30a49dae3afac794b0d0f01019b4a74a6102f5..e0751ec8753b9db9635776b4c00d517c1e6f4ef3 100644
+--- a/apps/server/src/workspace/WorkspaceEntries.test.ts
++++ b/apps/server/src/workspace/WorkspaceEntries.test.ts
+@@ -304,8 +304,8 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
+ 
+   describe("listIgnoredFiles", () => {
+-    it.effect("lists ignored files with sizes and skips wholly ignored folders", () =>
++    it.effect("lists ignored files with sizes and names wholly ignored folders apart", () =>
+       Effect.gen(function* () {
+         const cwd = yield* makeTempDir({ git: true });
+-        yield* writeTextFile(cwd, ".gitignore", "node_modules/\n.env*\n");
++        yield* writeTextFile(cwd, ".gitignore", "node_modules/\n.env*\ndata/\n*.pem\n");
+         yield* writeTextFile(cwd, ".env", "A=1");
+         yield* writeTextFile(cwd, "apps/web/index.ts", "y");
+@@ -313,4 +313,7 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
+         yield* writeTextFile(cwd, "apps/web/.env.local", "B=22");
+         yield* writeTextFile(cwd, "node_modules/pkg/index.js", "x");
++        yield* writeTextFile(cwd, "apps/web/node_modules/pkg/index.js", "x");
++        yield* writeTextFile(cwd, "data/local.db", "x");
++        yield* writeTextFile(cwd, "secrets/dev.pem", "x");
+ 
+         const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
+@@ -321,4 +324,16 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
+           ],
+           truncated: false,
++          folders: ["data/", "secrets/"],
++        });
++      }),
++    );
++
++    it.effect("lists no folders when Git cannot answer, rather than none", () =>
++      Effect.gen(function* () {
++        const cwd = yield* makeTempDir();
++        const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
++        expect(yield* workspaceEntries.listIgnoredFiles({ cwd })).toEqual({
++          files: [],
++          truncated: false,
+         });
+       }),
+diff --git a/apps/server/src/workspace/WorkspaceEntries.ts b/apps/server/src/workspace/WorkspaceEntries.ts
+index 1917348194c4efb15bdc18e2fa023360b92c14bd..86f9ee8dfbc868c7507b56f5ffe6a41f78d61bc3 100644
+--- a/apps/server/src/workspace/WorkspaceEntries.ts
++++ b/apps/server/src/workspace/WorkspaceEntries.ts
+@@ -6,4 +6,5 @@ import * as Context from "effect/Context";
+ import * as Duration from "effect/Duration";
+ import * as Effect from "effect/Effect";
++import * as Fiber from "effect/Fiber";
+ import * as Layer from "effect/Layer";
+ import * as Option from "effect/Option";
+@@ -33,4 +34,5 @@ import * as VcsProcess from "../vcs/VcsProcess.ts";
+ import * as WorkspacePaths from "./WorkspacePaths.ts";
+ import * as WorkspaceSearchIndex from "./WorkspaceSearchIndex.ts";
++import { worktreeOnlyCommits } from "./worktreeOnlyCommits.ts";
+ 
+ export class WorkspaceEntriesWindowsPathUnsupportedError extends Schema.TaggedError<WorkspaceEntriesWindowsPathUnsupportedError>()(
+@@ -122,4 +124,7 @@ export class WorkspaceEntries extends Context.Service<
+ const IGNORED_FILES_LIMIT = 200;
+ 
++/** Wholly ignored folders that tools make again. A build folder can hold work, so it is named. */
++const REMADE_FOLDER = /(?:^|\/)(?:node_modules|\.next|\.turbo|__pycache__)\/$/;
++
+ /** Paths sent to one `git check-ignore` call when labelling a folder's children. */
+ const IGNORE_CHECK_CHUNK_SIZE = 1000;
+@@ -897,8 +902,15 @@ export const make = Effect.gen(function* () {
+   )(function* (input) {
+     const normalizedCwd = yield* normalizeWorkspaceRoot(input.cwd);
++    const readingCommits = input.withCommits
++      ? yield* worktreeOnlyCommits(normalizedCwd, vcsProcess).pipe(
++          Effect.provideService(Path.Path, path),
++          Effect.forkChild,
++        )
++      : undefined;
+     // Filter while streaming so files past any output size stay reachable by search,
+     // and keep only the first paths in sort order to bound memory.
+     const query = input.query?.toLowerCase() ?? "";
+     let paths: Array<string> = [];
++    const folders: Array<string> = [];
+     let truncated = false;
+     let pending = Buffer.alloc(0);
+@@ -916,5 +928,8 @@ export const make = Effect.gen(function* () {
+         const entry = buffer.toString("utf8", start, end);
+         start = end + 1;
+-        if (entry.length > 0 && !entry.endsWith("/") && entry.toLowerCase().includes(query)) {
++        if (entry.endsWith("/")) {
++          if (folders.length <= IGNORED_FILES_LIMIT && !REMADE_FOLDER.test(entry))
++            folders.push(entry);
++        } else if (entry.length > 0 && entry.toLowerCase().includes(query)) {
+           paths.push(entry);
+           if (paths.length > IGNORED_FILES_LIMIT * 4) keepSmallest();
+@@ -962,7 +977,11 @@ export const make = Effect.gen(function* () {
+       { concurrency: "unbounded" },
+     );
++    const commits = readingCommits && (yield* Fiber.join(readingCommits));
+     return {
+       files: files.filter((file) => file !== null),
+       truncated,
++      ...(commits ? { commits } : {}),
++      // Too many to list counts as not listed.
++      ...(folders.length > IGNORED_FILES_LIMIT ? {} : { folders }),
+     };
+   });
+diff --git a/apps/server/src/workspace/worktreeOnlyCommits.test.ts b/apps/server/src/workspace/worktreeOnlyCommits.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..783b039bb67dfdf9c782f8a121f9ec16ffb1bb84
+--- /dev/null
++++ b/apps/server/src/workspace/worktreeOnlyCommits.test.ts
+@@ -0,0 +1,201 @@
++import * as NodeServices from "@effect/platform-node/NodeServices";
++import { expect, it } from "@effect/vitest";
++import * as Effect from "effect/Effect";
++import * as FileSystem from "effect/FileSystem";
++import * as Layer from "effect/Layer";
++import * as Path from "effect/Path";
++
++import * as VcsProcess from "../vcs/VcsProcess.ts";
++import * as WorkspaceEntries from "./WorkspaceEntries.ts";
++import * as WorkspacePaths from "./WorkspacePaths.ts";
++
++const git = Effect.fn(function* (cwd: string, ...args: ReadonlyArray<string>) {
++  const config = [
++    "user.name=t",
++    "user.email=t@example.com",
++    "protocol.file.allow=always",
++    "init.defaultBranch=main",
++    "commit.gpgSign=false",
++  ].flatMap((entry) => ["-c", entry]);
++  const vcsProcess = yield* VcsProcess.VcsProcess;
++  const result = yield* vcsProcess.run({
++    operation: "worktreeOnlyCommits.test",
++    command: "git",
++    args: [...config, ...args],
++    cwd,
++  });
++  return result.stdout.trim();
++});
++
++const commit = (cwd: string, message = "work") =>
++  git(cwd, "commit", "--quiet", "--allow-empty", "-m", message);
++
++const commitsOf = Effect.fn(function* (cwd: string) {
++  const entries = yield* WorkspaceEntries.WorkspaceEntries;
++  return (yield* entries.listIgnoredFiles({ cwd, withCommits: true })).commits;
++});
++
++/** A worktree with the submodule `libs/lib`, at a tag that is on no branch, and `inner` in that. */
++const makeWorktree = Effect.gen(function* () {
++  const fileSystem = yield* FileSystem.FileSystem;
++  const path = yield* Path.Path;
++  const root = yield* fileSystem.realPath(
++    yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-worktree-commits-" }),
++  );
++  const [inner, lib, app, worktree] = ["inner", "lib", "app", "worktree"].map((name) =>
++    path.join(root, name),
++  ) as [string, string, string, string];
++  for (const repository of [inner, lib, app]) {
++    yield* git(root, "init", "--quiet", repository);
++    yield* commit(repository);
++  }
++  yield* git(lib, "submodule", "--quiet", "add", inner, "inner");
++  yield* git(lib, "checkout", "--quiet", "--detach");
++  yield* commit(lib, "release");
++  yield* git(lib, "tag", "v1");
++  yield* git(lib, "checkout", "--quiet", "main");
++  yield* git(app, "submodule", "--quiet", "add", lib, "libs/lib");
++  yield* git(path.join(app, "libs/lib"), "checkout", "--quiet", "v1");
++  yield* git(app, "add", ".");
++  yield* commit(app);
++  yield* git(app, "worktree", "add", "--quiet", "-b", "work", worktree);
++  yield* git(worktree, "submodule", "--quiet", "update", "--init", "--recursive");
++  return { app, lib, worktree, submodule: path.join(worktree, "libs/lib") };
++});
++
++it.layer(
++  WorkspaceEntries.layer.pipe(
++    Layer.provideMerge(WorkspacePaths.layer),
++    Layer.provideMerge(VcsProcess.layer),
++    Layer.provideMerge(NodeServices.layer),
++  ),
++  { excludeTestServices: true },
++)("worktreeOnlyCommits", (it) => {
++  it.effect("counts commits on no branch, until a branch or tag holds them", () =>
++    Effect.gen(function* () {
++      const { worktree } = yield* makeWorktree;
++      yield* commit(worktree);
++      expect(yield* commitsOf(worktree)).toEqual({ onNoBranch: 0, submodules: [] });
++      yield* git(worktree, "checkout", "--quiet", "--detach");
++      expect(yield* commitsOf(worktree)).toEqual({ onNoBranch: 0, submodules: [] });
++      yield* commit(worktree);
++      yield* commit(worktree);
++      // The program's own snapshots go with the thread, so they hold nothing.
++      yield* git(worktree, "update-ref", "refs/t3/snapshot", "HEAD");
++      expect(yield* commitsOf(worktree)).toEqual({ onNoBranch: 2, submodules: [] });
++      yield* git(worktree, "tag", "kept");
++      expect(yield* commitsOf(worktree)).toEqual({ onNoBranch: 0, submodules: [] });
++      yield* git(worktree, "checkout", "--quiet", "--orphan", "empty");
++      expect(yield* commitsOf(worktree)).toEqual({ onNoBranch: 0, submodules: [] });
++    }),
++  );
++
++  it.effect("names a submodule until its commits are pushed, also when the project has them", () =>
++    Effect.gen(function* () {
++      const { worktree, submodule } = yield* makeWorktree;
++      const path = yield* Path.Path;
++      yield* git(submodule, "checkout", "--quiet", "-b", "feature");
++      yield* commit(submodule);
++      yield* git(worktree, "add", "libs/lib");
++      yield* commit(worktree);
++      expect(yield* git(worktree, "status", "--porcelain")).toBe("");
++      const lost = { onNoBranch: 0, submodules: [{ name: "libs/lib", count: 1 }] };
++      expect(yield* commitsOf(worktree)).toEqual(lost);
++      yield* git(submodule, "checkout", "--quiet", "v1");
++      expect(yield* commitsOf(worktree)).toEqual(lost);
++
++      const inner = path.join(submodule, "inner");
++      yield* commit(inner);
++      expect((yield* commitsOf(worktree))?.submodules).toContainEqual({
++        name: "libs/lib/inner",
++        count: 1,
++      });
++      yield* git(inner, "push", "--quiet", "origin", "HEAD:refs/heads/feature");
++      yield* git(submodule, "push", "--quiet", "origin", "feature");
++      expect(yield* commitsOf(worktree)).toEqual({ onNoBranch: 0, submodules: [] });
++    }),
++  );
++
++  it.effect("finds the commits of a submodule that is no longer checked out", () =>
++    Effect.gen(function* () {
++      const { worktree, submodule } = yield* makeWorktree;
++      yield* commit(submodule);
++      yield* git(worktree, "submodule", "--quiet", "deinit", "--force", "--all");
++      expect((yield* commitsOf(worktree))?.submodules).toEqual([{ name: "libs/lib", count: 1 }]);
++    }),
++  );
++
++  it.effect("finds the commits of a clone that was added as a submodule", () =>
++    Effect.gen(function* () {
++      const { lib, worktree } = yield* makeWorktree;
++      const path = yield* Path.Path;
++      yield* git(worktree, "clone", "--quiet", lib, "by hand");
++      yield* git(worktree, "add", "by hand");
++      yield* commit(worktree);
++      expect(yield* commitsOf(worktree)).toEqual({ onNoBranch: 0, submodules: [] });
++      yield* commit(path.join(worktree, "by hand"));
++      yield* git(worktree, "add", "by hand");
++      yield* commit(worktree);
++      expect(yield* commitsOf(worktree)).toEqual({
++        onNoBranch: 0,
++        submodules: [{ name: "by hand", count: 1 }],
++      });
++
++      // Three different pins, as a merge conflict leaves them, are still one submodule.
++      yield* commit(path.join(worktree, "by hand"));
++      yield* git(worktree, "add", "by hand");
++      yield* commit(worktree);
++      yield* git(worktree, "read-tree", "-m", "HEAD~1", "HEAD", "HEAD~2");
++      expect((yield* git(worktree, "ls-files", "--unmerged")).split("\n")).toHaveLength(3);
++      expect((yield* commitsOf(worktree))?.submodules).toEqual([{ name: "by hand", count: 2 }]);
++    }),
++  );
++
++  it.effect("finds the commits of a clone added in a submodule, and of one added in that", () =>
++    Effect.gen(function* () {
++      const { lib, worktree, submodule } = yield* makeWorktree;
++      const path = yield* Path.Path;
++      const extra = path.join(submodule, "extra");
++      yield* git(submodule, "checkout", "--quiet", "-b", "feature");
++      yield* git(submodule, "clone", "--quiet", lib, "extra");
++      yield* git(extra, "clone", "--quiet", lib, "deep");
++      yield* commit(path.join(extra, "deep"));
++      yield* git(extra, "add", "deep");
++      yield* commit(extra);
++      yield* git(submodule, "add", "extra");
++      yield* commit(submodule);
++      yield* git(submodule, "push", "--quiet", "origin", "feature");
++      yield* git(worktree, "add", "libs/lib");
++      yield* commit(worktree);
++      expect(yield* git(worktree, "status", "--porcelain")).toBe("");
++      expect((yield* commitsOf(worktree))?.submodules).toEqual([
++        { name: "libs/lib/extra", count: 1 },
++        { name: "libs/lib/extra/deep", count: 1 },
++      ]);
++    }),
++  );
++
++  it.effect("adds nothing for a submodule that is not initialized or was fetched by its hash", () =>
++    Effect.gen(function* () {
++      const { app, lib } = yield* makeWorktree;
++      const path = yield* Path.Path;
++      const other = path.join(path.dirname(app), "other");
++      yield* git(app, "worktree", "add", "--quiet", "-b", "other", other);
++      expect(yield* commitsOf(other)).toEqual({ onNoBranch: 0, submodules: [] });
++      yield* git(other, "config", "submodule.libs/lib.url", `file://${lib}`);
++      yield* git(other, "submodule", "--quiet", "update", "--init", "--depth", "1");
++      expect(yield* commitsOf(other)).toEqual({ onNoBranch: 0, submodules: [] });
++    }),
++  );
++
++  it.effect("gives no answer when a submodule cannot be read, rather than none", () =>
++    Effect.gen(function* () {
++      const { worktree } = yield* makeWorktree;
++      const fileSystem = yield* FileSystem.FileSystem;
++      const path = yield* Path.Path;
++      const gitDir = yield* git(worktree, "rev-parse", "--absolute-git-dir");
++      yield* fileSystem.writeFileString(path.join(gitDir, "modules/libs/lib/HEAD"), "broken");
++      expect(yield* commitsOf(worktree)).toBeUndefined();
++    }),
++  );
++});
+diff --git a/apps/server/src/workspace/worktreeOnlyCommits.ts b/apps/server/src/workspace/worktreeOnlyCommits.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..3788c767d2b094b829a0f4855556b1b8cc767392
+--- /dev/null
++++ b/apps/server/src/workspace/worktreeOnlyCommits.ts
+@@ -0,0 +1,158 @@
++// oxlint-disable effecttsgo/node-builtin-import -- listing needs Dirents, which tell a link from a folder
++import * as NodeFSP from "node:fs/promises";
++
++import {
++  WORKTREE_COMMITS_COUNT_LIMIT,
++  type ProjectWorktreeOnlyCommits,
++} from "@t3tools/contracts/project";
++import * as Effect from "effect/Effect";
++import * as Option from "effect/Option";
++import * as Path from "effect/Path";
++
++import type * as VcsProcess from "../vcs/VcsProcess.ts";
++
++/** The window waits three seconds for this and all else it names. */
++const ANSWER_WITHIN = "2 seconds";
++const INDEX_LIST_MAX_BYTES = 64 * 1024 * 1024;
++
++const unlessMissing = <A>(read: Promise<A>, missing: A) =>
++  read.catch((error: NodeJS.ErrnoException) => {
++    if (error.code === "ENOENT" || error.code === "ENOTDIR") return missing;
++    throw error;
++  });
++
++const readCommits = Effect.fn("worktreeOnlyCommits")(function* (
++  cwd: string,
++  vcsProcess: VcsProcess.VcsProcess["Service"],
++) {
++  const path = yield* Path.Path;
++  const git = (args: ReadonlyArray<string>, maxOutputBytes?: number) =>
++    vcsProcess
++      .run({
++        operation: "worktreeOnlyCommits",
++        command: "git",
++        args: ["-c", "core.fsmonitor=false", ...args],
++        cwd,
++        // A cut-off answer would look like a whole one.
++        outputMode: "error",
++        ...(maxOutputBytes === undefined ? {} : { maxOutputBytes }),
++      })
++      .pipe(Effect.map((result) => result.stdout));
++  const count = (repository: ReadonlyArray<string>, commits: ReadonlyArray<string>) =>
++    git([
++      ...repository,
++      "rev-list",
++      "--count",
++      `--max-count=${WORKTREE_COMMITS_COUNT_LIMIT}`,
++      ...commits,
++    ]).pipe(Effect.map(Number));
++
++  const repositories: Array<{ readonly name: string; readonly gitDir: string }> = [];
++  // `modules` holds a folder per submodule name, which can have slashes. Reading it also finds a
++  // submodule that is not checked out now.
++  const collect = async (folder: string, prefix: string): Promise<void> => {
++    for (const entry of await unlessMissing(NodeFSP.readdir(folder, { withFileTypes: true }), [])) {
++      if (!entry.isDirectory()) continue;
++      const gitDir = path.join(folder, entry.name);
++      const name = prefix + entry.name;
++      if (await unlessMissing(NodeFSP.lstat(path.join(gitDir, "HEAD")), null)) {
++        repositories.push({ name, gitDir });
++        await collect(path.join(gitDir, "modules"), `${name}/`);
++      } else await collect(gitDir, `${name}/`);
++    }
++  };
++  const adminDir = (yield* git(["rev-parse", "--absolute-git-dir"])).replace(/\r?\n$/, "");
++  let checkouts = [{ folder: cwd, prefix: "", repository: new Array<string>() }];
++  const collectAll = async (indexes: ReadonlyArray<string>) => {
++    const parents = checkouts;
++    checkouts = [];
++    if (parents[0]?.folder === cwd) await collect(path.join(adminDir, "modules"), "");
++    for (const [i, { folder, prefix }] of parents.entries()) {
++      const gitlinks = indexes[i]!.split("\0").filter((entry) => entry.startsWith("160000 "));
++      // A merge conflict lists a path up to three times.
++      for (const file of new Set(gitlinks.map((entry) => entry.slice(entry.indexOf("\t") + 1)))) {
++        const checkout = path.join(folder, file);
++        const gitDir = path.join(checkout, ".git");
++        const found = await unlessMissing(NodeFSP.lstat(gitDir), null);
++        if (!found) continue;
++        const name = prefix + file;
++        const repository = [`--git-dir=${gitDir}`, `--work-tree=${cwd}`];
++        checkouts.push({ folder: checkout, prefix: `${name}/`, repository });
++        // `git add` of a clone makes a submodule that keeps its repository in its own folder.
++        if (!found.isDirectory()) continue;
++        repositories.push({ name, gitDir });
++        await collect(path.join(gitDir, "modules"), `${name}/`);
++      }
++    }
++  };
++  // Down from the worktree, because a clone can be in a submodule or in another clone.
++  while (checkouts.length > 0) {
++    const indexes = yield* Effect.forEach(
++      checkouts,
++      ({ repository }) => git([...repository, "ls-files", "--stage", "-z"], INDEX_LIST_MAX_BYTES),
++      { concurrency: 4 },
++    );
++    const collected = yield* Effect.promise(() =>
++      collectAll(indexes).then(
++        () => true,
++        () => false,
++      ),
++    );
++    if (!collected) return undefined;
++  }
++
++  const submodules = yield* Effect.forEach(
++    repositories,
++    Effect.fnUntraced(function* ({ name, gitDir }) {
++      // Its `core.worktree` can name a folder that is gone, and Git would stop there.
++      const repository = [`--git-dir=${gitDir}`, `--work-tree=${cwd}`];
++      // What the clone and its first checkout brought came from elsewhere, though a commit pinned
++      // by a tag or fetched by its hash is on no remote-tracking branch.
++      const log = yield* git([
++        ...repository,
++        "reflog",
++        "show",
++        "--no-show-signature",
++        "--format=%H %gs",
++        "HEAD",
++        "--",
++      ]).pipe(Effect.orElseSucceed(() => ""));
++      const oldest = log.trimEnd().split("\n").slice(-2);
++      const brought = / clone: /.test(oldest.at(-1) ?? "")
++        ? oldest.filter((line) => /^\S+ (?:clone|checkout): /.test(line))
++        : [];
++      return {
++        name,
++        count: yield* count(repository, [
++          // Checkpoints are the program's own. A fetched tag can be on no branch either.
++          "--exclude=refs/t3/*",
++          "--exclude=refs/tags/*",
++          "--all",
++          "--not",
++          "--remotes",
++          ...brought.map((line) => line.slice(0, line.indexOf(" "))),
++        ]),
++      };
++    }),
++    { concurrency: 4 },
++  );
++  return {
++    // Not `--all`, which has HEAD itself in it. An unborn HEAD holds nothing.
++    onNoBranch: yield* count(
++      [],
++      ["--ignore-missing", "HEAD", "--not", "--branches", "--tags", "--remotes"],
++    ),
++    submodules: submodules.filter((submodule) => submodule.count > 0),
++  } satisfies ProjectWorktreeOnlyCommits;
++});
++
++/**
++ * Commits that go with a linked worktree: on its detached HEAD, and in its submodules, whose
++ * repositories Git keeps in the worktree's own data. Undefined when any of it could not be read.
++ */
++export const worktreeOnlyCommits = (cwd: string, vcsProcess: VcsProcess.VcsProcess["Service"]) =>
++  readCommits(cwd, vcsProcess).pipe(
++    Effect.timeoutOption(ANSWER_WITHIN),
++    Effect.map(Option.getOrUndefined),
++    Effect.orElseSucceed(() => undefined),
++  );
+diff --git a/apps/web/src/hooks/useThreadActions.permissions.test.ts b/apps/web/src/hooks/useThreadActions.permissions.test.ts
+index da1bacf1d35174f8a6fa61dcbd6b8e56268d9876..110a12180150848c1efdb9c960c2065e9d87ca34 100644
+--- a/apps/web/src/hooks/useThreadActions.permissions.test.ts
++++ b/apps/web/src/hooks/useThreadActions.permissions.test.ts
+@@ -5,4 +5,5 @@ import {
+ import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import type { LocalApi } from "@t3tools/contracts/ipc";
+ import * as Cause from "effect/Cause";
+ import * as AsyncResult from "effect/reactivity/AsyncResult";
+@@ -53,5 +54,5 @@ const state = vi.hoisted(() => ({
+   requests: [] as { action: string; environmentId: string; input: { threadId?: string } }[],
+   localEffects: [] as string[],
+-  confirm: vi.fn<(message: string) => Promise<boolean>>(),
++  confirm: vi.fn<LocalApi["dialogs"]["confirm"]>(),
+   toasts: [] as string[],
+   afterRequest: undefined as ((action: string) => void) | undefined,
+@@ -59,4 +60,9 @@ const state = vi.hoisted(() => ({
+   archivedSnapshotFails: false,
+   sessionLookupFails: false,
++  uncommittedFiles: [] as { path: string }[],
++  ignoredFiles: [] as { path: string }[],
++  ignoredFolders: [] as string[] | undefined,
++  commits: undefined as object | undefined,
++  taskFolder: null as object | null,
+ }));
+ 
+@@ -89,4 +95,10 @@ vi.mock("../state/use-atom-command", () => ({
+     (action: string) =>
+     async (request: { environmentId: string; input: { threadId?: string } }) => {
++      if (action === "readStatus")
++        return AsyncResult.success({
++          isRepo: true,
++          hasWorkingTreeChanges: state.uncommittedFiles.length > 0,
++          workingTree: { files: state.uncommittedFiles },
++        });
+       state.requests.push({ action, ...request });
+       const scope =
+@@ -123,4 +135,9 @@ vi.mock("../state/use-atom-query-runner", () => ({
+                 scopes: [...(state.scopes.get(environmentId) ?? [])],
+                 auth: { serverUpdateScope: "environment:maintain" },
++                files: state.ignoredFiles,
++                truncated: false,
++                ...(state.ignoredFolders === undefined ? {} : { folders: state.ignoredFolders }),
++                ...(state.commits === undefined ? {} : { commits: state.commits }),
++                taskFolder: state.taskFolder,
+               }),
+ }));
+@@ -158,5 +175,9 @@ vi.mock("../state/threads", () => ({
+ }));
+ vi.mock("../state/vcs", () => ({
+-  vcsEnvironment: { removeWorktree: "removeWorktree", refreshStatus: "refreshStatus" },
++  vcsEnvironment: {
++    removeWorktree: "removeWorktree",
++    refreshStatus: "refreshStatus",
++    refreshLocalStatusForPicker: "readStatus",
++  },
+ }));
+ vi.mock("../state/entities", () => ({
+@@ -367,4 +388,9 @@ beforeEach(() => {
+   state.archivedSnapshotFails = false;
+   state.sessionLookupFails = false;
++  state.uncommittedFiles = [];
++  state.ignoredFiles = [];
++  state.ignoredFolders = [];
++  state.commits = { onNoBranch: 0, submodules: [] };
++  state.taskFolder = null;
+   useRightPanelStore.setState(useRightPanelStore.getInitialState(), true);
+   useDiffPanelStore.setState(useDiffPanelStore.getInitialState(), true);
+@@ -577,5 +603,5 @@ describe("thread action permissions", () => {
+       2,
+       expect.stringContaining("Delete the worktree too?"),
+-      { variant: "destructive" },
++      expect.objectContaining({ variant: "destructive" }),
+     );
+     expect(state.requests.map((request) => request.action)).toEqual([
+@@ -586,4 +612,97 @@ describe("thread action permissions", () => {
+   });
+ 
++  it("deletes nothing on Cancel, and only the thread on Keep worktree", async () => {
++    seedWorktreeThread();
++    state.confirm.mockResolvedValue(false);
++    const cancelled = await useThreadActions().deleteThread(target);
++    expect(cancelled._tag === "Failure" && Cause.hasInterruptsOnly(cancelled.cause)).toBe(true);
++    expect(state.requests).toEqual([]);
++
++    state.confirm.mockImplementation(async (_question, options) => {
++      options?.alternative?.onSelect();
++      return false;
++    });
++    expect((await useThreadActions().deleteThread(target))._tag).toBe("Success");
++    expect(state.requests.map((request) => request.action)).toEqual(["stopSession", "delete"]);
++  });
++
++  it("names the uncommitted and ignored files a worktree takes along", async () => {
++    seedWorktreeThread();
++    state.uncommittedFiles = [{ path: "app.txt" }];
++    state.ignoredFiles = [{ path: ".env" }];
++    state.confirm.mockResolvedValue(false);
++    await useThreadActions().deleteThread(target);
++    expect(state.confirm.mock.calls[0]?.[0].split("\n").slice(2)).toEqual([
++      "",
++      "Uncommitted changes that will be lost: 1 (app.txt)",
++      "Ignored files that will be deleted: 1 (.env)",
++      "",
++      "Delete the worktree too?",
++    ]);
++  });
++
++  it.each([
++    {
++      name: "an ignored folder",
++      folders: ["data/"],
++      taskFolder: null,
++      lines: ["Ignored files that will be deleted: 2+ (.env, data/)"],
++    },
++    {
++      name: "commits of its own",
++      folders: [],
++      commits: { onNoBranch: 2, submodules: [{ name: "lib", count: 1 }] },
++      taskFolder: null,
++      lines: [
++        "Commits on no branch that will be lost: 2",
++        "Unpushed commits in submodules that will be deleted: 1 (lib)",
++        "Ignored files that will be deleted: 1 (.env)",
++      ],
++    },
++    {
++      name: "an older server, or Git without an answer",
++      folders: undefined,
++      commits: undefined,
++      taskFolder: null,
++      lines: [
++        "Could not check for commits that only this worktree has. They will be deleted too.",
++        "Ignored files that will be deleted: 1 (.env)",
++        "Could not check for all ignored files. They will be deleted too.",
++      ],
++    },
++    {
++      name: "a task folder that is no repository itself",
++      folders: [],
++      taskFolder: {
++        root: "/task",
++        projectIsWorktree: false,
++        repositories: [{ worktreePath: "/task/api" }],
++      },
++      lines: [
++        "Ignored files that will be deleted: 1 (.env)",
++        "Files beside the repositories were not checked. They will be deleted too.",
++      ],
++    },
++    {
++      name: "a task folder that is a checkout at its top",
++      folders: [],
++      taskFolder: { root: "/worktrees/thread", projectIsWorktree: true, repositories: [] },
++      lines: ["Ignored files that will be deleted: 1 (.env)"],
++    },
++  ])("asks before a worktree goes with $name", async ({ folders, taskFolder, lines, ...own }) => {
++    seedWorktreeThread();
++    state.ignoredFiles = [{ path: ".env" }];
++    state.ignoredFolders = folders;
++    if ("commits" in own) state.commits = own.commits;
++    state.taskFolder = taskFolder;
++    state.confirm.mockResolvedValue(false);
++    await useThreadActions().deleteThread(target);
++    expect(state.confirm.mock.calls[0]?.[0].split("\n").slice(3)).toEqual([
++      ...lines,
++      "",
++      "Delete the worktree too?",
++    ]);
++  });
++
+   it("keeps an archived thread's worktree when another thread or project uses it", async () => {
+     state.scopes
+diff --git a/apps/web/src/hooks/useThreadActions.ts b/apps/web/src/hooks/useThreadActions.ts
+index 246afda8504fb1207e1f62ac9cc444f419e3071d..a266ce37fcfcac43eb3d8e6e4cdc3c20778ccf40 100644
+--- a/apps/web/src/hooks/useThreadActions.ts
++++ b/apps/web/src/hooks/useThreadActions.ts
+@@ -73,4 +73,5 @@ import { formatWorktreePathForDisplay, getOrphanedWorktreePathForThread } from "
+ import { stackedThreadToast, toastManager } from "../components/ui/toast";
+ import { useClientSettings } from "./useSettings";
++import { askAboutWorktree, useWorktreeContents } from "./useWorktreeContents";
+ import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
+ import { showThreadUndoNotice } from "./showThreadUndoNotice";
+@@ -417,4 +418,5 @@ export function useThreadActions() {
+     reportFailure: false,
+   });
++  const describeWorktreeContents = useWorktreeContents();
+   const loadSessionState = useAtomQueryRunner(environmentSession.sessionStateAtom, {
+     reportFailure: false,
+@@ -748,14 +750,21 @@ export function useThreadActions() {
+       ? resolveWorktreeCleanup(environmentSettings, thread.projectId).worktreeOnDelete
+       : false;
+-    if (canDeleteWorktree && localApi && !automaticWorktreeCleanup) {
++    if (canDeleteWorktree && orphanedWorktreePath && localApi && !automaticWorktreeCleanup) {
++      const contents = await describeWorktreeContents(
++        threadRef.environmentId,
++        orphanedWorktreePath,
++        m,
++      );
+       const confirmationResult = await settlePromise(() =>
+-        localApi.dialogs.confirm(
++        askAboutWorktree(
++          localApi,
+           [
+             m(msg("This thread is the only one linked to this worktree:")),
+             displayWorktreePath ?? orphanedWorktreePath,
+             "",
++            ...contents,
+             m(msg("Delete the worktree too?")),
+           ].join("\n"),
+-          { variant: "destructive" },
++          m,
+         ),
+       );
+@@ -763,5 +772,7 @@ export function useThreadActions() {
+         return confirmationResult;
+       }
+-      shouldDeleteWorktree = confirmationResult.value;
++      // Nothing is deleted yet, so the thread stays. Callers take an interruption as a silent stop.
++      if (confirmationResult.value === "cancel") return AsyncResult.failure(Cause.interrupt());
++      shouldDeleteWorktree = confirmationResult.value === "delete";
+     }
+ 
+diff --git a/apps/web/src/hooks/useWorktreeContents.browser.test.tsx b/apps/web/src/hooks/useWorktreeContents.browser.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..df24deb82da2afa3e10deae58e5270c4599a3015
+--- /dev/null
++++ b/apps/web/src/hooks/useWorktreeContents.browser.test.tsx
+@@ -0,0 +1,30 @@
++import "~/index.css";
++
++import { mSource } from "gt-react";
++import { expect, it } from "vite-plus/test";
++import { page, userEvent } from "vite-plus/test/browser";
++
++import { act, render } from "../../test/render";
++import { ConfirmDialogHost } from "../components/ConfirmDialogHost";
++import { resetConfirmDialogForTests } from "../confirmDialog";
++import { createLocalApi } from "../localApi";
++import { askAboutWorktree } from "./useWorktreeContents";
++
++const press = (name: string) => () => page.getByRole("button", { name, exact: true }).click();
++
++it.each([
++  { press: press("Cancel"), by: "Cancel", answer: "cancel" },
++  { press: () => userEvent.keyboard("{Escape}"), by: "Escape", answer: "cancel" },
++  { press: press("Keep worktree"), by: "Keep worktree", answer: "keep" },
++  { press: press("Delete worktree"), by: "Delete worktree", answer: "delete" },
++])("the question about a worktree takes $by as $answer", async ({ press, answer }) => {
++  resetConfirmDialogForTests();
++  await using _screen = await render(<ConfirmDialogHost />);
++  let asked: Promise<string> | undefined;
++  await act(() => {
++    asked = askAboutWorktree(createLocalApi(), "/worktrees/a\n\nDelete the worktree too?", mSource);
++  });
++  await expect.element(page.getByRole("button", { name: "Cancel", exact: true })).toHaveFocus();
++  await press();
++  await expect(asked).resolves.toBe(answer);
++});
+diff --git a/apps/web/src/hooks/useWorktreeContents.test.ts b/apps/web/src/hooks/useWorktreeContents.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..7515736352b505a5272ff18f3d18c2385920aa45
+--- /dev/null
++++ b/apps/web/src/hooks/useWorktreeContents.test.ts
+@@ -0,0 +1,92 @@
++import { mSource } from "gt-react";
++import { describe, expect, it } from "vite-plus/test";
++
++import { type WorktreeContents, worktreeContentLines } from "./useWorktreeContents";
++
++const files = (...paths: string[]) => ({ paths, count: paths.length });
++const UNCHECKED = [
++  "Could not check for uncommitted or ignored files. They will be deleted too.",
++  "Could not check for commits that only this worktree has. They will be deleted too.",
++  "",
++];
++const noCommits = { onNoBranch: 0, submodules: [] };
++
++describe("worktreeContentLines", () => {
++  it("adds nothing to the question for a clean worktree", async () => {
++    const clean = Promise.resolve({
++      uncommitted: [files()],
++      ignored: [files()],
++      commits: [noCommits],
++    });
++    expect(await worktreeContentLines(clean, mSource)).toEqual([]);
++  });
++
++  it("counts the files of every checkout and names an .env first", async () => {
++    const contents = Promise.resolve({
++      uncommitted: [files("app.txt"), files("notes.txt")],
++      ignored: [{ ...files("a.log", "b.log", "c.log"), more: true }, files("config/.env.local")],
++      commits: [noCommits],
++    });
++    expect(await worktreeContentLines(contents, mSource)).toEqual([
++      "Uncommitted changes that will be lost: 2 (app.txt, notes.txt)",
++      "Ignored files that will be deleted: 4+ (config/.env.local, a.log, b.log, …)",
++      "",
++    ]);
++  });
++
++  it("says what was not checked, after what was found", async () => {
++    const contents = Promise.resolve({
++      uncommitted: [files("app.txt")],
++      ignored: [files(), { ...files(".env"), incomplete: true }],
++      commits: [noCommits],
++      besideUnchecked: true,
++    });
++    expect(await worktreeContentLines(contents, mSource)).toEqual([
++      "Uncommitted changes that will be lost: 1 (app.txt)",
++      "Ignored files that will be deleted: 1 (.env)",
++      "Could not check for all ignored files. They will be deleted too.",
++      "Files beside the repositories were not checked. They will be deleted too.",
++      "",
++    ]);
++  });
++
++  it("names the commits only the worktree has, and says when some were not read", async () => {
++    const contents = (commits: WorktreeContents["commits"]) =>
++      Promise.resolve({ uncommitted: [], ignored: [], commits });
++    const submodules = [
++      { name: "lib", count: 1 },
++      { name: "lib/inner", count: 100 },
++      { name: "b", count: 1 },
++      { name: "c", count: 1 },
++    ];
++    expect(
++      await worktreeContentLines(
++        contents([{ onNoBranch: 2, submodules }, undefined, { onNoBranch: 1, submodules: [] }]),
++        mSource,
++      ),
++    ).toEqual([
++      "Commits on no branch that will be lost: 3",
++      "Unpushed commits in submodules that will be deleted: 103+ (lib, lib/inner, b, …)",
++      "Could not check for commits that only this worktree has. They will be deleted too.",
++      "",
++    ]);
++  });
++
++  it("keeps a file name from writing a line of the question", async () => {
++    const contents = Promise.resolve({
++      uncommitted: [files("a\nNothing will be lost.", `${"d/".repeat(60)}end.txt`)],
++      ignored: [],
++      commits: [noCommits],
++    });
++    expect(await worktreeContentLines(contents, mSource)).toEqual([
++      `Uncommitted changes that will be lost: 2 (a\uFFFDNothing will be lost., …${"d/".repeat(60).slice(-53)}end.txt)`,
++      "",
++    ]);
++  });
++
++  it("says so when the worktree cannot be read, or not in time", async () => {
++    const fails = Promise.reject(new Error("offline"));
++    expect(await worktreeContentLines(fails, mSource)).toEqual(UNCHECKED);
++    expect(await worktreeContentLines(new Promise(() => {}), mSource, 1)).toEqual(UNCHECKED);
++  });
++});
+diff --git a/apps/web/src/hooks/useWorktreeContents.ts b/apps/web/src/hooks/useWorktreeContents.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..9ecccbf8bb13cccb46c0fd4cf6cfcfb00026aa6c
+--- /dev/null
++++ b/apps/web/src/hooks/useWorktreeContents.ts
+@@ -0,0 +1,172 @@
++import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
++import type { LocalApi } from "@t3tools/contracts/ipc";
++import {
++  WORKTREE_COMMITS_COUNT_LIMIT,
++  type ProjectWorktreeOnlyCommits,
++} from "@t3tools/contracts/project";
++import { type M, msg } from "gt-react";
++
++import { filesystemEnvironment } from "../state/filesystem";
++import { projectEnvironment } from "../state/projects";
++import { useAtomCommand } from "../state/use-atom-command";
++import { useAtomQueryRunner } from "../state/use-atom-query-runner";
++import { vcsEnvironment } from "../state/vcs";
++
++interface Files {
++  readonly paths: ReadonlyArray<string>;
++  readonly count: number;
++  readonly more?: boolean;
++  /** The list is known to lack something. */
++  readonly incomplete?: boolean;
++}
++
++export interface WorktreeContents {
++  readonly uncommitted: ReadonlyArray<Files>;
++  readonly ignored: ReadonlyArray<Files>;
++  /** Undefined for a checkout whose commits could not be read. */
++  readonly commits: ReadonlyArray<ProjectWorktreeOnlyCommits | undefined>;
++  /** The folder holds more than its checkouts, and nothing reads what lies beside them. */
++  readonly besideUnchecked?: boolean;
++}
++
++const NAMES_SHOWN = 3;
++// A file name can hold a line break, which would read as a line of the question.
++const shownName = (path: string) =>
++  path.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, "\uFFFD").replace(/^.+(?=.{60}$)/u, "…");
++const isEnvFile = (path: string) => /(^|[\\/])\.env[^\\/]*$/.test(path);
++
++function filesLine(label: string, found: ReadonlyArray<Files>): string[] {
++  const count = found.reduce((sum, files) => sum + files.count, 0);
++  if (count === 0) return [];
++  const paths = found.flatMap((files) => files.paths);
++  const names = [...paths.filter(isEnvFile), ...paths.filter((path) => !isEnvFile(path))];
++  const shown = names.slice(0, NAMES_SHOWN).map(shownName);
++  if (count > shown.length) shown.push("…");
++  const more = found.some((files) => files.more) ? "+" : "";
++  return [`${label} ${count}${more} (${shown.join(", ")})`];
++}
++
++function commitsLine(label: string, counts: ReadonlyArray<number>, names: ReadonlyArray<string>) {
++  const count = counts.reduce((sum, commits) => sum + commits, 0);
++  if (count === 0) return [];
++  const more = counts.some((commits) => commits >= WORKTREE_COMMITS_COUNT_LIMIT) ? "+" : "";
++  const shown = names.slice(0, NAMES_SHOWN).map(shownName);
++  if (names.length > shown.length) shown.push("…");
++  return [`${label} ${count}${more}${shown.length === 0 ? "" : ` (${shown.join(", ")})`}`];
++}
++
++/** What deleting a worktree takes along, as lines for the question. None when it is clean. */
++export async function worktreeContentLines(
++  contents: Promise<WorktreeContents>,
++  m: M,
++  timeoutMs = 3_000,
++): Promise<string[]> {
++  const commitsUnchecked = m(
++    msg("Could not check for commits that only this worktree has. They will be deleted too."),
++  );
++  const timeout = new Promise<null>((resolve) => setTimeout(resolve, timeoutMs, null));
++  const found = await Promise.race([contents.catch(() => null), timeout]);
++  if (found === null)
++    return [
++      m(msg("Could not check for uncommitted or ignored files. They will be deleted too.")),
++      commitsUnchecked,
++      "",
++    ];
++  const submodules = found.commits.flatMap((commits) => commits?.submodules ?? []);
++  const lines = [
++    ...commitsLine(
++      m(msg("Commits on no branch that will be lost:")),
++      found.commits.map((commits) => commits?.onNoBranch ?? 0),
++      [],
++    ),
++    ...commitsLine(
++      m(msg("Unpushed commits in submodules that will be deleted:")),
++      submodules.map((submodule) => submodule.count),
++      submodules.map((submodule) => submodule.name),
++    ),
++    ...(found.commits.includes(undefined) ? [commitsUnchecked] : []),
++    ...filesLine(m(msg("Uncommitted changes that will be lost:")), found.uncommitted),
++    ...filesLine(m(msg("Ignored files that will be deleted:")), found.ignored),
++    ...(found.ignored.some((files) => files.incomplete)
++      ? [m(msg("Could not check for all ignored files. They will be deleted too."))]
++      : []),
++    ...(found.besideUnchecked
++      ? [m(msg("Files beside the repositories were not checked. They will be deleted too."))]
++      : []),
++  ];
++  return lines.length === 0 ? [] : [...lines, ""];
++}
++
++/** "cancel" is also Escape and a closed window: whoever asked must then delete nothing. */
++export async function askAboutWorktree(
++  localApi: Pick<LocalApi, "dialogs">,
++  question: string,
++  m: M,
++): Promise<"delete" | "keep" | "cancel"> {
++  const answer: { value: "keep" | "cancel" } = { value: "cancel" };
++  const confirmed = await localApi.dialogs.confirm(question, {
++    variant: "destructive",
++    confirmLabel: m(msg("Delete worktree")),
++    alternative: {
++      label: m(msg("Keep worktree")),
++      onSelect: () => {
++        answer.value = "keep";
++      },
++    },
++  });
++  return confirmed ? "delete" : answer.value;
++}
++
++export function useWorktreeContents() {
++  const quiet = { reportFailure: false, refresh: true };
++  const readStatus = useAtomCommand(vcsEnvironment.refreshLocalStatusForPicker, quiet);
++  const readIgnored = useAtomQueryRunner(projectEnvironment.listIgnoredFiles, quiet);
++  const readTaskFolder = useAtomQueryRunner(filesystemEnvironment.taskFolder, quiet);
++
++  return (environmentId: EnvironmentId, worktreePath: string, m: M) => {
++    const uncommitted = async (cwd: string): Promise<Files> => {
++      const result = await readStatus({ environmentId, input: { cwd, omitResult: false } });
++      const status =
++        result._tag === "Success" && "workingTree" in result.value ? result.value : null;
++      const paths = status?.workingTree.files.map((file) => file.path) ?? [];
++      const count = status?.workingTree.fileCount ?? paths.length;
++      if (!status?.isRepo || (status.hasWorkingTreeChanges && count === 0))
++        throw new Error("The worktree has no readable status.");
++      return { paths, count };
++    };
++    const ignored = async (cwd: string) => {
++      const result = await readIgnored({ environmentId, input: { cwd, withCommits: true } });
++      if (result._tag === "Failure") throw new Error("The ignored files could not be listed.");
++      const { files, folders = [], truncated, commits } = result.value;
++      const paths = [...folders, ...files.map((file) => file.path)];
++      return {
++        paths,
++        count: paths.length,
++        // A folder counts as one, whatever it holds.
++        more: truncated || folders.length > 0,
++        incomplete: result.value.folders === undefined,
++        commits,
++      };
++    };
++    const readAll = async (): Promise<WorktreeContents> => {
++      const result = await readTaskFolder({ environmentId, input: { worktreePath } });
++      if (result._tag === "Failure") throw new Error("The task folder could not be read.");
++      // A task folder is deleted whole, with every checkout in it.
++      const folder = result.value.taskFolder;
++      const checkouts = folder ? folder.repositories.map((entry) => entry.worktreePath) : [];
++      if (!folder || folder.projectIsWorktree) checkouts.unshift(worktreePath);
++      const [status, listed] = await Promise.all([
++        Promise.all(checkouts.map(uncommitted)),
++        Promise.all(checkouts.map(ignored)),
++      ]);
++      return {
++        uncommitted: status,
++        ignored: listed,
++        commits: listed.map((files) => files.commits),
++        // A checkout at the top sees everything in the folder.
++        besideUnchecked: folder !== null && !checkouts.includes(folder.root),
++      };
++    };
++    return worktreeContentLines(readAll(), m);
++  };
++}
+diff --git a/packages/contracts/src/ipc.ts b/packages/contracts/src/ipc.ts
+index 95b0fb57785a5a3c4c77b447e56bde1ae691f665..a8d3092ca69c3b844df1a25c332ab4d58b565625 100644
+--- a/packages/contracts/src/ipc.ts
++++ b/packages/contracts/src/ipc.ts
+@@ -1512,4 +1512,8 @@ export interface ConfirmDialogOptions {
+   /** Which button takes focus on open. Defaults to Cancel; destructive confirms always keep Cancel. */
+   readonly initialFocus?: "confirm" | "cancel";
++  /** Replaces "Confirm". */
++  readonly confirmLabel?: string;
++  /** A second answer beside Confirm. Choosing it runs `onSelect`, then resolves to false. */
++  readonly alternative?: { readonly label: string; readonly onSelect: () => void };
+ }
+ 
+diff --git a/packages/contracts/src/project.ts b/packages/contracts/src/project.ts
+index 03347c05c2d86bf43575b6417f0ba9ba9aae78b9..055acd073930add94fb6f13a2626443bdbc3cb19 100644
+--- a/packages/contracts/src/project.ts
++++ b/packages/contracts/src/project.ts
+@@ -357,4 +357,6 @@ export const ProjectListIgnoredFilesInput = Schema.Struct({
+   /** Case-insensitive path substring, applied before the listing cap. */
+   query: Schema.optionalKey(TrimmedString.check(Schema.isMaxLength(256))),
++  /** Also answer `commits`. Older servers ignore it. */
++  withCommits: Schema.optionalKey(Schema.Boolean),
+ });
+ export type ProjectListIgnoredFilesInput = typeof ProjectListIgnoredFilesInput.Type;
+@@ -366,7 +368,21 @@ export const ProjectIgnoredFile = Schema.Struct({
+ export type ProjectIgnoredFile = typeof ProjectIgnoredFile.Type;
+ 
++/** Counting stops here, so this number means "or more". */
++export const WORKTREE_COMMITS_COUNT_LIMIT = 100;
++
++/** Commits that nothing outside a worktree is known to hold. */
++export const ProjectWorktreeOnlyCommits = Schema.Struct({
++  onNoBranch: NonNegativeInt,
++  submodules: Schema.Array(Schema.Struct({ name: Schema.NonEmptyString, count: NonNegativeInt })),
++});
++export type ProjectWorktreeOnlyCommits = typeof ProjectWorktreeOnlyCommits.Type;
++
+ export const ProjectListIgnoredFilesResult = Schema.Struct({
+   files: Schema.Array(ProjectIgnoredFile),
+   truncated: Schema.Boolean,
++  /** The wholly ignored folders. Absent when Git could not list them, and from older servers. */
++  folders: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
++  /** Absent when not asked for, when Git did not answer in time, and from older servers. */
++  commits: Schema.optionalKey(ProjectWorktreeOnlyCommits),
+ });
+ export type ProjectListIgnoredFilesResult = typeof ProjectListIgnoredFilesResult.Type;

@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 11:28:47 -0600
+Subject: [PATCH] server tests: a recorded answer waits for its question
+
+Intent: the recorded provider tests answer an agent's question with the answers of every provider, and keep those that belong to the question. A request is stored a moment before its question. On a busy machine the helper looked in between, found no question, and sent them all; when the question then came before the server read the answer, the server refused it: "No question has the id". Red at GitHub on 31 December 2026 (acp_elicitation), green when run again. Beside six busy programs the helper looked too early in 8 of 10 runs. It now waits until the question is there.
+
+A person cannot answer a question that is not on the screen; the product code stays as it is.
+
+Kind: temporary. Goes when upstream's helper waits for the question.
+
+Upstream: none known.
+
+Check: apps/server/replays
+
+Fork-Patch: recorded-answer-waits.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/testkit/OrchestratorScenario.ts b/apps/server/testkit/OrchestratorScenario.ts
+index e6c37b56d933120c87c9fd3d3287458968f1752a..19ff25d2877696020513e58ff3528b3f960ac068 100644
+--- a/apps/server/testkit/OrchestratorScenario.ts
++++ b/apps/server/testkit/OrchestratorScenario.ts
+@@ -240,2 +240,14 @@ const findPendingRuntimeRequest = (projection: OrchestrationV2ThreadProjection)
+ 
++const questionIdsOf = (
++  projection: OrchestrationV2ThreadProjection,
++  requestId: OrchestrationV2RuntimeRequest["id"],
++) =>
++  new Set(
++    projection.turnItems.flatMap((item) =>
++      item.type === "user_input_request" && item.requestId === requestId
++        ? item.questions.map((question) => question.id)
++        : [],
++    ),
++  );
++
+ // A run completes before its turn-end checkpoint capture; the scenario settles after both.
+@@ -334,4 +346,6 @@ export function runOrchestratorV2Scenario(
+ 
++      // A request is stored a moment before its question, so an answer waits for both.
+       const waitForPendingRuntimeRequest = (
+         threadId: ThreadId,
++        withQuestion: boolean,
+         attemptsRemaining = SCENARIO_WAIT_ATTEMPTS,
+@@ -346,3 +360,6 @@ export function runOrchestratorV2Scenario(
+           const request = findPendingRuntimeRequest(projection);
+-          if (request !== undefined) {
++          if (
++            request !== undefined &&
++            (!withQuestion || questionIdsOf(projection, request.id).size > 0)
++          ) {
+             return request;
+@@ -357,3 +374,8 @@ export function runOrchestratorV2Scenario(
+           yield* yieldToRuntime;
+-          return yield* waitForPendingRuntimeRequest(threadId, attemptsRemaining - 1, deadlineAt);
++          return yield* waitForPendingRuntimeRequest(
++            threadId,
++            withQuestion,
++            attemptsRemaining - 1,
++            deadlineAt,
++          );
+         });
+@@ -748,14 +770,14 @@ export function runOrchestratorV2Scenario(
+           case "respond_to_next_runtime_request": {
+-            const request = yield* waitForPendingRuntimeRequest(step.threadId);
++            const request = yield* waitForPendingRuntimeRequest(
++              step.threadId,
++              step.answers !== undefined,
++            );
+             // Fixture inputs are shared across providers, so they carry every provider's question ids.
+-            const questionIds = new Set(
+-              (yield* orchestrator.getThreadProjection(step.threadId)).turnItems.flatMap((item) =>
+-                item.type === "user_input_request" && item.requestId === request.id
+-                  ? item.questions.map((question) => question.id)
+-                  : [],
+-              ),
++            const questionIds = questionIdsOf(
++              yield* orchestrator.getThreadProjection(step.threadId),
++              request.id,
+             );
+             const answers =
+-              step.answers === undefined || questionIds.size === 0
+-                ? step.answers
++              step.answers === undefined
++                ? undefined
+                 : Object.fromEntries(

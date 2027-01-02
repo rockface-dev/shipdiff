@@ -1,0 +1,197 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 19:39:20 +0000
+Subject: [PATCH] server: a scheduled task whose project was removed switches
+ itself off
+
+Intent: Removing a project keeps the scheduled tasks that start new threads in it, and each of them then failed at every time due, for ever. Such a task now fails once, keeps "Project not found." as its last result and is switched off, as upstream does for a task whose thread moved to another computer. Nothing is deleted: give it another project and switch it on. Only a project that is recorded as removed counts; a failed read does not. A task moved to another project while that run fails stays on. A gate script has no folder to run in once the project is gone and reported that for ever, so it is passed over for such a task, whose launch then fails with the true reason.
+
+Kind: temporary. Goes when upstream switches off or deletes the tasks of a removed project.
+
+Upstream: none known.
+
+Check: apps/server/src/scheduledTasks/removedProject.test.ts, with a project that is really removed.
+Fork-Patch: task-off-when-project-gone.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/scheduledTasks/ScheduledTaskService.ts b/apps/server/src/scheduledTasks/ScheduledTaskService.ts
+index 65c946403a233e5f3ee6d9e641b0e0c672f04c59..40fb459ba5959b72c00d17150493c38a4231bd87 100644
+--- a/apps/server/src/scheduledTasks/ScheduledTaskService.ts
++++ b/apps/server/src/scheduledTasks/ScheduledTaskService.ts
+@@ -90,2 +90,3 @@ import {
+ import { MAX_OVERDUE_ARM_MS } from "../orchestration-v2/usageLimitRecovery.ts";
++import { projectWasRemoved } from "./removedProject.ts";
+ import {
+@@ -1792,3 +1793,7 @@ export const layer = Layer.effect(
+         // Run now and webhook deliveries are explicit requests, so only timed runs check first.
+-        if (trigger === "scheduled" && active.gateScript !== undefined) {
++        if (
++          trigger === "scheduled" &&
++          active.gateScript !== undefined &&
++          !(yield* projectWasRemoved(sql, active))
++        ) {
+           const gate = yield* checkGate(active, active.gateScript);
+@@ -1965,3 +1970,5 @@ export const layer = Layer.effect(
+         const lastRunQueued = runSucceeded && result.value.queued;
+-        const moved = result._tag === "Failure" && threadMovedAway(result.cause);
++        const moved =
++          result._tag === "Failure" &&
++          (threadMovedAway(result.cause) || (yield* projectWasRemoved(sql, active)));
+         // One transaction, so an edit cannot land between reading the schedule and
+@@ -1994,3 +2001,6 @@ export const layer = Layer.effect(
+           // A save that pointed the task at another thread mid-run is not refused by this move.
+-          const movedOff = moved && scheduleSource.threadId === active.threadId;
++          const movedOff =
++            moved &&
++            scheduleSource.threadId === active.threadId &&
++            scheduleSource.projectId === active.projectId;
+           const completed: ScheduledTask = {
+diff --git a/apps/server/src/scheduledTasks/removedProject.test.ts b/apps/server/src/scheduledTasks/removedProject.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..6ab74b7b7a50942f06e73814e3bd26c2cd00849e
+--- /dev/null
++++ b/apps/server/src/scheduledTasks/removedProject.test.ts
+@@ -0,0 +1,114 @@
++import * as NodeServices from "@effect/platform-node/NodeServices";
++import { expect, it } from "@effect/vitest";
++import { CommandId, ProjectId, ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
++import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
++import * as Deferred from "effect/Deferred";
++import * as Effect from "effect/Effect";
++import * as Fiber from "effect/Fiber";
++import * as FileSystem from "effect/FileSystem";
++import * as Option from "effect/Option";
++import * as Stream from "effect/Stream";
++import * as TestClock from "effect/testing/TestClock";
++
++import {
++  makeScheduledTaskServiceLayer,
++  type ScheduledTaskDepsOptions,
++} from "../../testkit/ScheduledTaskHarness.ts";
++import * as ProjectService from "../project/ProjectService.ts";
++import * as ScheduledTaskService from "./ScheduledTaskService.ts";
++
++const removed = ProjectId.make("project:removed");
++const kept = ProjectId.make("project:kept");
++const form = {
++  id: ScheduledTaskId.make("task:orphaned"),
++  title: "Nightly triage",
++  prompt: "Triage new issues",
++  enabled: true,
++  schedule: { type: "interval", everyMs: 60_000 },
++  projectId: removed,
++  workspaceStrategy: { type: "root" },
++  modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
++  runtimeMode: "full-access",
++  interactionMode: "default",
++} as const;
++
++const createProject = Effect.fnUntraced(function* (projectId: ProjectId) {
++  const fs = yield* FileSystem.FileSystem;
++  const projects = yield* ProjectService.ProjectService;
++  yield* projects.create({
++    commandId: CommandId.make(`create:${projectId}`),
++    projectId,
++    title: projectId,
++    workspaceRoot: yield* fs.makeTempDirectoryScoped({ prefix: "t3-removed-project-" }),
++  });
++});
++
++const removeProject = Effect.flatMap(ProjectService.ProjectService, (projects) =>
++  projects.delete({ commandId: CommandId.make("delete"), projectId: removed, force: true }),
++);
++
++const provided = (options: ScheduledTaskDepsOptions = {}) =>
++  Effect.provide(makeScheduledTaskServiceLayer(options));
++
++it.effect.each([{ gateScript: undefined }, { gateScript: "exit 0" }])(
++  "a task whose project was removed fails once and switches itself off (gate: $gateScript)",
++  ({ gateScript }) =>
++    Effect.gen(function* () {
++      const service = yield* ScheduledTaskService.ScheduledTaskService;
++      yield* createProject(removed);
++      yield* service.upsert({ ...form, ...(gateScript === undefined ? {} : { gateScript }) });
++      yield* removeProject;
++      // Removing the project deletes no task, and until it is due it stands as it was.
++      expect((yield* service.list()).tasks[0]?.enabled).toBe(true);
++
++      const failed = yield* service.subscribeList().pipe(
++        Stream.map(({ tasks }) => tasks[0]),
++        Stream.filter((task) => task?.lastRunStatus === "failed" || task?.lastRunError != null),
++        Stream.runHead,
++        Effect.forkChild,
++      );
++      yield* TestClock.adjust("66 seconds");
++      expect(Option.getOrThrow(yield* Fiber.join(failed))).toMatchObject({
++        lastRunStatus: "failed",
++        lastRunError: "Project not found.",
++        enabled: false,
++        nextRunAt: null,
++      });
++    }).pipe(
++      provided({ processRunner: { run: () => Effect.die("the gate has no folder to run in") } }),
++      Effect.scoped,
++      Effect.provide(NodeServices.layer),
++    ),
++);
++
++it.effect("a task moved to another project while that run fails stays on", () =>
++  Effect.gen(function* () {
++    const launching = yield* Deferred.make<void>();
++    const moved = yield* Deferred.make<void>();
++    yield* Effect.gen(function* () {
++      const service = yield* ScheduledTaskService.ScheduledTaskService;
++      yield* createProject(removed);
++      yield* createProject(kept);
++      yield* service.upsert(form);
++      yield* removeProject;
++      const run = yield* service.runNow({ id: form.id }).pipe(Effect.forkChild);
++      yield* Deferred.await(launching);
++      yield* service.upsert({ ...form, projectId: kept });
++      yield* Deferred.succeed(moved, undefined);
++      const { task } = yield* Fiber.join(run);
++      expect(task).toMatchObject({ projectId: kept, lastRunStatus: "failed", enabled: true });
++      expect(task.nextRunAt).not.toBeNull();
++    }).pipe(
++      provided({
++        decorateLaunch: (real) => ({
++          ...real,
++          launch: (input) =>
++            Deferred.succeed(launching, undefined).pipe(
++              Effect.andThen(Deferred.await(moved)),
++              Effect.andThen(real.launch(input)),
++            ),
++        }),
++      }),
++    );
++  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
++);
+diff --git a/apps/server/src/scheduledTasks/removedProject.ts b/apps/server/src/scheduledTasks/removedProject.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..fd61febbdc99a742dce0ef0464858e241a8a8d9f
+--- /dev/null
++++ b/apps/server/src/scheduledTasks/removedProject.ts
+@@ -0,0 +1,23 @@
++import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
++import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
++import * as Effect from "effect/Effect";
++import type * as SqlClient from "effect/sql/SqlClient";
++
++/**
++ * Whether the project this task starts its threads in was removed, so that every later run fails
++ * too. A failed read is no proof of that. A task bound to a thread goes by its thread.
++ */
++export const projectWasRemoved = Effect.fnUntraced(function* (
++  sql: SqlClient.SqlClient,
++  task: Pick<ScheduledTask, "projectId" | "threadId">,
++) {
++  if (task.threadId !== null) return false;
++  const rows = yield* sql`
++    SELECT 1 FROM projection_projects
++    WHERE project_id = ${task.projectId} AND deleted_at IS NOT NULL
++  `.pipe(
++    NodeSqliteClient.readOnly,
++    Effect.orElseSucceed(() => []),
++  );
++  return rows.length > 0;
++});

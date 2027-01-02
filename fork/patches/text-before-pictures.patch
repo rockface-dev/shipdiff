@@ -1,0 +1,383 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 19:00:26 +0000
+Subject: [PATCH] web: typed text is saved when pictures fill the storage
+
+Intent: the drafts of all threads are saved in one write. When stored pictures leave no room, no draft of any thread is saved any more, and a typed text is gone after a reload. A save that fails now moves the drafts' pictures to the browser database that keeps those too large for local storage. A picture is given up in local storage only after exactly its bytes were read back from there, and what was found is forgotten once no draft holds the picture. Then the drafts are saved again. Upstream's warning "Draft not saved" (#69828) waits for that: it comes when nothing is left to move and there is still no room.
+
+Kind: temporary. Goes when upstream saves the text of a draft without its pictures.
+
+Upstream: #69828 (merged), in part: it warns, and the text is still not saved.
+
+SnapShotCoordinator.browser.test.ts lets the draft reads fail until its delivery has failed, not once: the tidying of the stored voice recordings, which looks after each kept picture, reads the drafts too and can take the only failing read on a slow machine.
+
+Check: apps/web/src/lib/draftStorageRoom.browser.test.tsx, with a storage filled to the last character.
+Fork-Patch: text-before-pictures.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/components/desktop/SnapShotCoordinator.browser.test.ts b/apps/web/src/components/desktop/SnapShotCoordinator.browser.test.ts
+index fa882c6d4bc0c091a027ffabf369e62c73684714..fe4e32d1b53b11093f681677c61d93cc2ddbe5b9 100644
+--- a/apps/web/src/components/desktop/SnapShotCoordinator.browser.test.ts
++++ b/apps/web/src/components/desktop/SnapShotCoordinator.browser.test.ts
+@@ -214,6 +214,5 @@ describe("durable snapshot delivery", () => {
+     const read = storage.getItem;
+-    let failNextDraftRead = true;
++    let draftReadsFail = true;
+     vi.spyOn(storage, "getItem").mockImplementation((key) => {
+-      if (key === COMPOSER_DRAFT_STORAGE_KEY && failNextDraftRead) {
+-        failNextDraftRead = false;
++      if (key === COMPOSER_DRAFT_STORAGE_KEY && draftReadsFail) {
+         throw new Error("Storage temporarily unavailable");
+@@ -226,2 +225,3 @@ describe("durable snapshot delivery", () => {
+     );
++    draftReadsFail = false;
+     expect(acknowledgeSnapShot).not.toHaveBeenCalled();
+diff --git a/apps/web/src/composerDraftStore.ts b/apps/web/src/composerDraftStore.ts
+index e8251969d2bddd6f1497a43219117fc087d3a6d3..1a328dde139daf125df4a4d1917710490ecea543 100644
+--- a/apps/web/src/composerDraftStore.ts
++++ b/apps/web/src/composerDraftStore.ts
+@@ -128,2 +128,3 @@ import { draftModelSelectionApplies } from "./lib/chatThreadActions";
+ import { createComposerDraftImageStorage } from "./lib/composerDraftImageStorage";
++import { makeRoomForText, withoutMovedPictures } from "./lib/draftStorageRoom";
+ import {
+@@ -292,3 +293,3 @@ function serializeComposerDraftState(value: StorageValue<ComposerPersistState>):
+       : local;
+-  const { state, images } = composerDraftImages.extract(merged);
++  const { state, images } = composerDraftImages.extract(withoutMovedPictures(merged));
+   const text = JSON.stringify({ state, version: value.version });
+@@ -340,3 +341,9 @@ const composerDebouncedStorage = createDeferredStorage<StorageValue<ComposerPers
+         // Leave composerDraftLastWrite unchanged so attachment verification detects failed writes.
+-        if (!tryingNewPicture) reportDraftSave(false);
++        // Pictures that take the room are moved first, and then the drafts are saved once more.
++        const triesAgain =
++          composerDraftPendingWrite !== null &&
++          makeRoomForText(composerDraftPendingWrite.merged, () =>
++            composerDraftStore.setState((state) => state),
++          );
++        if (!triesAgain && !tryingNewPicture) reportDraftSave(false);
+         return false;
+diff --git a/apps/web/src/lib/draftStorageRoom.browser.test.tsx b/apps/web/src/lib/draftStorageRoom.browser.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..94ab5cf1afeffd59d90335f05fc703208291134e
+--- /dev/null
++++ b/apps/web/src/lib/draftStorageRoom.browser.test.tsx
+@@ -0,0 +1,228 @@
++import { scopeThreadRef } from "@t3tools/client-runtime/environment";
++import { ThreadId } from "@t3tools/contracts/baseSchemas";
++import type * as Context from "effect/Context";
++import { expect, it, vi } from "vite-plus/test";
++import { cdp, page, userEvent } from "vite-plus/test/browser";
++
++// Loads the lazy chat route before the test's own time starts.
++import "~/components/ChatView";
++import { serializeComposerImages } from "~/components/chat/composerImagePersistence";
++import {
++  hydrateImagesFromPersisted,
++  type PersistedComposerImageAttachment,
++  useComposerDraftStore,
++} from "~/composerDraftStore";
++import {
++  ENVIRONMENT_ID,
++  installFakeEnvironment,
++  threadWithHistory,
++  type FakeDriver,
++} from "../../test/fakeEnvironment";
++import { openApp } from "../../test/openApp";
++import { toastManager } from "../components/ui/toast";
++import { pictureKey, readKeptPicture } from "./keptPictures";
++import { saveVoiceRecording } from "./voiceRecordingStore";
++
++// The socket is the only fake layer, as in upstream's own tests of the whole app.
++// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- the fake environment is reached only so.
++vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (importOriginal) => {
++  const [actual, { fakeDriver }, Layer] = await Promise.all([
++    importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
++    import("../../test/fakeEnvironment"),
++    import("effect/Layer"),
++  ]);
++  return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
++});
++
++/** Megabytes are read and written here: a busy computer needs more than the usual second. */
++const eventually = (check: () => unknown) => vi.waitFor(check, { timeout: 10_000 });
++
++/** Fills local storage, by default to the last character, as other things of the page can. */
++function fillStorage(room = 1): void {
++  for (let size = 1_000_000; size >= room; size = Math.floor(size / 2)) {
++    try {
++      for (let n = 0; ; n++) localStorage.setItem(`filler-${size}-${n}`, "x".repeat(size));
++    } catch {
++      // This size no longer fits; a smaller one may.
++    }
++  }
++}
++
++const reload = async () => {
++  window.dispatchEvent(new Event("beforeunload"));
++  await useComposerDraftStore.persist.rehydrate();
++};
++const draftOf = (threadId: string) =>
++  useComposerDraftStore
++    .getState()
++    .getComposerDraft(scopeThreadRef(ENVIRONMENT_ID, ThreadId.make(threadId)));
++
++const refOf = (threadId: string) => scopeThreadRef(ENVIRONMENT_ID, ThreadId.make(threadId));
++/** Types a text of the thread's own: one that another test left behind proves nothing. */
++function typeLongText(threadId: string, about = threadId): string {
++  const text = `a long thought of ${about} `.repeat(100);
++  useComposerDraftStore.getState().setPrompt(refOf(threadId), text);
++  return text;
++}
++const savedDrafts = () => localStorage.getItem("t3code:composer-drafts:v1");
++
++/** Drafts with saved pictures, and a storage with no room for more. */
++async function savedPictures(threadId: string, ids: string[]) {
++  localStorage.clear();
++  const bytes = crypto.getRandomValues(new Uint8Array(60_000));
++  const records: PersistedComposerImageAttachment[] = ids.map((id) => ({
++    id,
++    name: `${id}.png`,
++    mimeType: "image/png",
++    sizeBytes: bytes.length,
++    dataUrl: `data:image/png;base64,${btoa(String.fromCharCode(...bytes))}`,
++  }));
++  const store = useComposerDraftStore.getState();
++  const add = async () => {
++    const images = hydrateImagesFromPersisted(records);
++    store.addImages(refOf(threadId), images, { allowDuplicates: true });
++    await store.syncPersistedAttachments(refOf(threadId), records);
++  };
++  await add();
++  expect(draftOf(threadId)?.persistedAttachments).toHaveLength(ids.length);
++  return {
++    bytes,
++    add,
++    comeBack: () =>
++      eventually(async () => {
++        const images = draftOf(threadId)!.images;
++        expect(images.map(({ id }) => id)).toEqual(ids);
++        for (const { file } of images) {
++          expect(new Uint8Array(await file.arrayBuffer())).toEqual(bytes);
++        }
++      }),
++  };
++}
++
++// The first of all: a notice that another test raises waits for the next page that opens.
++it("warns when there is no picture left to move, and saves the text once there is room", async () => {
++  localStorage.clear();
++  useComposerDraftStore.setState({ draftsByThreadKey: {} });
++  const thread = threadWithHistory("room-none", 1);
++  using _environment = installFakeEnvironment([thread]);
++  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
++  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
++  await userEvent.click(page.getByTestId("composer-editor"));
++  await cdp().send("Input.insertText", { text: "a" });
++  await eventually(() =>
++    expect(localStorage.getItem("t3code:composer-drafts:v1")).toContain(thread.id),
++  );
++  const notice = page.getByText("Draft not saved");
++  expect(notice.elements()).toHaveLength(0);
++
++  fillStorage();
++  const text = "a long thought ".repeat(20);
++  await cdp().send("Input.insertText", { text });
++  await expect.element(notice.first()).toBeVisible();
++
++  localStorage.clear();
++  await cdp().send("Input.insertText", { text: "!" });
++  await eventually(() => expect(savedDrafts()).toContain(`${text}!`));
++  await reload();
++  expect(draftOf(thread.id)?.prompt).toContain(text);
++});
++
++it("saves a typed text when the pictures of another draft fill the storage, and keeps these", async () => {
++  const pictures = await savedPictures("room-pictures", ["room-one", "room-two"]);
++  using told = vi.spyOn(toastManager, "add");
++  fillStorage();
++  const text = typeLongText("room-text");
++  await eventually(() => expect(savedDrafts()).toContain(text));
++  expect(told).not.toHaveBeenCalled();
++  await reload();
++  expect(draftOf("room-text")?.prompt).toBe(text);
++  await pictures.comeBack();
++});
++
++it("gives no picture up while other bytes stand under its id", async () => {
++  const pictures = await savedPictures("room-refused", ["room-refused"]);
++  const kept = { id: "room-refused", sizeBytes: pictures.bytes.length };
++  saveVoiceRecording(new File([new Uint8Array(kept.sizeBytes)], "older.png"), pictureKey(kept));
++  await eventually(async () => expect(await readKeptPicture(kept)).not.toBeNull());
++  {
++    using _refused = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(() => {
++      throw new DOMException("full", "QuotaExceededError");
++    });
++    using told = vi.spyOn(toastManager, "add");
++    fillStorage();
++    const text = typeLongText("room-refused-text");
++    await eventually(() =>
++      expect(told.mock.calls.length > 0 || savedDrafts()?.includes(text)).toBe(true),
++    );
++  }
++  for (const key of Object.keys(localStorage)) {
++    if (key.startsWith("filler-")) localStorage.removeItem(key);
++  }
++  await reload();
++  await pictures.comeBack();
++});
++
++it("saves a picture again that comes back after its moved bytes were cleared", async () => {
++  const pictures = await savedPictures("room-undo", ["room-undo"]);
++  const kept = { id: "room-undo", sizeBytes: pictures.bytes.length };
++  fillStorage();
++  const text = typeLongText("room-undo-text");
++  await eventually(() => expect(savedDrafts()).toContain(text));
++
++  useComposerDraftStore.getState().removeImage(refOf("room-undo"), "room-undo");
++  await eventually(() => expect(savedDrafts()).not.toContain("room-undo.png"));
++  {
++    using _clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2099-01-01T00:00:00.000Z"));
++    saveVoiceRecording(new File(["x"], "recording-later.wav"));
++    await eventually(async () => expect(await readKeptPicture(kept)).toBeNull());
++  }
++  await pictures.add();
++  await eventually(() => expect(savedDrafts()).toContain("room-undo.png"));
++  await reload();
++  await pictures.comeBack();
++});
++
++it.each([
++  ["the edit", false],
++  ["the older version when the database refuses the edit", true],
++])("after an edit of a moved picture while nothing fits, brings back %s", async (_, refused) => {
++  const id = `room-edited-${refused}`;
++  const pictures = await savedPictures(id, [id]);
++  fillStorage();
++  const before = typeLongText(`${id}-text`, `${id} before`);
++  await eventually(() => expect(savedDrafts()).toContain(before));
++  fillStorage(1_000);
++
++  const edited = crypto.getRandomValues(new Uint8Array(50_000));
++  {
++    const put = IDBObjectStore.prototype.put;
++    using _database = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (
++      this: IDBObjectStore,
++      value,
++      key,
++    ) {
++      if (refused && value.file.size === edited.length) throw new DOMException("full");
++      return put.call(this, value, key);
++    });
++    const store = useComposerDraftStore.getState();
++    const file = new File([edited], `${id}.png`, { type: "image/png" });
++    expect(store.replaceImageFile(refOf(id), id, file)).toBe(true);
++    await store.syncPersistedAttachments(
++      refOf(id),
++      await serializeComposerImages(draftOf(id)!.images, draftOf(id)!.persistedAttachments),
++    );
++    const after = typeLongText(`${id}-text`, `${id} after`);
++    await eventually(() => {
++      expect(savedDrafts()).toContain(after);
++      const saved = new RegExp(`"id":"${id}"[^}]*"sizeBytes":${refused ? 60_000 : 50_000}`);
++      expect(savedDrafts()).toMatch(saved);
++    });
++  }
++  await reload();
++  await eventually(async () => {
++    const [image] = draftOf(id)!.images;
++    expect(new Uint8Array(await image!.file.arrayBuffer())).toEqual(
++      refused ? pictures.bytes : edited,
++    );
++  });
++});
+diff --git a/apps/web/src/lib/draftStorageRoom.ts b/apps/web/src/lib/draftStorageRoom.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..60e787ad04030ac8cc809e27b0e5b9860ef791bb
+--- /dev/null
++++ b/apps/web/src/lib/draftStorageRoom.ts
+@@ -0,0 +1,63 @@
++import type { PersistedComposerImageAttachment } from "../composerDraftStore";
++import { dataUrlToFile } from "./imageCompression";
++import {
++  type DraftsWithPictures,
++  emptyDataUrl,
++  hasBytes,
++  keepPicture,
++  mapPictures,
++} from "./keptPictures";
++
++/** What was tried for a picture, by its id: `safe` once its bytes are known to stand elsewhere. */
++const tried = new Map<string, { readonly dataUrl: string; readonly safe: boolean }>();
++let moving = false;
++
++/** Empty when these bytes of the picture were not tried; an edited picture keeps its id. */
++function outcome({ id, dataUrl }: PersistedComposerImageAttachment) {
++  const last = tried.get(id);
++  return last?.dataUrl === dataUrl ? last : undefined;
++}
++
++/** The drafts as they are written: a picture that made room for text leaves only its record. */
++export function withoutMovedPictures<S extends DraftsWithPictures>(state: S): S {
++  if (tried.size === 0) return state;
++  const records = Object.values(state.draftsByThreadKey).flatMap(({ attachments }) => attachments);
++  for (const [id, { dataUrl }] of tried) {
++    // The bytes of a picture that no draft names are cleared, so one that comes back starts anew.
++    if (!records.some((record) => record.id === id && record.dataUrl === dataUrl)) tried.delete(id);
++  }
++  return mapPictures(state, (record) =>
++    outcome(record)?.safe ? { ...record, dataUrl: emptyDataUrl(record.mimeType) } : record,
++  );
++}
++
++/**
++ * The drafts did not fit. Moves their pictures out, so that the text of all drafts fits again, and
++ * saves once more. False when there is none left to move.
++ */
++export function makeRoomForText(drafts: DraftsWithPictures, saveAgain: () => void): boolean {
++  if (moving) return true;
++  const records = Object.values(drafts.draftsByThreadKey)
++    .flatMap(({ attachments }) => attachments)
++    .filter((record) => hasBytes(record) && !outcome(record));
++  if (records.length === 0) return false;
++  moving = true;
++  void movePictures(records).then(() => {
++    moving = false;
++    saveAgain();
++  });
++  return true;
++}
++
++async function movePictures(records: ReadonlyArray<PersistedComposerImageAttachment>) {
++  for (const record of records) {
++    let safe = false;
++    try {
++      const file = dataUrlToFile(record.dataUrl, record.name, record.mimeType);
++      safe = await keepPicture({ id: record.id, sizeBytes: record.sizeBytes, file });
++    } catch {
++      // Not a picture that can be read: it stays where it is.
++    }
++    tried.set(record.id, { dataUrl: record.dataUrl, safe });
++  }
++}
+diff --git a/apps/web/src/lib/keptPictures.ts b/apps/web/src/lib/keptPictures.ts
+index 8abdd72bf4e42b5506ab8f9fb8788cb7185b7e9b..8becceed2dc60120834f483325efb6df7a0ea7a9 100644
+--- a/apps/web/src/lib/keptPictures.ts
++++ b/apps/web/src/lib/keptPictures.ts
+@@ -71,5 +71,5 @@ export async function readKeptPicture(picture: Picture): Promise<File | null> {
+ 
+-const emptyDataUrl = (mimeType: string) => `data:${mimeType};base64,`;
++export const emptyDataUrl = (mimeType: string) => `data:${mimeType};base64,`;
+ 
+-const hasBytes = ({ dataUrl, mimeType }: PersistedComposerImageAttachment) =>
++export const hasBytes = ({ dataUrl, mimeType }: PersistedComposerImageAttachment) =>
+   dataUrl !== emptyDataUrl(mimeType);
+@@ -99,3 +99,3 @@ export function recordEveryPicture(
+ 
+-interface DraftsWithPictures {
++export interface DraftsWithPictures {
+   readonly draftsByThreadKey: Readonly<
+@@ -105,3 +105,3 @@ interface DraftsWithPictures {
+ 
+-function mapPictures<S extends DraftsWithPictures>(
++export function mapPictures<S extends DraftsWithPictures>(
+   drafts: S,

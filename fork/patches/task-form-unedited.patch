@@ -1,0 +1,263 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 07:03:29 +0000
+Subject: [PATCH] web, mobile, server: a late "Edit task" form does not switch
+ a task on or widen its access
+
+Intent: the form of a scheduled task sends every field. Saved while its connection hung, it switched a task on again and gave it full access, after another device had switched it off and set it to Supervised. The form now names which of 'on' and the access mode the user did not change. The server keeps a newer stored 'on' for an unchanged one, and lets an unchanged access mode only lower the stored one. The fields themselves are still sent, so an older server or client works as before.
+
+Kind: temporary. Goes when upstream's form sends only what was changed, or its save compares versions.
+
+Upstream: #67742 (closed); #67800 (merged) repaired it for a form that stays connected.
+
+Check: ScheduledTaskService.unedited.test.ts (apps/server/src/scheduledTasks), scheduledTaskUnedited.test.ts (packages/client-runtime/src), and 'keeps changes another client saved while the form was open' in both forms' tests.
+Fork-Patch: task-form-unedited.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/mobile/src/features/settings/SettingsScheduledTasksRouteScreen.test.tsx b/apps/mobile/src/features/settings/SettingsScheduledTasksRouteScreen.test.tsx
+index ef4373c18b0c5c208f5d5ff93fae9bff3be9e97a..53cea6d4a551801ed464f7139235b19b8b461d8b 100644
+--- a/apps/mobile/src/features/settings/SettingsScheduledTasksRouteScreen.test.tsx
++++ b/apps/mobile/src/features/settings/SettingsScheduledTasksRouteScreen.test.tsx
+@@ -258,4 +258,5 @@ describe("scheduled task batched edits", () => {
+       prompt: live.prompt,
+       enabled: false,
++      unedited: ["enabled", "runtimeMode"],
+     });
+   });
+diff --git a/apps/mobile/src/features/settings/SettingsScheduledTasksRouteScreen.tsx b/apps/mobile/src/features/settings/SettingsScheduledTasksRouteScreen.tsx
+index 9f569c1fd7b96d18682f45a77b5f77cd63c44487..2e863ff1c91ee108dfa9b5fb83ee686716bbe8f2 100644
+--- a/apps/mobile/src/features/settings/SettingsScheduledTasksRouteScreen.tsx
++++ b/apps/mobile/src/features/settings/SettingsScheduledTasksRouteScreen.tsx
+@@ -44,4 +44,5 @@ import {
+   cannotInheritWebhookSettings,
+ } from "@t3tools/client-runtime/scheduled-task-webhook";
++import { uneditedTaskAccess } from "@t3tools/client-runtime/scheduled-task-draft-rebase";
+ import { scheduledTaskDefaultModel } from "@t3tools/client-runtime/scheduled-task-model";
+ import {
+@@ -800,4 +801,5 @@ function TaskForm({
+     const draft = current.draft;
+     const base = appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.initial?.draft;
++    const kept = appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.kept;
+     if (
+       !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) ||
+@@ -876,5 +878,11 @@ function TaskForm({
+     }
+     const input: ScheduledTaskUpsertInput = {
+-      ...(draft.task ? { id: draft.task.id, requireExisting: true } : {}),
++      ...(draft.task
++        ? {
++            id: draft.task.id,
++            requireExisting: true,
++            ...(base ? uneditedTaskAccess(base, draft, kept) : {}),
++          }
++        : {}),
+       title: draft.title.trim(),
+       prompt: draft.prompt.trim(),
+diff --git a/apps/server/src/scheduledTasks/ScheduledTaskService.ts b/apps/server/src/scheduledTasks/ScheduledTaskService.ts
+index bfe1ffbe04941737933fa6aacba28791bbbb2579..65c946403a233e5f3ee6d9e641b0e0c672f04c59 100644
+--- a/apps/server/src/scheduledTasks/ScheduledTaskService.ts
++++ b/apps/server/src/scheduledTasks/ScheduledTaskService.ts
+@@ -12,4 +12,5 @@ import {
+   managedRuntimeModeDenial,
+ } from "@t3tools/contracts/managedPolicy";
++import { isRuntimeModeAbove } from "@t3tools/contracts/providerPolicy";
+ import {
+   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
+@@ -2581,7 +2582,15 @@ export const layer = Layer.effect(
+       // Preserve a concurrent toggle or departure disable on an unrelated edit.
+       const enabled =
+-        initial?.enabled === input.enabled && existingTask !== null
++        existingTask !== null &&
++        (initial?.enabled === input.enabled || input.unedited?.includes("enabled") === true)
+           ? existingTask.enabled
+           : input.enabled;
++      // An unedited mode may be an old one: it can lower the task's mode, never raise it.
++      const runtimeMode =
++        existingTask !== null &&
++        input.unedited?.includes("runtimeMode") === true &&
++        isRuntimeModeAbove(input.runtimeMode, existingTask.runtimeMode)
++          ? existingTask.runtimeMode
++          : input.runtimeMode;
+       if (enabled && input.schedule.type === "webhook" && webhookPolicyBlock !== undefined) {
+         return yield* taskError(webhookPolicyBlock, { taskId: id });
+@@ -2602,5 +2611,5 @@ export const layer = Layer.effect(
+       const modeDenial =
+         enabled && threadId === null
+-          ? managedRuntimeModeDenial(managedPolicy.summary, input.runtimeMode)
++          ? managedRuntimeModeDenial(managedPolicy.summary, runtimeMode)
+           : undefined;
+       if (modeDenial !== undefined) return yield* taskError(modeDenial, { taskId: id });
+@@ -2693,5 +2702,5 @@ export const layer = Layer.effect(
+         workspaceStrategy: input.workspaceStrategy,
+         modelSelection: input.modelSelection,
+-        runtimeMode: input.runtimeMode,
++        runtimeMode,
+         interactionMode: input.interactionMode,
+         createdBy: existingTask?.createdBy ?? initial?.createdBy ?? input.createdBy ?? "user",
+diff --git a/apps/server/src/scheduledTasks/ScheduledTaskService.unedited.test.ts b/apps/server/src/scheduledTasks/ScheduledTaskService.unedited.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..9b744948a0dae046c9bc766b8b94cc488b79851c
+--- /dev/null
++++ b/apps/server/src/scheduledTasks/ScheduledTaskService.unedited.test.ts
+@@ -0,0 +1,72 @@
++import { expect, it } from "@effect/vitest";
++import { ScheduledTaskUpsertInput } from "@t3tools/contracts/scheduledTask";
++import * as Effect from "effect/Effect";
++import * as Schema from "effect/Schema";
++
++import { ServerActivation } from "../serverActivation.ts";
++import { makeScheduledTaskServiceLayer } from "../../testkit/ScheduledTaskHarness.ts";
++import * as ScheduledTaskService from "./ScheduledTaskService.ts";
++
++const decodeInput = Schema.decodeUnknownEffect(ScheduledTaskUpsertInput);
++const form = {
++  id: "task:unedited",
++  requireExisting: true,
++  title: "Review",
++  prompt: "Review the open pull requests.",
++  enabled: true,
++  schedule: { type: "interval", everyMs: 3_600_000 },
++  projectId: "project:unedited",
++  workspaceStrategy: { type: "root" },
++  modelSelection: { instanceId: "codex", model: "gpt-5.4" },
++  runtimeMode: "full-access",
++  interactionMode: "default",
++};
++const UNEDITED = ["enabled", "runtimeMode"];
++
++/** Saves `stored`, then what an open form sends after it; gives the task that stands. */
++const afterForm = (stored: object, sent: object) =>
++  Effect.gen(function* () {
++    const service = yield* ScheduledTaskService.ScheduledTaskService;
++    yield* service.upsert(yield* decodeInput({ ...form, requireExisting: false, ...stored }));
++    const { task } = yield* service.upsert(yield* decodeInput({ ...form, ...sent }));
++    return { title: task.title, enabled: task.enabled, runtimeMode: task.runtimeMode };
++  }).pipe(
++    Effect.provide(makeScheduledTaskServiceLayer({})),
++    // The scheduler stays parked: only saves are looked at.
++    Effect.provideService(ServerActivation, Effect.never),
++  );
++
++it.effect("a form saved late does not switch a task on or raise its access again", () =>
++  Effect.gen(function* () {
++    const offAndSupervised = { enabled: false, runtimeMode: "approval-required" };
++    expect(yield* afterForm(offAndSupervised, { title: "New", unedited: UNEDITED })).toEqual({
++      title: "New",
++      ...offAndSupervised,
++    });
++    // What the user did change is saved, and only that.
++    expect(yield* afterForm(offAndSupervised, { unedited: ["runtimeMode"] })).toMatchObject({
++      enabled: true,
++      runtimeMode: "approval-required",
++    });
++    expect(yield* afterForm(offAndSupervised, { unedited: ["enabled"] })).toMatchObject({
++      enabled: false,
++      runtimeMode: "full-access",
++    });
++  }),
++);
++
++it.effect("an unedited access mode can still lower the task's", () =>
++  Effect.gen(function* () {
++    const sent = { runtimeMode: "approval-required", unedited: UNEDITED };
++    expect(yield* afterForm({}, sent)).toMatchObject({ runtimeMode: "approval-required" });
++  }),
++);
++
++it.effect("a client that names nothing as unedited saves what it sends, as before", () =>
++  Effect.gen(function* () {
++    expect(yield* afterForm({ enabled: false, runtimeMode: "auto" }, {})).toMatchObject({
++      enabled: true,
++      runtimeMode: "full-access",
++    });
++  }),
++);
+diff --git a/apps/web/src/components/settings/ScheduledTasksSettings.browser.test.tsx b/apps/web/src/components/settings/ScheduledTasksSettings.browser.test.tsx
+index b411ec2988e703973b3d357f2cd00b8d9dde61f5..e1688048c4a12020b0581ccf3b7e0e76cb6ca542 100644
+--- a/apps/web/src/components/settings/ScheduledTasksSettings.browser.test.tsx
++++ b/apps/web/src/components/settings/ScheduledTasksSettings.browser.test.tsx
+@@ -410,4 +410,5 @@ describe("ScheduledTasksSettings", () => {
+       prompt: live.prompt,
+       enabled: false,
++      unedited: ["enabled", "runtimeMode"],
+     });
+   });
+diff --git a/apps/web/src/components/settings/ScheduledTasksSettings.tsx b/apps/web/src/components/settings/ScheduledTasksSettings.tsx
+index f8a99f1696a04c033cd1a93ad5fef11ea3073c03..38fda60416beb11ba93cc750a3791320106b8316 100644
+--- a/apps/web/src/components/settings/ScheduledTasksSettings.tsx
++++ b/apps/web/src/components/settings/ScheduledTasksSettings.tsx
+@@ -5,5 +5,8 @@ import { connectionStatusTitle } from "@t3tools/client-runtime/connection";
+ import { isServerConfigPending } from "@t3tools/client-runtime/state/shared-settings";
+ import { scheduledTaskDestinationRows } from "@t3tools/client-runtime/scheduled-task-destination";
+-import type { RebasedDraft } from "@t3tools/client-runtime/scheduled-task-draft-rebase";
++import {
++  type RebasedDraft,
++  uneditedTaskAccess,
++} from "@t3tools/client-runtime/scheduled-task-draft-rebase";
+ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+ import * as AsyncResult from "effect/reactivity/AsyncResult";
+@@ -1919,5 +1922,11 @@ function ScheduledTaskEditorForm({
+             };
+     const input: ScheduledTaskUpsertInput = {
+-      ...(draft.editingId ? { id: draft.editingId as ScheduledTaskId, requireExisting: true } : {}),
++      ...(draft.editingId
++        ? {
++            id: draft.editingId as ScheduledTaskId,
++            requireExisting: true,
++            ...uneditedTaskAccess(base, draft, session.kept),
++          }
++        : {}),
+       title: draft.title.trim(),
+       prompt: draft.prompt.trim(),
+diff --git a/packages/client-runtime/src/scheduledTaskDraftRebase.ts b/packages/client-runtime/src/scheduledTaskDraftRebase.ts
+index 47f6177fb600079097b0fa19aa920ca22f7b3922..447ea882fbf5d71f14f662f8d2bd611aaa89d78a 100644
+--- a/packages/client-runtime/src/scheduledTaskDraftRebase.ts
++++ b/packages/client-runtime/src/scheduledTaskDraftRebase.ts
+@@ -247,2 +247,18 @@ export function rebaseMobileScheduledTaskDraft<T extends MobileTaskDraft>(
+   };
+ }
++
++type TaskAccess = { readonly enabled: boolean; readonly runtimeMode: unknown };
++
++/**
++ * For the save of an existing task: which of these two the user left as the form showed them. A
++ * form whose connection hangs shows old ones, and they must not undo what another device chose.
++ */
++export const uneditedTaskAccess = (
++  base: TaskAccess,
++  draft: TaskAccess,
++  kept?: ReadonlySet<PropertyKey>,
++) => ({
++  unedited: (["enabled", "runtimeMode"] as const).filter(
++    (key) => base[key] === draft[key] && !kept?.has(key),
++  ),
++});
+diff --git a/packages/client-runtime/src/scheduledTaskUnedited.test.ts b/packages/client-runtime/src/scheduledTaskUnedited.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..ff140252ecd3f36e97e36befcb40078fbf98dfde
+--- /dev/null
++++ b/packages/client-runtime/src/scheduledTaskUnedited.test.ts
+@@ -0,0 +1,12 @@
++import { expect, it } from "vite-plus/test";
++
++import { uneditedTaskAccess } from "./scheduledTaskDraftRebase.ts";
++
++it("names 'on' and the access mode of a task unless the user changed them in the form", () => {
++  const base = { enabled: true, runtimeMode: "full-access" };
++  expect(uneditedTaskAccess(base, base).unedited).toEqual(["enabled", "runtimeMode"]);
++  expect(uneditedTaskAccess(base, { ...base, enabled: false }).unedited).toEqual(["runtimeMode"]);
++  expect(uneditedTaskAccess(base, { enabled: false, runtimeMode: "auto" }).unedited).toEqual([]);
++  // Put back to what the form opened with, after another device had changed it too.
++  expect(uneditedTaskAccess(base, base, new Set(["enabled"])).unedited).toEqual(["runtimeMode"]);
++});
+diff --git a/packages/contracts/src/scheduledTask.ts b/packages/contracts/src/scheduledTask.ts
+index 4bada42d34cf140b851a902914158349bb63017b..088ad7ac25330a12f8a60f1b71258a0b862d5968 100644
+--- a/packages/contracts/src/scheduledTask.ts
++++ b/packages/contracts/src/scheduledTask.ts
+@@ -364,4 +364,6 @@ export const ScheduledTaskUpsertInput = Schema.Struct({
+   threadMode: Schema.optional(ScheduledTaskThreadMode),
+   sendMode: Schema.optional(ScheduledTaskSendMode),
++  /** Sent as the form showed them, not edited: a newer stored value stays. */
++  unedited: Schema.optional(Schema.Array(Schema.Literals(["enabled", "runtimeMode"]))),
+   workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,
+   modelSelection: ModelSelection,

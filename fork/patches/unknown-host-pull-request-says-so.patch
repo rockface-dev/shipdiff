@@ -1,0 +1,128 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 18:04:09 +0000
+Subject: [PATCH] server: a pull request on a host that is not known says what
+ to do
+
+Intent: "Create PR" in a repository whose host no integration knows, such as a Git server of one's own, ended with "Source control provider unknown failed in createChangeRequest: No unknown source control provider is registered." Nobody can act on that. It now names the host, says that pull requests are not set up for it, and where to connect it, or that the pull request can be opened on the host's website. The commit and the push before it are done and told as before. Agents that ask for a pull request read the same sentence.
+
+Kind: temporary. Goes when upstream says it in words for a person.
+
+Upstream: #19667 (closed), #19716 (closed), #11131 (closed), #34025, #17805.
+
+Check: apps/server/src/sourceControl/unknownHost.test.ts.
+
+Fork-Patch: unknown-host-pull-request-says-so.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/sourceControl/SourceControlProviderRegistry.ts b/apps/server/src/sourceControl/SourceControlProviderRegistry.ts
+index 7a36beaa9345f0a58f06416bdb30960abc633fd3..95141a6ce37f7c5fa1722f2e88cc261d3e4c0e99 100644
+--- a/apps/server/src/sourceControl/SourceControlProviderRegistry.ts
++++ b/apps/server/src/sourceControl/SourceControlProviderRegistry.ts
+@@ -18,2 +18,3 @@ import * as BuiltInDrivers from "./builtInDrivers.ts";
+ import { sourceControlDefinitions } from "./sourceControlDefinitions.ts";
++import { noPullRequestsDetail } from "./unknownHost.ts";
+ import * as SourceControlProvider from "@t3tools/source-control-core/server/SourceControlProvider";
+@@ -98,3 +99,3 @@ function unsupportedProvider(
+         reference: SourceControlProvider.transportSafeSourceControlErrorValue(input.headSelector),
+-        detail: `No ${kind} source control provider is registered.`,
++        detail: noPullRequestsDetail(kind, input.context),
+       }),
+diff --git a/apps/server/src/sourceControl/unknownHost.test.ts b/apps/server/src/sourceControl/unknownHost.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..927825b488229888a41c406182487deefdc27754
+--- /dev/null
++++ b/apps/server/src/sourceControl/unknownHost.test.ts
+@@ -0,0 +1,65 @@
++import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
++import * as NodeServices from "@effect/platform-node/NodeServices";
++import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
++import { assert, it } from "@effect/vitest";
++import * as Effect from "effect/Effect";
++import * as FileSystem from "effect/FileSystem";
++import * as Layer from "effect/Layer";
++
++import * as ServerConfig from "../config.ts";
++import * as ServerSettings from "../serverSettings.ts";
++import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
++import * as VcsProcess from "../vcs/VcsProcess.ts";
++import * as SourceControlProviderRegistry from "./SourceControlProviderRegistry.ts";
++
++// Real Git, and no forge that is known.
++const layerTest = Layer.effect(
++  SourceControlProviderRegistry.SourceControlProviderRegistry,
++  SourceControlProviderRegistry.makeWithProviders([]),
++).pipe(
++  Layer.provide(VcsDriverRegistry.layer),
++  Layer.provide(TestSourceControlHost.layer()),
++  Layer.provideMerge(VcsProcess.layer),
++  Layer.provide(ServerSettings.layerTest()),
++  Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "unknown-host-" })),
++  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
++);
++
++const messageFor = Effect.fn(function* (remote: string) {
++  const fs = yield* FileSystem.FileSystem;
++  const vcs = yield* VcsProcess.VcsProcess;
++  const registry = yield* SourceControlProviderRegistry.SourceControlProviderRegistry;
++  const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "unknown-host-" });
++  for (const args of [["init"], ["remote", "add", "origin", remote]]) {
++    yield* vcs.run({ operation: "unknown-host-test", command: "git", args, cwd });
++  }
++  const provider = yield* registry.resolve({ cwd });
++  const error = yield* provider
++    .createChangeRequest({
++      cwd,
++      baseRefName: "main",
++      headSelector: "feature",
++      title: "Title",
++      bodyFile: "body.md",
++    })
++    .pipe(Effect.flip);
++  return error.message;
++});
++
++const REST =
++  "Connect that host under Settings → Source control & issues, or open the pull request on its website.";
++
++it.effect("says what to do when the host of a pull request is not known", () =>
++  Effect.gen(function* () {
++    assert.equal(
++      yield* messageFor("git@git.example.test:team/app.git"),
++      `Pull requests are not set up for git.example.test. ${REST}`,
++    );
++    assert.equal(
++      yield* messageFor("/srv/git/app.git"),
++      `Pull requests are not set up for this repository's host. ${REST}`,
++    );
++    // A host that is known by name, whose integration is left out.
++    assert.match(yield* messageFor("git@github.com:team/app.git"), /No github source control/);
++  }).pipe(Effect.scoped, Effect.provide(layerTest)),
++);
+diff --git a/apps/server/src/sourceControl/unknownHost.ts b/apps/server/src/sourceControl/unknownHost.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..933eec28534d1d4c7960cff3ef6c97dd4c402bcd
+--- /dev/null
++++ b/apps/server/src/sourceControl/unknownHost.ts
+@@ -0,0 +1,12 @@
++import type { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
++import type { SourceControlProviderContext } from "@t3tools/source-control-core/server/SourceControlProvider";
++
++/** Why no pull request can be made here, and what a person can do about it. */
++export function noPullRequestsDetail(
++  kind: SourceControlProviderKind,
++  context: SourceControlProviderContext | undefined,
++): string {
++  if (kind !== "unknown") return `No ${kind} source control provider is registered.`;
++  const host = context?.provider.name ?? "this repository's host";
++  return `Pull requests are not set up for ${host}. Connect that host under Settings → Source control & issues, or open the pull request on its website.`;
++}
+diff --git a/packages/contracts/src/sourceControl.ts b/packages/contracts/src/sourceControl.ts
+index 1a016282830a48d27aac86e6e9a2d38c8d16fcdb..3a635c1f7b40615d392b3ab9e85794f94ed2b35c 100644
+--- a/packages/contracts/src/sourceControl.ts
++++ b/packages/contracts/src/sourceControl.ts
+@@ -207,2 +207,4 @@ export class SourceControlProviderError extends Schema.TaggedError<SourceControl
+   override get message(): string {
++    // Its detail is a whole sentence for a person.
++    if (this.provider === "unknown" && this.operation === "createChangeRequest") return this.detail;
+     return `Source control provider ${this.provider} failed in ${this.operation}: ${this.detail}`;

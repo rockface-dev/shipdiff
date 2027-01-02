@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 11:52:31 -0600
+Subject: [PATCH] web tests: the reopened diff has ten seconds to find its line
+
+Intent: the test "reopens a sheet at the line it was left on in a file past the first batch" looks for a line in six long files, and has one second for each look. Upstream closed the gap in the test itself (#70144: it waits for the scroll event before it closes the sheet), and what it checks is unchanged. But beside six busy programs none of 8 runs found the line in a second; with ten seconds all 8 did. A test that passes takes no longer.
+
+Kind: temporary. Goes when upstream's test has longer waits.
+
+Upstream: none known.
+
+Check: apps/web/src/components/DiffPanel.browser.test.tsx
+
+Fork-Patch: diff-reopen-test-waits.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/components/DiffPanel.browser.test.tsx b/apps/web/src/components/DiffPanel.browser.test.tsx
+index 6a7f715d22f40078de1b1c385faf5e05298c2400..3ec71a4309f083f5d69be7aea1c831ddf57db96f 100644
+--- a/apps/web/src/components/DiffPanel.browser.test.tsx
++++ b/apps/web/src/components/DiffPanel.browser.test.tsx
+@@ -1207,2 +1207,4 @@ it("reopens a sheet at the line it was left on in a file past the first batch",
+   const scroller = () => document.querySelector<HTMLElement>(".diff-render-surface")!;
++  // Finding the line in six long files takes more than a second on a busy machine.
++  const slow = { timeout: 10_000 };
+   const savedLine = () => {
+@@ -1234,3 +1236,3 @@ it("reopens a sheet at the line it was left on in a file past the first batch",
+       expect(offset).toBe(-40);
+-    });
++    }, slow);
+   }
+@@ -1241,6 +1243,6 @@ it("reopens a sheet at the line it was left on in a file past the first batch",
+     expect(Math.abs(offset!)).toBeLessThan(20);
+-  });
++  }, slow);
+   // A scope change keeps the panel mounted and replaces only its viewer.
+   await act(() => useDiffPanelStore.getState().selectGitScope(context.threadRef, "unstaged"));
+-  await vi.waitFor(() => expect(savedLine()).toBeNull());
++  await vi.waitFor(() => expect(savedLine()).toBeNull(), slow);
+   await act(() => useDiffPanelStore.getState().selectGitScope(context.threadRef, "branch"));
+@@ -1250,3 +1252,3 @@ it("reopens a sheet at the line it was left on in a file past the first batch",
+     expect(Math.abs(offset!)).toBeLessThan(20);
+-  });
++  }, slow);
+ });

@@ -1,0 +1,181 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 21:21:57 +0000
+Subject: [PATCH] A computer without Git says so in one line, not in an error a
+ page long
+
+Intent: on a computer without Git, the first start printed more than 40 lines of program trace above the link that opens the app, and again a moment later: the app asks Git which repository each project belongs to, and logged the whole error. To somebody who starts the app for the first time that looks like a crash. When the program cannot be started because it is not there, the log now says that Git was not found or could not be started, and what does not work without it, once for as long as the server runs. Every other failure of the same look is logged as before.
+
+Limits: a "git" that is a script whose interpreter is gone gives the same error as no Git at all, so the line names both cases.
+
+Kind: temporary. Goes when upstream says that Git is missing without the trace.
+
+Upstream: none known.
+
+Check: apps/server/src/project/gitIsMissing.test.ts
+
+Fork-Patch: git-missing-one-line.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/project/ProjectEnrichmentService.ts b/apps/server/src/project/ProjectEnrichmentService.ts
+index 4f6e119f3bc56b8d3c97bf36a1ad40cd149cd042..d914fee5fd0c1b2010dc24e7044ecedc00cb8c31 100644
+--- a/apps/server/src/project/ProjectEnrichmentService.ts
++++ b/apps/server/src/project/ProjectEnrichmentService.ts
+@@ -15,2 +15,3 @@ import type * as Scope from "effect/Scope";
+ import { withoutParentSpan } from "../serverActivation.ts";
++import { GIT_IS_MISSING, isGitMissing } from "./gitIsMissing.ts";
+ import * as ProjectFaviconResolver from "./ProjectFaviconResolver.ts";
+@@ -208,2 +209,3 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
+ 
++  let saidGitIsMissing = false;
+   const logFailure = <A, E>(
+@@ -213,9 +215,15 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
+   ) =>
+-    Exit.isFailure(result)
+-      ? Effect.logWarning("Failed to enrich optional project metadata", {
+-          workspaceRoot,
+-          field,
+-          cause: Cause.pretty(result.cause),
+-        })
+-      : Effect.void;
++    Effect.suspend(() => {
++      if (Exit.isSuccess(result)) return Effect.void;
++      if (isGitMissing(result)) {
++        if (saidGitIsMissing) return Effect.void;
++        saidGitIsMissing = true;
++        return Effect.logWarning(GIT_IS_MISSING);
++      }
++      return Effect.logWarning("Failed to enrich optional project metadata", {
++        workspaceRoot,
++        field,
++        cause: Cause.pretty(result.cause),
++      });
++    });
+ 
+diff --git a/apps/server/src/project/gitIsMissing.test.ts b/apps/server/src/project/gitIsMissing.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..29c6f0178cffa7683164e9c0260ad146b51d1802
+--- /dev/null
++++ b/apps/server/src/project/gitIsMissing.test.ts
+@@ -0,0 +1,93 @@
++import * as NodeServices from "@effect/platform-node/NodeServices";
++import { assert, it } from "@effect/vitest";
++import * as Effect from "effect/Effect";
++import * as FileSystem from "effect/FileSystem";
++import * as Layer from "effect/Layer";
++import * as Logger from "effect/Logger";
++import * as Path from "effect/Path";
++import * as PubSub from "effect/PubSub";
++
++import * as ProcessRunner from "../processRunner.ts";
++import { GIT_IS_MISSING } from "./gitIsMissing.ts";
++import * as ProjectEnrichment from "./ProjectEnrichmentService.ts";
++import * as ProjectFaviconResolver from "./ProjectFaviconResolver.ts";
++import * as RepositoryIdentityResolver from "./RepositoryIdentityResolver.ts";
++
++/** What the log says about the folders `one` and `two`, with only `bin` to look for programs in. */
++const logOfTwoProjects = Effect.fn("gitIsMissingTest.logOfTwoProjects")(function* (
++  git: "none" | "cannot be started",
++) {
++  const fs = yield* FileSystem.FileSystem;
++  const path = yield* Path.Path;
++  const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-git-is-missing-" });
++  const bin = path.join(root, "bin");
++  yield* fs.makeDirectory(bin);
++  if (git === "cannot be started") {
++    yield* fs.writeFileString(path.join(bin, "git"), "", { mode: 0o644 });
++  }
++
++  // The real runner, so the error is the one a computer without Git gives.
++  const layerRunner = Layer.effect(
++    ProcessRunner.ProcessRunner,
++    Effect.map(ProcessRunner.ProcessRunner, (runner) =>
++      ProcessRunner.ProcessRunner.of({
++        run: (input) => runner.run({ ...input, env: { ...input.env, PATH: bin } }),
++      }),
++    ),
++  ).pipe(Layer.provide(ProcessRunner.layer));
++  const layerEnrichment = ProjectEnrichment.layer.pipe(
++    Layer.provide(
++      Layer.effect(
++        RepositoryIdentityResolver.RepositoryIdentityResolver,
++        RepositoryIdentityResolver.make(),
++      ).pipe(Layer.provide(layerRunner)),
++    ),
++    Layer.provide(
++      Layer.succeed(ProjectFaviconResolver.ProjectFaviconResolver, {
++        invalidate: () => Effect.void,
++        resolvePath: () => Effect.succeed(null),
++      }),
++    ),
++  );
++  const logged: Array<unknown> = [];
++  const logger = Logger.make(({ message }) => void logged.push(message));
++  yield* Effect.gen(function* () {
++    const service = yield* ProjectEnrichment.ProjectEnrichmentService;
++    const changes = yield* service.subscribeChanges;
++    for (const name of ["one", "two"]) {
++      const folder = path.join(root, name);
++      yield* fs.makeDirectory(folder);
++      yield* service.request(folder);
++      // Published after the line in the log.
++      yield* PubSub.take(changes);
++    }
++  }).pipe(
++    Effect.scoped,
++    Effect.provide(
++      layerEnrichment.pipe(
++        Layer.provideMerge(Logger.layer([logger], { mergeWithExisting: false })),
++      ),
++    ),
++  );
++  return logged.map((message) => JSON.stringify(message));
++});
++
++it.layer(NodeServices.layer)("a computer without Git", (it) => {
++  it.effect("says so in one line, once for all projects", () =>
++    Effect.gen(function* () {
++      const logged = yield* logOfTwoProjects("none");
++      assert.deepEqual(logged, [JSON.stringify([GIT_IS_MISSING])]);
++    }),
++  );
++
++  it.effect("still tells everything about a Git that cannot be started", () =>
++    Effect.gen(function* () {
++      const logged = yield* logOfTwoProjects("cannot be started");
++      assert.lengthOf(logged, 2);
++      for (const message of logged) {
++        assert.include(message, "Failed to enrich optional project metadata");
++        assert.include(message, "PermissionDenied");
++      }
++    }),
++  );
++});
+diff --git a/apps/server/src/project/gitIsMissing.ts b/apps/server/src/project/gitIsMissing.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..06d093ef49ff0c16d698442d4ced6cd02d4da847
+--- /dev/null
++++ b/apps/server/src/project/gitIsMissing.ts
+@@ -0,0 +1,22 @@
++import * as Exit from "effect/Exit";
++import * as Option from "effect/Option";
++import * as PlatformError from "effect/PlatformError";
++
++/** Said in the terminal in place of the error, which is a page long. */
++export const GIT_IS_MISSING =
++  "Git was not found or could not be started on this computer. New project and the view of changes do not work without it.";
++
++/**
++ * Whether a lookup failed only because no program `git` could be started: it is not there, or what
++ * its first line names is not. A missing folder is another error.
++ */
++export function isGitMissing<A, E>(result: Exit.Exit<A, E>): boolean {
++  let error: unknown = Option.getOrUndefined(Exit.findErrorOption(result));
++  while (error instanceof Error) {
++    if (PlatformError.isPlatformError(error)) {
++      return error.reason._tag === "NotFound" && error.reason.method === "spawn";
++    }
++    error = error.cause;
++  }
++  return false;
++}

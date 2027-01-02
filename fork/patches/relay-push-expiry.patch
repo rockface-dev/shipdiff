@@ -1,0 +1,235 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 18:22:23 -0600
+Subject: [PATCH] relay: Apple drops a notification that comes too late
+
+Intent: notifications went to Apple without an expiry, so Apple could keep one for up to 30 days, and a phone that was off rang for a question answered long ago. Now Apple keeps a question or an approval for an hour, because an agent stands still until it is answered, and a finished or failed turn for 15 minutes. A silent change of a lock-screen card lasts until that card is stale and a day at most, because that date follows a computer's clock, a card's silent end for eight hours, after which iOS ends the card itself.
+
+Kind: temporary. Goes when upstream's relay sends apns-expiration.
+
+Upstream: none known.
+
+Check: infra/relay/src/agentActivity/apnsHeaders.test.ts
+
+Fork-Patch: relay-push-expiry.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/infra/relay/src/agentActivity/ApnsClient.ts b/infra/relay/src/agentActivity/ApnsClient.ts
+index 03b69c06e2199f303f0de804bfe8cac4fb047942..6fcd44306ad86ba6ff5aa33a47733ebb13b22076 100644
+--- a/infra/relay/src/agentActivity/ApnsClient.ts
++++ b/infra/relay/src/agentActivity/ApnsClient.ts
+@@ -215,8 +215,9 @@ function staleDateSeconds(state: RelayAgentActivityAggregateState, nowSeconds: n
+   }
+   const expiresAtSeconds = Math.floor(aggregateExpiresAt(state) / 1_000);
+   return expiresAtSeconds > staleAt ? expiresAtSeconds : staleAt;
+ }
++export { staleDateSeconds };
+ 
+ function notificationThreadId(notification: ApnsNotificationPayload): string {
+   return notification.threadId.length > 0
+     ? `${notification.environmentId}/${notification.threadId}`
+@@ -277,13 +278,15 @@ export class ApnsClient extends Context.Service<
+     readonly sendLiveActivityRequest: (input: {
+       readonly credentials: ApnsCredentials;
+       readonly request: ApnsLiveActivityRequest;
+       readonly issuedAtUnixSeconds: number;
++      readonly headers?: Readonly<Record<string, string>>;
+     }) => Effect.Effect<ApnsDeliveryResult, ApnsError>;
+     readonly sendPushNotificationRequest: (input: {
+       readonly credentials: ApnsCredentials;
+       readonly request: ApnsPushNotificationRequest;
+       readonly issuedAtUnixSeconds: number;
++      readonly headers?: Readonly<Record<string, string>>;
+     }) => Effect.Effect<ApnsDeliveryResult, ApnsError>;
+   }
+ >()("t3code-relay/agentActivity/ApnsClient") {}
+ 
+@@ -308,8 +311,9 @@ const make = Effect.gen(function* () {
+         authorization: `bearer ${jwt}`,
+         "apns-priority": input.request.priority,
+         "apns-push-type": "liveactivity",
+         "apns-topic": `${input.credentials.bundleId}.push-type.liveactivity`,
++        ...input.headers,
+       }),
+       HttpClientRequest.bodyJson(input.request.payload),
+       Effect.flatMap(httpClient.execute),
+       withoutClientSpan,
+@@ -371,8 +375,9 @@ const make = Effect.gen(function* () {
+           authorization: `bearer ${jwt}`,
+           "apns-priority": input.request.priority,
+           "apns-push-type": "alert",
+           "apns-topic": input.credentials.bundleId,
++          ...input.headers,
+         }),
+         HttpClientRequest.bodyJson(input.request.payload),
+         Effect.flatMap(httpClient.execute),
+         withoutClientSpan,
+diff --git a/infra/relay/src/agentActivity/ApnsDeliveries.ts b/infra/relay/src/agentActivity/ApnsDeliveries.ts
+index 58e26c4b9a0bc9f3e61f94d7558e8b3623658308..10dbb81e07ab8c77ff98f5c5cffcd2e7306f337b 100644
+--- a/infra/relay/src/agentActivity/ApnsDeliveries.ts
++++ b/infra/relay/src/agentActivity/ApnsDeliveries.ts
+@@ -28,8 +28,9 @@ import {
+   sanitizeApnsNotificationPayload,
+ } from "./agentActivityPayloads.ts";
+ import { makeAggregateState, statusForPhase } from "./agentActivityAggregate.ts";
+ import * as Apns from "./ApnsClient.ts";
++import { cardHeaders, notificationHeaders } from "./apnsHeaders.ts";
+ import { servedTarget } from "./apnsTargets.ts";
+ import {
+   ApnsDeliveryJobLiveActivityAggregateMissing,
+   ApnsDeliveryJobPushNotificationMissing,
+@@ -785,8 +786,9 @@ const make = Effect.gen(function* () {
+       .sendLiveActivityRequest({
+         credentials: credentialsForTarget(config.apns, deliveryTarget),
+         request,
+         issuedAtUnixSeconds: epochSeconds,
++        headers: cardHeaders({ ...input, aggregate, alert }, epochSeconds),
+       })
+       .pipe(
+         Effect.catchTags({
+           ApnsJwtEncodingError: recoverTransportError,
+@@ -931,8 +933,9 @@ const make = Effect.gen(function* () {
+       .sendPushNotificationRequest({
+         credentials: credentialsForTarget(config.apns, deliveryTarget),
+         request,
+         issuedAtUnixSeconds: epochSeconds,
++        headers: notificationHeaders(input, epochSeconds),
+       })
+       .pipe(
+         Effect.catchTags({
+           ApnsJwtEncodingError: recoverTransportError,
+diff --git a/infra/relay/src/agentActivity/apnsHeaders.test.ts b/infra/relay/src/agentActivity/apnsHeaders.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..aa2723266d6cbc0cf98023b6962a78f8c441ba72
+--- /dev/null
++++ b/infra/relay/src/agentActivity/apnsHeaders.test.ts
+@@ -0,0 +1,76 @@
++import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import type { RelayAgentAwarenessPhase } from "@t3tools/contracts/relay";
++import { describe, expect, it } from "@effect/vitest";
++
++import { cardHeaders, notificationHeaders } from "./apnsHeaders.ts";
++
++const MINUTE = 60;
++const HOUR = 60 * MINUTE;
++const NOW = 1_800_000_000;
++const lasts = (headers: { readonly "apns-expiration": string }) =>
++  Number(headers["apns-expiration"]) - NOW;
++
++const cardOf = (...phases: ReadonlyArray<RelayAgentAwarenessPhase>) => ({
++  title: "T3 Code",
++  subtitle: "Agent work in progress",
++  activeCount: phases.length,
++  updatedAt: "2027-01-15T08:00:00.000Z",
++  activities: phases.map((phase, index) => ({
++    environmentId: EnvironmentId.make("env"),
++    threadId: ThreadId.make(`thread-${index}`),
++    projectTitle: "Project",
++    threadTitle: "Thread",
++    modelTitle: "Model",
++    phase,
++    status: "Status",
++    updatedAt: "2027-01-15T08:00:00.000Z",
++    deepLink: "/",
++  })),
++});
++
++const ALERT = { title: "Thread", body: "Input: Project" };
++
++describe("how long Apple keeps a message for a phone that is away", () => {
++  it("a question lasts an hour, a result a quarter of one", () => {
++    const notification = (phase?: RelayAgentAwarenessPhase) =>
++      lasts(notificationHeaders({ notification: { phase } }, NOW));
++    expect(notification("waiting_for_input")).toBe(HOUR);
++    expect(notification("waiting_for_approval")).toBe(HOUR);
++    expect(notification("completed")).toBe(15 * MINUTE);
++    expect(notification("failed")).toBe(15 * MINUTE);
++    expect(notification()).toBe(15 * MINUTE);
++  });
++
++  it("a card that rings lasts as long as a notification, a silent one until it is stale", () => {
++    const card = (
++      kind: "live_activity_update" | "live_activity_end",
++      alert: typeof ALERT | null,
++      aggregate: ReturnType<typeof cardOf> | null,
++    ) => lasts(cardHeaders({ kind, alert, aggregate }, NOW));
++    expect(card("live_activity_update", ALERT, cardOf("running", "waiting_for_input"))).toBe(HOUR);
++    expect(card("live_activity_end", ALERT, cardOf("completed"))).toBe(15 * MINUTE);
++    expect(card("live_activity_update", null, cardOf("running"))).toBe(10 * MINUTE);
++    expect(card("live_activity_end", null, cardOf("completed"))).toBe(8 * HOUR);
++    expect(card("live_activity_end", null, null)).toBe(8 * HOUR);
++  });
++
++  it("a computer with a wrong clock cannot make Apple refuse the date", () => {
++    const wrong = cardOf("waiting_for_input");
++    const lastsFrom = (updatedAt: string) =>
++      lasts(
++        cardHeaders(
++          {
++            kind: "live_activity_update",
++            alert: null,
++            aggregate: {
++              ...wrong,
++              activities: wrong.activities.map((row) => ({ ...row, updatedAt })),
++            },
++          },
++          NOW,
++        ),
++      );
++    expect(lastsFrom("9999-12-31T23:59:59.000Z")).toBe(24 * HOUR);
++    expect(lastsFrom("1970-01-01T00:00:00.000Z")).toBe(10 * MINUTE);
++  });
++});
+diff --git a/infra/relay/src/agentActivity/apnsHeaders.ts b/infra/relay/src/agentActivity/apnsHeaders.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..d7aff29c774f75e0bee24c189d9258eace5bd647
+--- /dev/null
++++ b/infra/relay/src/agentActivity/apnsHeaders.ts
+@@ -0,0 +1,47 @@
++import type {
++  RelayAgentActivityAggregateState,
++  RelayAgentAwarenessPhase,
++} from "@t3tools/contracts/relay";
++
++import { staleDateSeconds } from "./ApnsClient.ts";
++
++// How long Apple may keep a message for a phone it cannot reach. Without a date it is up to 30 days,
++// and a phone that was off then rings for something long over.
++// An agent stands still until its question is answered, so a flight mode must not lose it.
++const QUESTION_SECONDS = 60 * 60;
++// Nobody waits for these, and the relay itself calls them old after two minutes.
++const RESULT_SECONDS = 15 * 60;
++// iOS ends every Live Activity by itself after eight hours.
++const CARD_LIFETIME_SECONDS = 8 * 60 * 60;
++// A stale date follows the clock of a computer. Apple refuses a date it cannot use, as our mistake.
++const LONGEST_SECONDS = 24 * 60 * 60;
++
++const isQuestion = (phase: RelayAgentAwarenessPhase | undefined): boolean =>
++  phase === "waiting_for_input" || phase === "waiting_for_approval";
++
++const ringsFor = (question: boolean): number => (question ? QUESTION_SECONDS : RESULT_SECONDS);
++
++export function notificationHeaders(
++  job: { readonly notification: { readonly phase?: RelayAgentAwarenessPhase | undefined } },
++  nowSeconds: number,
++) {
++  const until = nowSeconds + ringsFor(isQuestion(job.notification.phase));
++  return { "apns-expiration": String(until) };
++}
++
++export function cardHeaders(
++  job: {
++    readonly kind: "live_activity_update" | "live_activity_end";
++    readonly aggregate: RelayAgentActivityAggregateState | null;
++    readonly alert: unknown;
++  },
++  nowSeconds: number,
++) {
++  const { aggregate } = job;
++  const until = job.alert
++    ? nowSeconds + ringsFor(aggregate?.activities.some((row) => isQuestion(row.phase)) === true)
++    : job.kind === "live_activity_end" || aggregate === null
++      ? nowSeconds + CARD_LIFETIME_SECONDS
++      : Math.min(staleDateSeconds(aggregate, nowSeconds), nowSeconds + LONGEST_SECONDS);
++  return { "apns-expiration": String(until) };
++}

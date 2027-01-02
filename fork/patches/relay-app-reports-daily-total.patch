@@ -1,0 +1,329 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 00:00:09 -0600
+Subject: [PATCH] relay: reports from the app have a total for the day
+
+Intent: the app reports crashes and measurements to the relay without a sign-in, because it also has to before one, and the relay hands them on to the log store. The limits were per internet address and per call, so the amount for a day, and its cost, had no upper bound. Now the relay hands on at most 1 GB in a UTC day for everybody together, room for about 20,000 phones. One Durable Object counts, before anything is sent, what the log store counts: the body as it leaves the relay, plus 1 KiB for the rest of the request. Over the total the relay answers 429, and 503 while it cannot ask for the total, so nothing goes out uncounted; the app keeps its reports on both and sends them later. Each refused call says so in its record (outcome daily_total_reached), which an alarm can read. A call may be 256 KiB instead of 2 MiB: the app's largest batch of measurements is about 160 KB, and it halves a batch that is too large.
+
+Kind: temporary. Goes when upstream's relay has a total for these reports.
+
+Upstream: none known.
+
+Check: infra/relay/src/mobileTelemetry/DailyTotal.test.ts, infra/relay/stories/MobileTelemetryTotal.story.ts. The first deploy adds the Durable Object class MobileTelemetryDailyTotalObject and removes nothing.
+
+Fork-Patch: relay-app-reports-daily-total.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/infra/relay/src/mobileTelemetry/DailyTotal.test.ts b/infra/relay/src/mobileTelemetry/DailyTotal.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..805cf7f935143e57922e4726f09e29aed751e9c3
+--- /dev/null
++++ b/infra/relay/src/mobileTelemetry/DailyTotal.test.ts
+@@ -0,0 +1,46 @@
++import { describe, expect, it } from "@effect/vitest";
++import * as Effect from "effect/Effect";
++import * as Fiber from "effect/Fiber";
++import * as TestClock from "effect/testing/TestClock";
++
++import * as DailyTotal from "./DailyTotal.ts";
++
++const NOON = Date.parse("2026-11-24T12:00:00.000Z");
++const HOUR = 3_600_000;
++
++const makeStorage = (): DailyTotal.TotalStorage => {
++  const kept = new Map<string, unknown>();
++  return { get: (key) => kept.get(key), put: (key, value) => void kept.set(key, value) };
++};
++
++describe("DailyTotal", () => {
++  it("lets exactly the day's total through", () => {
++    const storage = makeStorage();
++    expect(DailyTotal.spend(storage, DailyTotal.DAILY_TOTAL_BYTES - 10, NOON)).toBe("taken");
++    expect(DailyTotal.spend(storage, 11, NOON)).toBe("refused");
++    // A refused call takes nothing, so what still fits goes through.
++    expect(DailyTotal.spend(storage, 10, NOON)).toBe("taken");
++    expect(DailyTotal.spend(storage, 1, NOON)).toBe("refused");
++  });
++
++  it("starts again with the next UTC day, and not when the clock runs behind", () => {
++    const storage = makeStorage();
++    DailyTotal.spend(storage, DailyTotal.DAILY_TOTAL_BYTES, NOON);
++    expect(DailyTotal.spend(storage, 1, NOON + 11 * HOUR)).toBe("refused");
++    expect(DailyTotal.spend(storage, 1, NOON - 24 * HOUR)).toBe("refused");
++    expect(DailyTotal.spend(storage, DailyTotal.DAILY_TOTAL_BYTES, NOON + 12 * HOUR)).toBe("taken");
++    expect(DailyTotal.spend(storage, 1, NOON + 12 * HOUR)).toBe("refused");
++  });
++
++  it.effect("lets nothing through while the total cannot be asked", () =>
++    Effect.gen(function* () {
++      const failed = yield* DailyTotal.refusal({ spend: () => Effect.die("overloaded") }, 1);
++      expect(failed?.status).toBe(503);
++      const silent = yield* DailyTotal.refusal({ spend: () => Effect.never }, 1).pipe(
++        Effect.forkChild,
++      );
++      yield* TestClock.adjust("1 second");
++      expect((yield* Fiber.join(silent))?.status).toBe(503);
++    }),
++  );
++});
+diff --git a/infra/relay/src/mobileTelemetry/DailyTotal.ts b/infra/relay/src/mobileTelemetry/DailyTotal.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..1d40bcc87839da46577a768d525eb1cb0a61f136
+--- /dev/null
++++ b/infra/relay/src/mobileTelemetry/DailyTotal.ts
+@@ -0,0 +1,65 @@
++import * as Context from "effect/Context";
++import * as DateTime from "effect/DateTime";
++import * as Effect from "effect/Effect";
++
++/**
++ * What the relay hands on in one UTC day, for all apps together. An app's day is about 50 KB, so
++ * this is room for some 20,000 of them.
++ */
++export const DAILY_TOTAL_BYTES = 1_000_000_000;
++/** The receiver counts the whole request, so each one also counts for its address and headers. */
++export const REQUEST_OVERHEAD_BYTES = 1024;
++
++export type Spent = "taken" | "refused";
++
++interface Total {
++  readonly day: string;
++  readonly used: number;
++}
++
++/** A Durable Object's synchronous storage: no other call comes between the read and the write. */
++export interface TotalStorage {
++  readonly get: (key: string) => unknown;
++  readonly put: (key: string, value: Total) => void;
++}
++
++const KEY = "total";
++
++/** Takes `bytes` from the day's total: all of them, or none when they do not fit. */
++export const spend = (storage: TotalStorage, bytes: number, now: number): Spent => {
++  const kept = (storage.get(KEY) as Total | undefined) ?? { day: "", used: 0 };
++  const today = DateTime.formatIsoDateUtc(DateTime.makeUnsafe(now));
++  // A clock that runs behind must not open a fresh day.
++  const total = today > kept.day ? { day: today, used: 0 } : kept;
++  if (total.used + bytes > DAILY_TOTAL_BYTES) return "refused";
++  storage.put(KEY, { day: total.day, used: total.used + bytes });
++  return "taken";
++};
++
++export class MobileTelemetryDailyTotal extends Context.Service<
++  MobileTelemetryDailyTotal,
++  { readonly spend: (bytes: number) => Effect.Effect<Spent> }
++>()("t3code-relay/mobileTelemetry/DailyTotal/MobileTelemetryDailyTotal") {}
++
++/**
++ * Why a body of this size may not go out now, or undefined when it may. Never fails open: without
++ * an answer nothing goes out. The app keeps what gets 429 or 503 and sends it later.
++ */
++export const refusal = Effect.fnUntraced(function* (
++  dailyTotal: MobileTelemetryDailyTotal["Service"],
++  bodyBytes: number,
++) {
++  const spent = yield* dailyTotal.spend(bodyBytes + REQUEST_OVERHEAD_BYTES).pipe(
++    Effect.timeout("1 second"),
++    Effect.catchCause((cause) =>
++      Effect.logWarning("Mobile telemetry daily total unavailable", { cause }).pipe(
++        Effect.as("unavailable" as const),
++      ),
++    ),
++  );
++  if (spent === "taken") return undefined;
++  if (spent === "unavailable") {
++    return { status: 503, error: "daily_total_unavailable", retryAfter: "60" };
++  }
++  return { status: 429, error: "daily_total_reached", retryAfter: "3600" };
++});
+diff --git a/infra/relay/src/mobileTelemetry/DailyTotalObject.ts b/infra/relay/src/mobileTelemetry/DailyTotalObject.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..dfb1a27342bcfa962e1c849d60b1b3ed3637d832
+--- /dev/null
++++ b/infra/relay/src/mobileTelemetry/DailyTotalObject.ts
+@@ -0,0 +1,28 @@
++import type * as Alchemy from "alchemy";
++import * as Cloudflare from "@alchemy.run/cloudflare";
++import * as Clock from "effect/Clock";
++import * as Effect from "effect/Effect";
++
++import * as DailyTotal from "./DailyTotal.ts";
++
++/** One object counts for every Cloudflare location; a rate limiter counts in each one apart. */
++export class MobileTelemetryDailyTotalObject extends Cloudflare.DurableObject<
++  MobileTelemetryDailyTotalObject,
++  {
++    readonly spend: (
++      bytes: number,
++    ) => Effect.Effect<DailyTotal.Spent, never, Alchemy.RuntimeContext>;
++  }
++>()("MobileTelemetryDailyTotalObject") {}
++
++export const layer = MobileTelemetryDailyTotalObject.make(
++  Effect.gen(function* () {
++    const state = yield* Cloudflare.DurableObjectState;
++    // Only the per-object inner Effect may access storage.
++    return Effect.succeed({
++      spend: Effect.fnUntraced(function* (bytes: number) {
++        return DailyTotal.spend(state.storage.kv, bytes, yield* Clock.currentTimeMillis);
++      }),
++    });
++  }),
++);
+diff --git a/infra/relay/src/mobileTelemetry/MobileTelemetry.ts b/infra/relay/src/mobileTelemetry/MobileTelemetry.ts
+index a71af4f35368cd70fd2cfedd674e1823e0ee71d3..d99bf6d52dc1d76632637488df90154d974eef74 100644
+--- a/infra/relay/src/mobileTelemetry/MobileTelemetry.ts
++++ b/infra/relay/src/mobileTelemetry/MobileTelemetry.ts
+@@ -19,2 +19,3 @@ import { RelayApi, type RelayMobileTelemetrySignal } from "@t3tools/contracts/re
+ 
++import * as DailyTotal from "./DailyTotal.ts";
+ import {
+@@ -28,4 +29,7 @@ import { decodeSourceMap, type CompactSourceMap } from "./sourceMap.ts";
+ 
+-/** Observe splits batches the endpoint answers 413 for, so this only bounds one request. */
+-export const MOBILE_TELEMETRY_MAX_BODY_BYTES = 2 * 1024 * 1024;
++/**
++ * Observe splits batches the endpoint answers 413 for, so this only bounds one request. Its largest
++ * batch of measurements is about 160 KB, a crash with the longest stack it keeps about 70 KB.
++ */
++export const MOBILE_TELEMETRY_MAX_BODY_BYTES = 256 * 1024;
+ /** Per client IP. An app flushes a few batches per launch and background. */
+@@ -194,2 +198,3 @@ const make = Effect.gen(function* () {
+   const rateLimiter = yield* MobileTelemetryRateLimiter;
++  const dailyTotal = yield* DailyTotal.MobileTelemetryDailyTotal;
+   const sourceMaps = yield* SourceMaps;
+@@ -302,2 +307,8 @@ const make = Effect.gen(function* () {
+ 
++    const refusal = yield* DailyTotal.refusal(dailyTotal, body.length);
++    if (refusal !== undefined) {
++      yield* outcome(refusal.error);
++      return errorResponse(refusal.status, refusal.error, { "retry-after": refusal.retryAfter });
++    }
++
+     const upstream = yield* forward(settings.destinations[signal], body).pipe(Effect.result);
+diff --git a/infra/relay/src/worker.ts b/infra/relay/src/worker.ts
+index 6f81cb9cee855e02c40f6aecae505c9c695b6d04..e07cdaf7d8114dd9e6b0d8e091ed9b7a90782d46 100644
+--- a/infra/relay/src/worker.ts
++++ b/infra/relay/src/worker.ts
+@@ -35,2 +35,4 @@ import * as HookInbox from "./hooks/HookInbox.ts";
+ import * as HookInboxObject from "./hooks/HookInboxObject.ts";
++import * as DailyTotal from "./mobileTelemetry/DailyTotal.ts";
++import * as DailyTotalObject from "./mobileTelemetry/DailyTotalObject.ts";
+ import * as MobileTelemetry from "./mobileTelemetry/MobileTelemetry.ts";
+@@ -187,2 +189,3 @@ export const layer = Api.make(
+     const hookInboxes = yield* HookInboxObject.HookInboxObject;
++    const mobileTelemetryDailyTotal = yield* DailyTotalObject.MobileTelemetryDailyTotalObject;
+     const mobileTelemetryRateLimit = yield* Cloudflare.RateLimit("MOBILE_TELEMETRY_RATE_LIMIT", {
+@@ -454,2 +457,10 @@ export const layer = Api.make(
+           }),
++          Layer.succeed(DailyTotal.MobileTelemetryDailyTotal, {
++            spend: Effect.fnUntraced(
++              function* (bytes: number) {
++                return yield* mobileTelemetryDailyTotal.getByName("all").spend(bytes);
++              },
++              Effect.provideService(Alchemy.RuntimeContext, alchemyRuntimeContext),
++            ),
++          }),
+           Layer.succeed(MobileTelemetry.SourceMaps, mobileSourceMapLookups),
+@@ -589,2 +600,3 @@ export const layer = Api.make(
+         Layer.provideMerge(HookInboxObject.layer),
++        Layer.provideMerge(DailyTotalObject.layer),
+         // Disable the duplicate runtime span; ours applies route/header/token redaction and rejects sender traceparent.
+diff --git a/infra/relay/stories/MobileTelemetryTotal.story.ts b/infra/relay/stories/MobileTelemetryTotal.story.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..6fce89fac12e3143bee671a575630072938ce2f3
+--- /dev/null
++++ b/infra/relay/stories/MobileTelemetryTotal.story.ts
+@@ -0,0 +1,59 @@
++import { describe, expect, it } from "@effect/vitest";
++import * as Effect from "effect/Effect";
++
++import * as DailyTotal from "../src/mobileTelemetry/DailyTotal.ts";
++import * as Story from "../testkit/story/Story.ts";
++
++const PROJECT_ID = "d763fcb8-d37c-41ea-a773-b54a0ab4a454";
++const REPORT = { resourceMetrics: [] };
++const send = Story.Telemetry.send(PROJECT_ID, "metrics", REPORT);
++const COST = JSON.stringify(REPORT).length + DailyTotal.REQUEST_OVERHEAD_BYTES;
++
++describe("Spec: the total of app reports in a day", () => {
++  it.effect("is counted for all apps together and refuses the rest", () =>
++    Story.make({ name: "telemetry-total", recordSpans: true })(
++      Story.do("leave room for one report", ({ ctx }) =>
++        Effect.sync(() => {
++          const filler = DailyTotal.DAILY_TOTAL_BYTES - COST;
++          expect(DailyTotal.spend(ctx.dailyTotal.storage, filler, Story.DEFAULT_START_TIME)).toBe(
++            "taken",
++          );
++        }),
++      ),
++      send,
++      Story.ok(),
++      Story.expect("the report went out", ({ ctx }) => {
++        expect(ctx.http.axiomRequests).toHaveLength(1);
++      }),
++      send,
++      Story.status(429),
++      Story.Telemetry.send(PROJECT_ID, "logs", REPORT, { ip: "203.0.113.8" }),
++      Story.status(429),
++      Story.expect("nothing more went out, and each refused call says why", ({ ctx }) => {
++        expect(ctx.http.axiomRequests).toHaveLength(1);
++        const refused = ctx.spans.filter(
++          (span) => span.attributes.get("relay.mobile_telemetry.outcome") === "daily_total_reached",
++        );
++        expect(refused).toHaveLength(2);
++      }),
++      Story.advance("1 day"),
++      send,
++      Story.ok(),
++    ),
++  );
++
++  it.effect("sends nothing on while the total cannot be asked", () =>
++    Story.make({ name: "telemetry-total-unavailable" })(
++      Story.do("the total does not answer", ({ ctx }) =>
++        Effect.sync(() => {
++          ctx.dailyTotal.spend = () => Effect.die("overloaded");
++        }),
++      ),
++      send,
++      Story.status(503),
++      Story.expect("nothing went out", ({ ctx }) => {
++        expect(ctx.http.axiomRequests).toEqual([]);
++      }),
++    ),
++  );
++});
+diff --git a/infra/relay/testkit/story/Boundaries.ts b/infra/relay/testkit/story/Boundaries.ts
+index c093dd67d573c84cccc96b51dcd9ccf80ef2e062..14f2cbab454cf872a097824cd0ed3c684021c456 100644
+--- a/infra/relay/testkit/story/Boundaries.ts
++++ b/infra/relay/testkit/story/Boundaries.ts
+@@ -59,2 +59,3 @@ import * as CloudMintSigner from "../../src/auth/CloudMintSigner.ts";
+ import { refreshDeliveryProof } from "../../src/hooks/deliveryProof.ts";
++import * as DailyTotal from "../../src/mobileTelemetry/DailyTotal.ts";
+ import * as MobileTelemetry from "../../src/mobileTelemetry/MobileTelemetry.ts";
+@@ -956,2 +957,13 @@ export const makeRelayTestContext = Effect.fn("RelayStory.makeContext")(function
+   const sourceMaps = new Map<string, string>();
++  const keptTotal = new Map<string, unknown>();
++  const totalStorage: DailyTotal.TotalStorage = {
++    get: (key) => keptTotal.get(key),
++    put: (key, value) => void keptTotal.set(key, value),
++  };
++  const dailyTotal = {
++    storage: totalStorage,
++    /** What the Durable Object answers; a story can replace it. */
++    spend: (bytes: number): Effect.Effect<DailyTotal.Spent> =>
++      Effect.map(Clock.currentTimeMillis, (now) => DailyTotal.spend(totalStorage, bytes, now)),
++  };
+   const rateLimits = {
+@@ -1050,2 +1062,5 @@ export const makeRelayTestContext = Effect.fn("RelayStory.makeContext")(function
+         }),
++        Layer.succeed(DailyTotal.MobileTelemetryDailyTotal, {
++          spend: (bytes) => Effect.suspend(() => dailyTotal.spend(bytes)),
++        }),
+         MobileTelemetry.layerSourceMaps.pipe(
+@@ -1214,2 +1229,3 @@ export const makeRelayTestContext = Effect.fn("RelayStory.makeContext")(function
+     rateLimits,
++    dailyTotal,
+     spans,

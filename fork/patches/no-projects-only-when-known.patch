@@ -1,0 +1,173 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 21:38:14 -0600
+Subject: [PATCH] web: the sidebar says "No projects yet" only once the list
+ has come
+
+Intent: At each opening the sidebar said "No projects yet" with a button to add one, for a second or longer on a slow computer, to people who have projects. It looked as if they were gone. The words now wait until every connected computer has sent its list, or cannot be reached; until then the place stays empty. Once known it stays known: another computer that is off is tried again and again, and the words do not come and go with it. It is the same question that the start page already asks.
+
+Kind: temporary. Goes when upstream's sidebar waits for the list.
+
+Upstream: none known.
+
+Check: apps/web/src/components/emptyProjectList.browser.test.tsx
+Fork-Patch: no-projects-only-when-known.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/components/Sidebar.tsx b/apps/web/src/components/Sidebar.tsx
+index 2f5ec3b881afdebb249fe5be2390d4026c14e104..229f7ffdac418a503cfaf83a06d0b7055f5e758e 100644
+--- a/apps/web/src/components/Sidebar.tsx
++++ b/apps/web/src/components/Sidebar.tsx
+@@ -196,2 +196,3 @@ import { deriveProviderEntriesByEnvironment } from "../providerInstances";
+ import { primaryServerKeybindingsAtom } from "../state/server";
++import { useProjectListKnown } from "../state/projectListKnown";
+ import { environmentProjects, projectIconFallbacksByKeyAtom } from "../state/projects";
+@@ -2696,2 +2697,4 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+   const hasProjectFolders = projectFolders !== null && projectFolders.length > 0;
++  // Until the list has come, no project only means that nobody has said which there are.
++  const projectListKnown = useProjectListKnown();
+   // Subscribe to draft content only when an otherwise empty sidebar could toggle its empty state.
+@@ -2699,2 +2702,3 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+     showThreadList &&
++    (projects.length > 0 || projectListKnown) &&
+     draftIds.length === 0 &&
+diff --git a/apps/web/src/components/emptyProjectList.browser.test.tsx b/apps/web/src/components/emptyProjectList.browser.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..f928c464a9d09f2b9d7b396a137e09a3e4bb3800
+--- /dev/null
++++ b/apps/web/src/components/emptyProjectList.browser.test.tsx
+@@ -0,0 +1,114 @@
++import {
++  BearerConnectionCredential,
++  BearerConnectionProfile,
++  BearerConnectionRegistration,
++  BearerConnectionTarget,
++} from "@t3tools/client-runtime/connection";
++import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
++import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
++import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
++import type * as Context from "effect/Context";
++import * as Effect from "effect/Effect";
++import * as Stream from "effect/Stream";
++import { expect, it, vi } from "vite-plus/test";
++import { page } from "vite-plus/test/browser";
++
++import "~/index.css";
++import { environmentCatalog } from "~/connection/catalog";
++import { appAtomRegistry } from "~/rpc/atomRegistry";
++import { allEnvironmentShellsBootstrappedAtom } from "~/state/shell";
++import { answerRpc, installFakeEnvironment, type FakeDriver } from "../../test/fakeEnvironment";
++import { openApp } from "../../test/openApp";
++
++const studio = vi.hoisted(() => ({
++  environmentId: "environment-studio",
++  on: Promise.withResolvers<void>(),
++}));
++
++// The socket is the only fake layer, as in upstream's own tests of the whole app.
++// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- the fake environment is reached only so.
++vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (importOriginal) => {
++  const [actual, { fakeDriver }, Layer] = await Promise.all([
++    importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
++    import("../../test/fakeEnvironment"),
++    import("effect/Layer"),
++  ]);
++  const connect: FakeDriver["connect"] = (entry) =>
++    entry.target.environmentId === studio.environmentId
++      ? Effect.andThen(
++          Effect.promise(() => studio.on.promise),
++          fakeDriver.connect(entry),
++        )
++      : fakeDriver.connect(entry);
++  return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, { ...fakeDriver, connect }) };
++});
++
++it("says that there are no projects only once the list has come", async () => {
++  using _environment = installFakeEnvironment([]);
++  const list = Promise.withResolvers<void>();
++  const asked = Promise.withResolvers<void>();
++  using _list = answerRpc(ORCHESTRATION_V2_WS_METHODS.subscribeShell, () => {
++    asked.resolve();
++    return Stream.fromEffect(Effect.promise(() => list.promise)).pipe(
++      Stream.flatMap(() =>
++        Stream.concat(
++          Stream.make(
++            {
++              kind: "snapshot",
++              snapshot: {
++                schemaVersion: 1,
++                snapshotSequence: 1,
++                projects: [],
++                threads: [],
++                archivedThreads: [],
++              },
++            },
++            { kind: "synchronized" },
++          ),
++          Stream.never,
++        ),
++      ),
++    );
++  });
++  // Wide enough for the sidebar.
++  await page.viewport(1400, 900);
++  await using _app = await openApp("/");
++  await asked.promise;
++  await expect.element(page.getByRole("link", { name: "T3 Code home" })).toBeVisible();
++  expect(page.getByText("No projects yet").query()).toBeNull();
++
++  list.resolve();
++  const words = page.getByText("No projects yet");
++  await expect.element(words.first()).toBeVisible();
++
++  // Known once, known for good: another computer that is tried takes nothing away.
++  let gone = false;
++  const watch = new MutationObserver(() => {
++    gone ||= words.query() === null;
++  });
++  watch.observe(document.body, { childList: true, subtree: true });
++  const known = () => appAtomRegistry.get(allEnvironmentShellsBootstrappedAtom);
++  const environmentId = EnvironmentId.make(studio.environmentId);
++  const [label, connectionId] = ["studio", "bearer:studio"];
++  await runAtomCommand(
++    appAtomRegistry,
++    environmentCatalog.register,
++    new BearerConnectionRegistration({
++      target: new BearerConnectionTarget({ environmentId, label, connectionId }),
++      profile: new BearerConnectionProfile({
++        connectionId,
++        environmentId,
++        label,
++        httpBaseUrl: "http://studio.test",
++        wsBaseUrl: "ws://studio.test",
++      }),
++      credential: new BearerConnectionCredential({ token: "token" }),
++    }),
++  );
++  await vi.waitFor(() => expect(known()).toBe(false));
++  studio.on.resolve();
++  await vi.waitFor(() => expect(known()).toBe(true), { timeout: 5_000 });
++  watch.disconnect();
++  expect(gone).toBe(false);
++  await expect.element(words.first()).toBeVisible();
++});
+diff --git a/apps/web/src/state/projectListKnown.ts b/apps/web/src/state/projectListKnown.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..9121f39ac0c193368dd39a229efee28d50b5b42e
+--- /dev/null
++++ b/apps/web/src/state/projectListKnown.ts
+@@ -0,0 +1,14 @@
++import { useAtomValue } from "@effect/atom-react";
++import * as Option from "effect/Option";
++import * as Atom from "effect/reactivity/Atom";
++
++import { allEnvironmentShellsBootstrappedAtom } from "./shell";
++
++/** Stays true for the page: a computer that is off is tried again and again, and each try asks anew. */
++const projectListKnownAtom = Atom.make(
++  (get): boolean =>
++    Option.getOrElse(get.self<boolean>(), () => false) || get(allEnvironmentShellsBootstrappedAtom),
++).pipe(Atom.keepAlive, Atom.withLabel("web-project-list-known"));
++
++/** Whether an empty list of projects means that there are none. */
++export const useProjectListKnown = (): boolean => useAtomValue(projectListKnownAtom);
