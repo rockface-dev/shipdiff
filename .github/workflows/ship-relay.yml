@@ -1,0 +1,204 @@
+# Deploys the relay (infra/relay) from the newest commit of master: "Deploying the relay on GitHub" in fork/README.md.
+# It starts by hand only. Its log is public, so no step prints what a tool said.
+name: Ship relay
+# Whoever starts a run finds it by this title.
+run-name: relay ${{ inputs.mode }} ${{ inputs.commit }} ${{ inputs.request }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: What to do
+        type: choice
+        options: [plan, deploy, state-list]
+        required: true
+      commit:
+        description: The full id of the commit. It must be the newest of master
+        type: string
+        required: true
+      request:
+        description: 16 hex digits made for this start
+        type: string
+        required: true
+      asked:
+        description: The time now, as "date +%s" prints it. The run refuses when it begins more than 70 minutes later
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+# No job may restore or save a cache: nothing that an earlier run left gets near the keys.
+cache-mode: none
+
+# One after the other. None ends another, also not one that still waits.
+concurrency:
+  group: ship-relay
+  cancel-in-progress: false
+  queue: max
+
+env:
+  MODE: ${{ inputs.mode }}
+  COMMIT: ${{ inputs.commit }}
+  REQUEST: ${{ inputs.request }}
+  ASKED: ${{ inputs.asked }}
+
+jobs:
+  # Other people's packages are fetched and run here, and here is nothing to take.
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      sha256: ${{ steps.pack.outputs.sha256 }}
+      install_s: ${{ steps.pack.outputs.install_s }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+      - name: The request
+        run: exec bash fork/relay/steps.sh begin
+      - name: The image
+        run: exec bash fork/relay/steps.sh image
+      - name: The relay's packages
+        run: exec bash fork/relay/steps.sh install
+      - name: Pack the tree
+        id: pack
+        run: exec bash fork/relay/steps.sh pack
+      - name: Hand the tree on
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: relay-tree
+          path: ${{ runner.temp }}/ship-relay/tar/relay-tree.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      # Only now does code of the tree run. What the next job takes has left this machine.
+      - name: The relay's tests
+        run: exec bash fork/relay/steps.sh test
+      - name: Encrypt the log
+        if: failure()
+        run: exec bash fork/relay/steps.sh seal
+      - name: Keep the log for a day
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: relay-log
+          path: ${{ runner.temp }}/ship-relay/relay-log.cms
+          if-no-files-found: error
+          retention-days: 1
+
+  deploy:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    environment: ship-relay
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: fork
+      # Of a secret this step learns whether there is one.
+      - name: The request and the settings
+        run: exec bash fork/relay/steps.sh begin settings
+        env:
+          HAVE_CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+          HAVE_PLANETSCALE_API_TOKEN_ID: ${{ secrets.PLANETSCALE_API_TOKEN_ID != '' }}
+          HAVE_PLANETSCALE_API_TOKEN: ${{ secrets.PLANETSCALE_API_TOKEN != '' }}
+          HAVE_AXIOM_TOKEN: ${{ secrets.AXIOM_TOKEN != '' }}
+          HAVE_CLERK_SECRET_KEY: ${{ secrets.CLERK_SECRET_KEY != '' }}
+          HAVE_CLERK_WEBHOOK_SIGNING_SECRET: ${{ secrets.CLERK_WEBHOOK_SIGNING_SECRET != '' }}
+          HAVE_APNS_PRIVATE_KEY: ${{ secrets.APNS_PRIVATE_KEY != '' }}
+          HAVE_RELAY_PG_HOST: ${{ secrets.RELAY_PG_HOST != '' }}
+          HAVE_STATE_STORE_HOST: ${{ secrets.STATE_STORE_HOST != '' }}
+          PLANETSCALE_ORGANIZATION: ${{ vars.PLANETSCALE_ORGANIZATION }}
+          CLERK_PUBLISHABLE_KEY: ${{ vars.CLERK_PUBLISHABLE_KEY }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          AXIOM_ORG_ID: ${{ vars.AXIOM_ORG_ID }}
+          RELAY_API_ZONE_NAME: ${{ vars.RELAY_API_ZONE_NAME }}
+          RELAY_TUNNEL_ZONE_NAME: ${{ vars.RELAY_TUNNEL_ZONE_NAME }}
+          CLERK_JWT_AUDIENCE: ${{ vars.CLERK_JWT_AUDIENCE }}
+          APNS_ENABLED: ${{ vars.APNS_ENABLED }}
+          APNS_ENVIRONMENT: ${{ vars.APNS_ENVIRONMENT }}
+          APNS_TEAM_ID: ${{ vars.APNS_TEAM_ID }}
+          APNS_KEY_ID: ${{ vars.APNS_KEY_ID }}
+          APNS_BUNDLE_ID: ${{ vars.APNS_BUNDLE_ID }}
+          RELAY_ALERT_NOTIFIER_ID: ${{ vars.RELAY_ALERT_NOTIFIER_ID }}
+          RELAY_WARNING_NOTIFIER_ID: ${{ vars.RELAY_WARNING_NOTIFIER_ID }}
+          RELAY_TUNNEL_CLEANUP_MODE: ${{ vars.RELAY_TUNNEL_CLEANUP_MODE }}
+          RELAY_LEGACY_TUNNEL_CLEANUP_MODE: ${{ vars.RELAY_LEGACY_TUNNEL_CLEANUP_MODE }}
+          CI: ${{ vars.CI }}
+          ALCHEMY_TELEMETRY_DISABLED: ${{ vars.ALCHEMY_TELEMETRY_DISABLED }}
+          DO_NOT_TRACK: ${{ vars.DO_NOT_TRACK }}
+      - name: Fetch the tree
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: relay-tree
+          path: ${{ runner.temp }}/ship-relay/tar
+      - name: Check and unpack the tree
+        run: exec bash fork/relay/steps.sh unpack
+        env:
+          TREE_SHA256: ${{ needs.prepare.outputs.sha256 }}
+      - name: The image
+        run: exec bash fork/relay/steps.sh image
+      # The one step with the keys.
+      - name: Alchemy
+        run: exec bash fork/relay/steps.sh alchemy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          PLANETSCALE_API_TOKEN_ID: ${{ secrets.PLANETSCALE_API_TOKEN_ID }}
+          PLANETSCALE_API_TOKEN: ${{ secrets.PLANETSCALE_API_TOKEN }}
+          AXIOM_TOKEN: ${{ secrets.AXIOM_TOKEN }}
+          CLERK_SECRET_KEY: ${{ secrets.CLERK_SECRET_KEY }}
+          CLERK_WEBHOOK_SIGNING_SECRET: ${{ secrets.CLERK_WEBHOOK_SIGNING_SECRET }}
+          APNS_PRIVATE_KEY: ${{ secrets.APNS_PRIVATE_KEY }}
+          RELAY_PG_HOST: ${{ secrets.RELAY_PG_HOST }}
+          STATE_STORE_HOST: ${{ secrets.STATE_STORE_HOST }}
+          PLANETSCALE_ORGANIZATION: ${{ vars.PLANETSCALE_ORGANIZATION }}
+          CLERK_PUBLISHABLE_KEY: ${{ vars.CLERK_PUBLISHABLE_KEY }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          AXIOM_ORG_ID: ${{ vars.AXIOM_ORG_ID }}
+          RELAY_API_ZONE_NAME: ${{ vars.RELAY_API_ZONE_NAME }}
+          RELAY_TUNNEL_ZONE_NAME: ${{ vars.RELAY_TUNNEL_ZONE_NAME }}
+          CLERK_JWT_AUDIENCE: ${{ vars.CLERK_JWT_AUDIENCE }}
+          APNS_ENABLED: ${{ vars.APNS_ENABLED }}
+          APNS_ENVIRONMENT: ${{ vars.APNS_ENVIRONMENT }}
+          APNS_TEAM_ID: ${{ vars.APNS_TEAM_ID }}
+          APNS_KEY_ID: ${{ vars.APNS_KEY_ID }}
+          APNS_BUNDLE_ID: ${{ vars.APNS_BUNDLE_ID }}
+          RELAY_ALERT_NOTIFIER_ID: ${{ vars.RELAY_ALERT_NOTIFIER_ID }}
+          RELAY_WARNING_NOTIFIER_ID: ${{ vars.RELAY_WARNING_NOTIFIER_ID }}
+          RELAY_TUNNEL_CLEANUP_MODE: ${{ vars.RELAY_TUNNEL_CLEANUP_MODE }}
+          RELAY_LEGACY_TUNNEL_CLEANUP_MODE: ${{ vars.RELAY_LEGACY_TUNNEL_CLEANUP_MODE }}
+          CI: ${{ vars.CI }}
+          ALCHEMY_TELEMETRY_DISABLED: ${{ vars.ALCHEMY_TELEMETRY_DISABLED }}
+          DO_NOT_TRACK: ${{ vars.DO_NOT_TRACK }}
+      - name: The result
+        if: always()
+        run: exec bash fork/relay/steps.sh result
+        env:
+          INSTALL_S: ${{ needs.prepare.outputs.install_s }}
+      - name: Keep the result for a day
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: relay-result
+          path: ${{ runner.temp }}/ship-relay/result.json
+          if-no-files-found: error
+          retention-days: 1
+      - name: Encrypt the log
+        if: always()
+        run: exec bash fork/relay/steps.sh seal
+      - name: Keep the log for a day
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: relay-log
+          path: ${{ runner.temp }}/ship-relay/relay-log.cms
+          if-no-files-found: error
+          retention-days: 1
