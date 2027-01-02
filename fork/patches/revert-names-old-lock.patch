@@ -1,0 +1,212 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 20:12:16 -0600
+Subject: [PATCH] server: a rewind that meets a left-over Git lock says which
+ file it is
+
+Intent: Git keeps a lock file while it writes its list of files. When the server or any Git program is stopped in that moment, such as in the middle of "Revert files too", the file stays, and every later rewind answered "Git's index is locked. Wait for other Git operations to finish, then try again." Waiting never helps then, and nothing said what does. Now a lock that is more than 10 minutes old is named: the sentence says that a stopped Git program probably left it, and to close other Git programs, delete that file on the computer where the thread runs, and try again. A younger lock gets the sentence from before, since waiting is right there.
+
+It is the lock of the checkout's own index, which the person's terminal, editor and agent write as well. The server never deletes it: a commit holds it for as long as its editor is open, so its age proves nothing. The index files that only the server uses have names of their own and do not stop a rewind.
+
+Limits: only a rewind says it, when it is asked; opening the thread does not. A commit whose editor is open for more than 10 minutes gets this sentence too, which is why it says "probably" and to close other Git programs first. A lock that appears while a rewind already writes gets the sentence from before. Like the one before, the sentence is in English in every language.
+
+Kind: temporary. Goes when upstream names a lock that a stopped program left, or removes the ones it left itself.
+
+Upstream: #67813 (merged) added the look at the lock before a rewind, with the sentence from before. #64473 (closed) is about locks that a status on Windows left behind.
+
+Check: apps/server/stories/RevertNamesLock.story.ts
+
+Fork-Patch: revert-names-old-lock.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/checkpointing/CheckpointStore.ts b/apps/server/src/checkpointing/CheckpointStore.ts
+index 506e4521329edf3b85af31abe67f11b600744445..1dab896c8a73d782bda0f1f0bdcbf9205d37593b 100644
+--- a/apps/server/src/checkpointing/CheckpointStore.ts
++++ b/apps/server/src/checkpointing/CheckpointStore.ts
+@@ -121,3 +121,3 @@ export class CheckpointStore extends Context.Service<
+ 
+-    readonly isIndexLocked: (cwd: string) => Effect.Effect<boolean>;
++    readonly isIndexLocked: (cwd: string) => Effect.Effect<string | false>;
+ 
+@@ -252,3 +252,3 @@ export const make = Effect.gen(function* () {
+     },
+-    Effect.orElseSucceed(() => false),
++    Effect.orElseSucceed(() => false as const),
+   );
+diff --git a/apps/server/src/orchestration-v2/CheckpointRollbackService.ts b/apps/server/src/orchestration-v2/CheckpointRollbackService.ts
+index eea39c060fd13d3e0fbd8c36735a7a91077827d4..46ac2ff78988abee30084ab134a704c9d58a4e7d 100644
+--- a/apps/server/src/orchestration-v2/CheckpointRollbackService.ts
++++ b/apps/server/src/orchestration-v2/CheckpointRollbackService.ts
+@@ -45,3 +45,3 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+ import { ProjectionStoreV2 } from "./ProjectionStore.ts";
+-import { GIT_INDEX_LOCKED_DETAIL } from "../vcs/VcsProcess.ts";
++import { isIndexLockDetail } from "../vcs/leftIndexLock.ts";
+ import * as ProjectStore from "./ProjectStore.ts";
+@@ -101,4 +101,4 @@ export function rollbackFailureClientMessage(error: CheckpointRollbackExecutionE
+   const restoreCause = isCheckpointRestoreError(error.cause) ? error.cause.cause : undefined;
+-  return isVcsProcessExitError(restoreCause) && restoreCause.detail === GIT_INDEX_LOCKED_DETAIL
+-    ? GIT_INDEX_LOCKED_DETAIL
++  return isVcsProcessExitError(restoreCause) && isIndexLockDetail(restoreCause.detail)
++    ? restoreCause.detail
+     : ROLLBACK_FAILED_MESSAGE;
+diff --git a/apps/server/src/orchestration-v2/CheckpointService.ts b/apps/server/src/orchestration-v2/CheckpointService.ts
+index 0227767edd2f8cd84240ead69d84430edcfcb93c..9b62fb8c897a2043665c96b0eac8f66dbcc87637 100644
+--- a/apps/server/src/orchestration-v2/CheckpointService.ts
++++ b/apps/server/src/orchestration-v2/CheckpointService.ts
+@@ -44,3 +44,2 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+ import { CHECKPOINT_REFS_PREFIX } from "../vcs/VcsDriver.ts";
+-import { GIT_INDEX_LOCKED_DETAIL } from "../vcs/VcsProcess.ts";
+ import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
+@@ -1202,3 +1201,3 @@ export const layer: Layer.Layer<
+                         exitCode: 128,
+-                        detail: GIT_INDEX_LOCKED_DETAIL,
++                        detail: locked,
+                       }),
+diff --git a/apps/server/src/vcs/GitVcsDriver.ts b/apps/server/src/vcs/GitVcsDriver.ts
+index d3f31b2206b30d8180159f6a036a17b412485c2a..5ed98107973865c5c55137472834eee7613177d4 100644
+--- a/apps/server/src/vcs/GitVcsDriver.ts
++++ b/apps/server/src/vcs/GitVcsDriver.ts
+@@ -84,2 +84,3 @@ import { makeLooseCheckpointRefs } from "./gitLooseCheckpointRef.ts";
+ import { EXCLUDE_NUL_FILES, isNulFileFailure } from "./gitNulFiles.ts";
++import { describeIndexLock } from "./leftIndexLock.ts";
+ import * as VcsDriver from "./VcsDriver.ts";
+@@ -4140,5 +4141,5 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
+           );
+-        return yield* fileSystem.exists(`${indexPath}.lock`);
++        return yield* describeIndexLock(fileSystem, `${indexPath}.lock`);
+       },
+-      Effect.orElseSucceed(() => false),
++      Effect.orElseSucceed(() => false as const),
+     ),
+diff --git a/apps/server/src/vcs/VcsDriver.ts b/apps/server/src/vcs/VcsDriver.ts
+index d979463fb778ef63aeb6c46dbda4ed39f3f29e09..d2b052ddf643b7506824804d5bb4fa4eae35446e 100644
+--- a/apps/server/src/vcs/VcsDriver.ts
++++ b/apps/server/src/vcs/VcsDriver.ts
+@@ -177,4 +177,4 @@ export interface VcsCheckpointOps {
+   ) => Effect.Effect<VcsPreparedRestore | undefined>;
+-  /** True when another process holds the folder's Git index lock. */
+-  readonly isIndexLocked?: (cwd: string) => Effect.Effect<boolean>;
++  /** What to tell when another process holds the folder's Git index lock, or left it. */
++  readonly isIndexLocked?: (cwd: string) => Effect.Effect<string | false>;
+   readonly restoreCheckpoint: (
+diff --git a/apps/server/src/vcs/leftIndexLock.ts b/apps/server/src/vcs/leftIndexLock.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..ee55d9eeddb944624425dc3a81d78680eda7364a
+--- /dev/null
++++ b/apps/server/src/vcs/leftIndexLock.ts
+@@ -0,0 +1,29 @@
++import * as DateTime from "effect/DateTime";
++import * as Effect from "effect/Effect";
++import type * as FileSystem from "effect/FileSystem";
++import * as Option from "effect/Option";
++
++import { GIT_INDEX_LOCKED_DETAIL } from "./VcsProcess.ts";
++
++const LEFT_AFTER_MS = 10 * 60_000;
++const LEFT_DETAIL =
++  "Git's index has been locked for more than 10 minutes, probably by a Git program that was stopped. On the computer where this thread runs, close other Git programs, delete this file, then try again: ";
++
++/**
++ * What to tell a person about the lock of a Git index, or false when there is none. An old one is
++ * named and never deleted here: a commit holds it for as long as its editor is open.
++ */
++export const describeIndexLock = Effect.fn("describeIndexLock")(
++  function* (fileSystem: FileSystem.FileSystem, lockPath: string) {
++    const { mtime } = yield* fileSystem.stat(lockPath);
++    const oldest = DateTime.toEpochMillis(yield* DateTime.now) - LEFT_AFTER_MS;
++    return Option.exists(mtime, (changedAt) => changedAt.getTime() < oldest)
++      ? LEFT_DETAIL + lockPath
++      : GIT_INDEX_LOCKED_DETAIL;
++  },
++  Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(false as const)),
++);
++
++/** Whether an error's detail is one of these sentences, which a person can act on. */
++export const isIndexLockDetail = (detail: string) =>
++  detail === GIT_INDEX_LOCKED_DETAIL || detail.startsWith(LEFT_DETAIL);
+diff --git a/apps/server/stories/RevertNamesLock.story.ts b/apps/server/stories/RevertNamesLock.story.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..e735a950f98fc7d5933654afb0f79de3d143eb99
+--- /dev/null
++++ b/apps/server/stories/RevertNamesLock.story.ts
+@@ -0,0 +1,80 @@
++// oxlint-disable effecttsgo/node-builtin-import -- A story's steps are not effects.
++import * as NodeChildProcess from "node:child_process";
++import * as NodeFS from "node:fs";
++
++import * as NodeServices from "@effect/platform-node/NodeServices";
++import { assert, describe, it } from "@effect/vitest";
++import * as Effect from "effect/Effect";
++import * as FileSystem from "effect/FileSystem";
++
++import { Provider, Story, Thread } from "../testkit/story/Story.ts";
++
++const story = Story.make({
++  name: "revert-names-lock",
++  expectedFailedEffects: ["provider-thread.rollback"],
++});
++
++describe("Spec: a Git lock that a stopped program left", () => {
++  it.effect("a revert names an old one, leaves it alone, and works once it is gone", () =>
++    Effect.gen(function* () {
++      const fs = yield* FileSystem.FileSystem;
++      const folder = yield* fs.realPath(
++        yield* fs.makeTempDirectoryScoped({ prefix: "revert-names-lock-" }),
++      );
++      const [repository, worktreePath] = [`${folder}/repository`, `${folder}/worktree`];
++      const git = (...args: ReadonlyArray<string>) =>
++        NodeChildProcess.execFileSync(
++          "git",
++          ["-C", repository, "-c", "user.name=Test", "-c", "user.email=test@example.test", ...args],
++          { encoding: "utf8" },
++        );
++      NodeFS.mkdirSync(repository);
++      git("init", "-b", "main");
++      NodeFS.writeFileSync(`${repository}/a.txt`, "start\n");
++      git("add", "--all");
++      git("commit", "-m", "initial");
++      git("worktree", "add", "-b", "feature", worktreePath);
++      const file = `${worktreePath}/a.txt`;
++      const lock = `${repository}/.git/worktrees/worktree/index.lock`;
++
++      const t1 = Thread.ref("revert-names-lock");
++      const turn = (text: string) => [
++        Story.advance("1 minute"),
++        Story.when(Thread.send(t1, text)),
++        ...Story.turnStarts(t1, text),
++        Story.projection(t1, () => NodeFS.writeFileSync(file, `${text}\n`)),
++        Story.emit(Provider.turnCompleted(t1)),
++      ];
++      const refused = (sentence: string) => [
++        Story.when(Thread.rollback(t1, 1)),
++        // The effect worker gives up after five attempts.
++        ...Array.from({ length: 5 }, () => Story.advance("5 minutes")),
++        Story.projection(t1, ({ thread }) => {
++          assert.equal(thread.rollbackFailure?.message, sentence);
++          assert.equal(NodeFS.readFileSync(file, "utf8"), "two\n");
++          assert.isTrue(NodeFS.existsSync(lock));
++        }),
++      ];
++      yield* story(
++        Story.when(Thread.create(t1, { worktreePath })),
++        ...turn("one"),
++        ...turn("two"),
++        // Its time is ahead of the story's clock: a program has only just taken it.
++        Story.projection(t1, () => NodeFS.writeFileSync(lock, "")),
++        ...refused(
++          "Git's index is locked. Wait for other Git operations to finish, then try again.",
++        ),
++        // From when the story's clock began, half an hour ago.
++        Story.projection(t1, () => NodeFS.utimesSync(lock, 1, 1)),
++        ...refused(
++          `Git's index has been locked for more than 10 minutes, probably by a Git program that was stopped. On the computer where this thread runs, close other Git programs, delete this file, then try again: ${lock}`,
++        ),
++        Story.projection(t1, () => NodeFS.rmSync(lock)),
++        Story.when(Thread.rollback(t1, 1)),
++        Story.call(Provider.rollbackThread, { threadId: t1 }),
++        Story.succeed(Provider.rollbackThread),
++        Story.projection(t1, () => assert.equal(NodeFS.readFileSync(file, "utf8"), "one\n")),
++      );
++    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
++  );
++});

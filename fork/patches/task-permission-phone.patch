@@ -1,0 +1,652 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 22:51:12 -0600
+Subject: [PATCH] mobile: a scheduled task names its permission and starts with
+ the default
+
+Intent: the same in the phone app. A new task there ran with full access whatever "Default permissions" said, and only the bottom of the model screen named it. It now starts with the default of its project; the form and the list name the permission, and the form says that a run waits when the agent asks. Choosing a model or another computer does not change the permission; only a tap on a mode does.
+
+Kind: temporary. Goes with task-permission.patch, which it needs.
+
+Upstream: #64921.
+
+Check: 'gives a new task the default permissions until a mode is picked' and 'keeps a picked permission when the task moves to another computer' in apps/mobile/src/features/settings/SettingsScheduledTasksRouteScreen.test.tsx; ScheduledTaskPickerScreens.test.tsx beside it, with the real sheet.
+Fork-Patch: task-permission-phone.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/mobile/src/features/settings/ScheduledTaskPermission.tsx b/apps/mobile/src/features/settings/ScheduledTaskPermission.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..62011c8f1f95ea78cdfeef995e5021880becde43
+--- /dev/null
++++ b/apps/mobile/src/features/settings/ScheduledTaskPermission.tsx
+@@ -0,0 +1,69 @@
++import type { ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
++import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
++import { useGT, useMessages } from "gt-react-native";
++
++import { AppText as Text } from "../../components/ui/AppText";
++import {
++  RUNTIME_MODE_CHOICES,
++  runtimeModeChoicesForSupportedModes,
++  withManagedRuntimeModeLimits,
++} from "../threads/thread-settings-options";
++import { SettingsSelectRow } from "./components/SettingsSelectRow";
++
++const labelOf = (mode: RuntimeMode) =>
++  RUNTIME_MODE_CHOICES.find((choice) => choice.mode === mode)?.label ?? mode;
++
++/** Whether a run can stop to ask. A provider without the mode runs supervised. */
++export const scheduledTaskAsks = (
++  mode: RuntimeMode,
++  supportedModes: ReadonlyArray<RuntimeMode> | undefined,
++) =>
++  mode !== "full-access" ||
++  !runtimeModeChoicesForSupportedModes(supportedModes).some((choice) => choice.mode === mode);
++
++/** Which permission a task's runs have, with the choice "Default permissions" offers. */
++export function ScheduledTaskPermissionRow(props: {
++  readonly mode: RuntimeMode;
++  readonly supportedModes: ReadonlyArray<RuntimeMode> | undefined;
++  readonly policy: ManagedPolicySummary | undefined;
++  readonly disabled: boolean;
++  readonly onPick: (mode: RuntimeMode) => void;
++}) {
++  const gt = useGT();
++  const m = useMessages();
++  const choices = withManagedRuntimeModeLimits(
++    runtimeModeChoicesForSupportedModes(props.supportedModes),
++    [props.policy],
++    m,
++  );
++  return (
++    <SettingsSelectRow
++      borderTop
++      label={gt`Permissions`}
++      value={m(labelOf(props.mode))}
++      disabled={props.disabled}
++      actions={choices.map((choice) => ({
++        id: choice.mode,
++        title: m(choice.label),
++        subtitle: choice.disabledReason ?? m(choice.description),
++        state: choice.mode === props.mode ? "on" : "off",
++        attributes: { disabled: choice.disabledReason !== undefined },
++      }))}
++      onSelect={(id) => {
++        const choice = choices.find(({ mode }) => mode === id);
++        if (choice) props.onPick(choice.mode);
++      }}
++    />
++  );
++}
++
++/** For the list: the permission of a task that starts its own threads. */
++export function ScheduledTaskPermissionLabel({ mode }: { readonly mode: RuntimeMode }) {
++  const gt = useGT();
++  const m = useMessages();
++  return (
++    <Text className="text-sm text-foreground-muted" numberOfLines={1}>
++      {gt`Permissions`} · {m(labelOf(mode))}
++    </Text>
++  );
++}
+diff --git a/apps/mobile/src/features/settings/ScheduledTaskPickerScreens.test.tsx b/apps/mobile/src/features/settings/ScheduledTaskPickerScreens.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..725d69032c3a8e09af150245509f9cdc5c77204c
+--- /dev/null
++++ b/apps/mobile/src/features/settings/ScheduledTaskPickerScreens.test.tsx
+@@ -0,0 +1,264 @@
++// oxlint-disable t3code/no-mock-soup-in-tests -- the native views and the connection exist only in the app.
++import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
++import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
++import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
++import type { ServerConfig } from "@t3tools/contracts/server";
++import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
++import * as Atom from "effect/reactivity/Atom";
++import type { ComponentType, ReactNode } from "react";
++import { renderToStaticMarkup } from "react-dom/server";
++import { beforeEach, expect, it, vi } from "vite-plus/test";
++
++import type { ModelOption } from "../../lib/modelOptions";
++import type { ScheduledTaskEditor } from "./scheduled-task-editor-state";
++
++type MenuProps = {
++  readonly accessibilityLabel?: string;
++  readonly onPressAction: (event: { nativeEvent: { event: string } }) => void;
++};
++const { Children, nothing, state } = vi.hoisted(() => ({
++  Children: ({ children }: { children?: ReactNode }) => children,
++  nothing: () => null,
++  state: {
++    config: null as unknown as ServerConfig,
++    editor: null as ScheduledTaskEditor | null,
++    models: new Map<string, () => void>(),
++    menus: [] as MenuProps[],
++  },
++}));
++// The app never renders on a server, so its stores name no value for that.
++vi.mock("react", async (importOriginal) => ({
++  ...(await importOriginal<typeof import("react")>()),
++  useSyncExternalStore: (_subscribe: unknown, read: () => unknown) => read(),
++}));
++// The sheet itself is the real one. What it shows is replaced by what a tap on it calls.
++vi.mock("react-native", () => ({
++  Platform: { OS: "ios" },
++  View: Children,
++  ScrollView: Children,
++  Pressable: Children,
++}));
++vi.mock("react-native-reanimated", () => {
++  const transition = { duration: () => transition };
++  return {
++    default: { View: Children },
++    FadeIn: transition,
++    FadeOut: transition,
++    LinearTransition: transition,
++    useReducedMotion: () => true,
++  };
++});
++vi.mock("@legendapp/list/reanimated", () => ({
++  AnimatedLegendList: (props: {
++    data: ReadonlyArray<{ key: string }>;
++    renderItem: (row: { item: object }) => ReactNode;
++  }) => props.data.map((item) => <div key={item.key}>{props.renderItem({ item })}</div>),
++}));
++vi.mock("../../native/createV5StackNavigator", () => ({
++  createV5StackNavigator: () => ({
++    Navigator: Children,
++    Screen: ({ component: Screen }: { component: ComponentType }) => <Screen />,
++  }),
++}));
++vi.mock("../threads/ThreadSettingsRows", () => ({
++  ModelRow: (props: { option: ModelOption; onPress: () => void }) => {
++    state.models.set(props.option.selection.instanceId, props.onPress);
++    return null;
++  },
++}));
++vi.mock("../../components/ui/Menu", () => ({
++  Menu: (props: MenuProps) => {
++    state.menus.push(props);
++    return null;
++  },
++}));
++vi.mock("./scheduled-task-editor", () => ({
++  useScheduledTaskEditor: () => ({
++    editor: state.editor,
++    setEditor: (update: (current: ScheduledTaskEditor | null) => ScheduledTaskEditor | null) => {
++      state.editor = update(state.editor);
++    },
++  }),
++}));
++vi.mock("../../state/entities", () => ({
++  useEnvironmentServerConfig: () => state.config,
++  useProjects: () => [{ environmentId: "environment", id: "project" }],
++}));
++vi.mock("../../state/server", () => ({
++  environmentServerConfigsAtom: Atom.make(() => new Map([["environment", state.config]])),
++  serverEnvironment: {},
++}));
++vi.mock("../../state/preferences", async () => {
++  const AsyncResult = await import("effect/reactivity/AsyncResult");
++  return { mobilePreferencesAtom: Atom.make(AsyncResult.success({})) };
++});
++vi.mock("../../state/query", () => ({ useEnvironmentQuery: () => ({ data: null }) }));
++vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => vi.fn() }));
++vi.mock("../../connection/catalog", () => ({ environmentCatalog: { stateAtom: nothing } }));
++vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({ goBack: vi.fn() }) }));
++vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
++vi.mock("expo-haptics", () => ({ selectionAsync: vi.fn() }));
++vi.mock("uniwind", () => ({ withUniwind: () => nothing }));
++vi.mock("../layout/nested-stacks", () => ({ useSheetStackOptions: () => ({}) }));
++vi.mock("../../lib/appState", () => ({ useReduceMotionEnabled: () => true }));
++vi.mock("../../components/ui/useBarInset", () => ({
++  useBarOverlap: () => 0,
++  useSearchToolbarInset: () => 0,
++}));
++vi.mock("../../components/ui/AppText", () => ({ AppText: Children }));
++vi.mock("../../components/ui/ScreenContent", () => ({ ScreenContent: Children }));
++vi.mock("../../components/ui/AppBar", () => ({ AppBar: nothing }));
++vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: nothing }));
++vi.mock("../../components/ui/RefreshControl", () => ({ RefreshControl: nothing }));
++vi.mock("../../components/ProviderIcon", () => ({
++  ProviderIcon: nothing,
++  ProviderInstanceIcon: nothing,
++}));
++vi.mock("../threads/ChatGptSharingStatus", () => ({ ChatGptSharingStatus: nothing }));
++// Loaded with the sheet or the screen's file, not used here.
++vi.mock("@legendapp/list/react-native", () => ({}));
++vi.mock("../../native/NativeScrollViewMarker", () => ({}));
++vi.mock("../../components/ui/Dialog", () => ({}));
++vi.mock("../../components/ui/RadioIndicator", () => ({}));
++vi.mock("../../components/ui/SelectionRow", () => ({}));
++vi.mock("../../components/ui/ThemedSwitch", () => ({}));
++vi.mock("../../lib/mobileTheme", () => ({}));
++vi.mock("../../state/queries", () => ({}));
++vi.mock("../../state/provider-workspace-snapshot-refresh", () => ({}));
++vi.mock("../../state/queued-run-edit", () => ({}));
++vi.mock("../../state/thread-access-mode", () => ({}));
++vi.mock("../../state/thread-model-selection", () => ({}));
++vi.mock("../../state/thread-provider-switching", () => ({}));
++vi.mock("../../state/use-composer-drafts", () => ({}));
++vi.mock("../../state/use-model-option-memory", () => ({}));
++vi.mock("../../state/use-selected-thread-worktree", () => ({}));
++vi.mock("../../state/use-thread-detail", () => ({}));
++vi.mock("../../state/use-thread-selection", () => ({}));
++vi.mock("../threads/new-task-flow-provider", () => ({}));
++vi.mock("../threads/NewTaskContextPickerScreens", () => ({}));
++vi.mock("./useSettingsWriter", () => ({}));
++vi.mock("./components/SettingsScreen", () => ({}));
++vi.mock("./components/SettingsSelectRow", () => ({}));
++
++import { scheduledTaskAccess } from "@t3tools/client-runtime/scheduled-task-access";
++import { buildModelOptions, groupByProvider } from "../../lib/modelOptions";
++import { ThreadSettingsPickerScreen } from "../threads/ThreadSettingsSheet";
++import { ScheduledTaskModelPickerRouteScreen } from "./ScheduledTaskPickerScreens";
++import { scheduledTaskAsks } from "./ScheduledTaskPermission";
++import { createDraft } from "./scheduledTaskDraft";
++
++const project = { id: ProjectId.make("project") };
++const provider = (id: string, supportedRuntimeModes?: ReadonlyArray<RuntimeMode>) => ({
++  instanceId: id,
++  driver: id,
++  enabled: true,
++  installed: true,
++  status: "ready",
++  auth: { status: "authenticated" },
++  models: [{ slug: `${id}-model`, name: id, isCustom: false, capabilities: null }],
++  ...(supportedRuntimeModes && { supportedRuntimeModes }),
++});
++const selection = (id: string) => ({
++  instanceId: ProviderInstanceId.make(id),
++  model: `${id}-model`,
++});
++
++const ids = ["codex", "cursor", "pi"];
++
++function open(defaultRuntimeMode: RuntimeMode) {
++  state.config = {
++    settings: {
++      ...DEFAULT_SERVER_SETTINGS,
++      defaultRuntimeMode,
++      // Favorites stand together, so every model is one tap away.
++      favorites: ids.map((id) => ({ provider: id, model: `${id}-model` })),
++      providerInstances: Object.fromEntries(ids.map((id) => [id, { driver: id, enabled: true }])),
++    },
++    providers: [
++      provider("codex"),
++      provider("cursor", ["auto-accept-edits", "auto"]),
++      provider("pi", ["approval-required", "full-access"]),
++    ],
++    environment: { capabilities: {} },
++  } as unknown as ServerConfig;
++  state.editor = {
++    environmentId: EnvironmentId.make("environment"),
++    environmentLabel: "Environment",
++    draft: createDraft(project.id, selection("codex")),
++  };
++}
++function render(screen: ReactNode = <ScheduledTaskModelPickerRouteScreen />) {
++  state.models.clear();
++  state.menus = [];
++  renderToStaticMarkup(screen);
++}
++const choose = (id: string) => {
++  render();
++  state.models.get(id)!();
++  expect(state.editor?.draft.modelSelection?.instanceId).toBe(id);
++};
++const pick = (mode: RuntimeMode) => {
++  render();
++  state.menus.at(-1)!.onPressAction({ nativeEvent: { event: mode } });
++};
++/** What is in the draft, and what the task is saved with. */
++const permission = () => {
++  const { runtimeMode, modelSelection } = state.editor!.draft;
++  return [
++    runtimeMode,
++    scheduledTaskAccess(runtimeMode, state.config, project, modelSelection?.instanceId),
++  ];
++};
++
++beforeEach(() => {
++  state.editor = null;
++});
++
++it("keeps a task's permission when a model is chosen", () => {
++  open("approval-required");
++  choose("cursor");
++  expect(permission()).toEqual([null, "approval-required"]);
++  render();
++  expect(state.menus.at(-1)?.accessibilityLabel).toBe("Runtime, Supervised");
++
++  open("auto");
++  choose("pi");
++  expect(permission()).toEqual([null, "approval-required"]);
++  choose("codex");
++  expect(permission()).toEqual([null, "auto"]);
++
++  pick("approval-required");
++  choose("cursor");
++  expect(permission()).toEqual(["approval-required", "approval-required"]);
++  pick("auto");
++  expect(permission()).toEqual(["auto", "auto"]);
++});
++
++it("still gives a thread a mode that the chosen model's provider offers", () => {
++  open("approval-required");
++  const onUpdateRuntimeMode = vi.fn();
++  render(
++    <ThreadSettingsPickerScreen
++      environmentId={EnvironmentId.make("environment")}
++      projectId={project.id}
++      cwd={null}
++      providerGroups={groupByProvider(buildModelOptions(state.config, null, undefined, project.id))}
++      selectedModel={selection("codex")}
++      prompt=""
++      onPromptChange={vi.fn()}
++      onSelectModel={vi.fn()}
++      onUpdateOptionSelections={vi.fn()}
++      runtimeMode="approval-required"
++      onUpdateRuntimeMode={onUpdateRuntimeMode}
++      onClose={vi.fn()}
++    />,
++  );
++  state.models.get("cursor")!();
++  expect(onUpdateRuntimeMode).toHaveBeenCalledExactlyOnceWith("auto-accept-edits");
++});
++
++it("says that a run waits where the provider lacks the picked mode", () => {
++  expect(scheduledTaskAsks("full-access", ["approval-required"])).toBe(true);
++  expect(scheduledTaskAsks("full-access", [])).toBe(false);
++  expect(scheduledTaskAsks("full-access", undefined)).toBe(false);
++});
+diff --git a/apps/mobile/src/features/settings/ScheduledTaskPickerScreens.tsx b/apps/mobile/src/features/settings/ScheduledTaskPickerScreens.tsx
+index 48865b068fe9880c5f03dbb3a47c41d4e0b9b9ae..12c0689a4a26d241ca0bd31eb3f460b5fc1a628c 100644
+--- a/apps/mobile/src/features/settings/ScheduledTaskPickerScreens.tsx
++++ b/apps/mobile/src/features/settings/ScheduledTaskPickerScreens.tsx
+@@ -3,4 +3,5 @@ import { NativeScrollView } from "../../native/NativeScrollViewMarker";
+ import { LegendList } from "@legendapp/list/react-native";
+ import { useNavigation } from "@react-navigation/native";
++import { scheduledTaskAccess } from "@t3tools/client-runtime/scheduled-task-access";
+ import { scheduledTaskDestinationRows } from "@t3tools/client-runtime/scheduled-task-destination";
+ import {
+@@ -52,4 +53,7 @@ export function ScheduledTaskModelPickerRouteScreen() {
+   );
+   const providerGroups = useMemo(() => groupByProvider(models), [models]);
++  const project = useProjects().find(
++    (entry) => entry.environmentId === editor?.environmentId && entry.id === projectId,
++  );
+ 
+   if (!editor) return <MissingTaskDraft />;
+@@ -96,5 +100,11 @@ export function ScheduledTaskModelPickerRouteScreen() {
+         )
+       }
+-      runtimeMode={editor.draft.runtimeMode}
++      runtimeMode={scheduledTaskAccess(
++        editor.draft.runtimeMode,
++        config,
++        project,
++        selectedModel?.instanceId,
++      )}
++      keepsRuntimeMode
+       onUpdateRuntimeMode={(runtimeMode) =>
+         setEditor((current) =>
+diff --git a/apps/mobile/src/features/settings/SettingsScheduledTasksRouteScreen.test.tsx b/apps/mobile/src/features/settings/SettingsScheduledTasksRouteScreen.test.tsx
+index 53cea6d4a551801ed464f7139235b19b8b461d8b..057c8927a58d89bcf3d15eb33c9cc1f793e31785 100644
+--- a/apps/mobile/src/features/settings/SettingsScheduledTasksRouteScreen.test.tsx
++++ b/apps/mobile/src/features/settings/SettingsScheduledTasksRouteScreen.test.tsx
+@@ -3,4 +3,5 @@ import { EnvironmentId, ProjectId, ScheduledTaskId } from "@t3tools/contracts/ba
+ import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+ import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
++import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+ import * as Atom from "effect/reactivity/Atom";
+ import { act, type ReactNode } from "react";
+@@ -17,4 +18,5 @@ const { Children, mocks } = vi.hoisted(() => ({
+     tasks: [] as ScheduledTask[],
+     branches: { refs: [], data: null, error: null } as Record<string, unknown>,
++    config: null as object | null,
+     timePicker: null as {
+       value: Date;
+@@ -114,5 +116,5 @@ vi.mock("../../state/entities", () => ({
+   ],
+   useServerConfigs: () => new Map(),
+-  useEnvironmentServerConfig: () => null,
++  useEnvironmentServerConfig: () => mocks.config,
+   useQuietThreadShell: () => null,
+ }));
+@@ -152,8 +154,9 @@ vi.mock("../../state/queries", () => ({
+ 
+ import { appAtomRegistry } from "../../state/atom-registry";
+-import { editDraft } from "./scheduledTaskDraft";
++import { createDraft, editDraft } from "./scheduledTaskDraft";
+ import {
+   scheduledTaskEditorSessionAtom,
+   startScheduledTaskEditor,
++  updateScheduledTaskEditor,
+ } from "./scheduled-task-editor-state";
+ import { SettingsScheduledTaskEditRouteScreen } from "./SettingsScheduledTasksRouteScreen";
+@@ -170,4 +173,5 @@ beforeEach(() => {
+   mocks.timePicker = null;
+   mocks.branches = { refs: [], data: null, error: null };
++  mocks.config = null;
+   const task: ScheduledTask = {
+     id: ScheduledTaskId.make("task"),
+@@ -312,4 +316,58 @@ describe("scheduled task batched edits", () => {
+     });
+   });
++  it("gives a new task the default permissions until a mode is picked", async () => {
++    mocks.branches = { refs: [], data: { refs: [] }, error: null };
++    mocks.config = {
++      settings: { ...DEFAULT_SERVER_SETTINGS, defaultRuntimeMode: "auto-accept-edits" },
++      providers: [],
++      environment: { capabilities: {}, platform: {} },
++    };
++    const { projectId, modelSelection } = mocks.tasks[0]!;
++    const open = () =>
++      act(() =>
++        startScheduledTaskEditor({
++          environmentId: EnvironmentId.make("environment"),
++          environmentLabel: "Environment",
++          draft: { ...createDraft(projectId, modelSelection), title: "New", prompt: "Prompt" },
++        }),
++      );
++    open();
++    await act(async () => button("Create task").click());
++    open();
++    await act(async () => button("Select Supervised").click());
++    await act(async () => button("Create task").click());
++    expect(mocks.upsert.mock.calls.map(([{ input }]) => input.runtimeMode)).toEqual([
++      "auto-accept-edits",
++      "approval-required",
++    ]);
++  });
++  it("keeps a picked permission when the task moves to another computer", async () => {
++    mocks.config = {
++      settings: { ...DEFAULT_SERVER_SETTINGS, defaultRuntimeMode: "full-access" },
++      providers: [],
++      environment: { capabilities: {}, platform: {} },
++    };
++    const { projectId, modelSelection } = mocks.tasks[0]!;
++    act(() =>
++      startScheduledTaskEditor({
++        environmentId: EnvironmentId.make("environment"),
++        environmentLabel: "Environment",
++        draft: { ...createDraft(projectId, modelSelection), title: "New", prompt: "Prompt" },
++      }),
++    );
++    await act(async () => button("Select Supervised").click());
++    await act(async () => button("Select Target").click());
++    act(() =>
++      updateScheduledTaskEditor(
++        (current) => current && { ...current, draft: { ...current.draft, modelSelection } },
++        null,
++      ),
++    );
++    await act(async () => button("Create task").click());
++    expect(mocks.upsert).toHaveBeenCalledExactlyOnceWith({
++      environmentId: "target",
++      input: expect.objectContaining({ runtimeMode: "approval-required" }),
++    });
++  });
+   it("updates the task it created when saved again after another screen covered it", async () => {
+     const editor = appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current;
+diff --git a/apps/mobile/src/features/settings/SettingsScheduledTasksRouteScreen.tsx b/apps/mobile/src/features/settings/SettingsScheduledTasksRouteScreen.tsx
+index 2e863ff1c91ee108dfa9b5fb83ee686716bbe8f2..c3c26d8f23bafdff486f3ccaab5f6833eb9f4b2b 100644
+--- a/apps/mobile/src/features/settings/SettingsScheduledTasksRouteScreen.tsx
++++ b/apps/mobile/src/features/settings/SettingsScheduledTasksRouteScreen.tsx
+@@ -10,5 +10,4 @@ import {
+   trimAsciiWhitespace,
+ } from "@t3tools/contracts/baseSchemas";
+-import { clampManagedRuntimeMode } from "@t3tools/contracts/managedPolicy";
+ import {
+   type ScheduledTask,
+@@ -46,4 +45,9 @@ import {
+ import { uneditedTaskAccess } from "@t3tools/client-runtime/scheduled-task-draft-rebase";
+ import { scheduledTaskDefaultModel } from "@t3tools/client-runtime/scheduled-task-model";
++import {
++  SCHEDULED_TASK_WAITS_NOTE,
++  scheduledTaskAccess,
++} from "@t3tools/client-runtime/scheduled-task-access";
++import { chosenRuntimeMode } from "@t3tools/client-runtime/state/threads";
+ import {
+   SCHEDULED_TASK_TEMPLATES,
+@@ -96,4 +100,9 @@ import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilt
+ import { SettingsSelectRow } from "./components/SettingsSelectRow";
+ import { SettingsScreen } from "./components/SettingsScreen";
++import {
++  ScheduledTaskPermissionLabel,
++  ScheduledTaskPermissionRow,
++  scheduledTaskAsks,
++} from "./ScheduledTaskPermission";
+ import { SettingsSection } from "./components/SettingsSection";
+ import { useSettingsEnvironmentFilter, type SettingsTarget } from "./settings-environment-filter";
+@@ -669,4 +678,5 @@ function SettingsScheduledTaskEditorScreen({ title }: { readonly title: string }
+                         schedule: current.draft.schedule,
+                         enabled: current.draft.enabled,
++                        runtimeMode: current.draft.runtimeMode,
+                       },
+                     },
+@@ -754,4 +764,17 @@ function TaskForm({
+   const shownSelection =
+     draft.threadId === null ? draft.modelSelection : (boundThread?.modelSelection ?? null);
++  const accessOf = ({ runtimeMode, projectId, modelSelection }: Draft) =>
++    scheduledTaskAccess(
++      runtimeMode,
++      config,
++      projects.find((project) => project.id === projectId),
++      modelSelection?.instanceId,
++    );
++  // Runs in an existing thread have that thread's permission.
++  const access =
++    draft.threadId === null ? accessOf(draft) : boundThread && chosenRuntimeMode(boundThread);
++  const supportedModes = config?.providers.find(
++    ({ instanceId }) => instanceId === shownSelection?.instanceId,
++  )?.supportedRuntimeModes;
+   // Includes hidden models so the row can name a task's model that was hidden later.
+   const modelOptions = buildModelOptions(
+@@ -906,7 +929,5 @@ function TaskForm({
+                 startFromOrigin: draft.startFromOrigin,
+               },
+-      // Tasks have no mode picker; a mode above the administrator's ceiling is refused.
+-      runtimeMode:
+-        clampManagedRuntimeMode(config?.managedPolicy, draft.runtimeMode) ?? draft.runtimeMode,
++      runtimeMode: accessOf(draft),
+       interactionMode: draft.task?.interactionMode ?? "default",
+       ...(offersGateScripts ? { gateScript: draft.gateScript.trim() || null } : {}),
+@@ -985,5 +1006,12 @@ function TaskForm({
+         </SettingsSection>
+ 
+-        <SettingsSection title={gt({ context: "section heading: project and model" })`Context`}>
++        <SettingsSection
++          title={gt({ context: "section heading: project and model" })`Context`}
++          footer={
++            access && scheduledTaskAsks(access, supportedModes)
++              ? m(SCHEDULED_TASK_WAITS_NOTE)
++              : undefined
++          }
++        >
+           <SettingsSelectRow
+             label={gt`Project`}
+@@ -1047,4 +1075,15 @@ function TaskForm({
+             }
+           />
++          {access ? (
++            <ScheduledTaskPermissionRow
++              mode={access}
++              supportedModes={supportedModes}
++              policy={config?.managedPolicy}
++              disabled={
++                saving || dictationPending || environmentUnavailable || draft.threadId !== null
++              }
++              onPick={(runtimeMode) => setDraft((current) => ({ ...current, runtimeMode }))}
++            />
++          ) : null}
+         </SettingsSection>
+ 
+@@ -1755,4 +1794,7 @@ function EnvironmentTasks({
+                     : describeSchedule(task, tasks.data?.timeZone, m, locale)}
+               </Text>
++              {task.threadId === null ? (
++                <ScheduledTaskPermissionLabel mode={task.runtimeMode} />
++              ) : null}
+               {task.blockedByPolicy ? (
+                 <Text className="text-sm text-foreground-muted" numberOfLines={2}>
+diff --git a/apps/mobile/src/features/settings/scheduledTaskDraft.ts b/apps/mobile/src/features/settings/scheduledTaskDraft.ts
+index 3bcd3c5a3c2967ff5aaa678fc6a9e4e1e9bd2197..69df5e8a39252f4271f68dda449c585613a883e9 100644
+--- a/apps/mobile/src/features/settings/scheduledTaskDraft.ts
++++ b/apps/mobile/src/features/settings/scheduledTaskDraft.ts
+@@ -181,5 +181,6 @@ export type ScheduledTaskDraft = {
+   readonly enabled: boolean;
+   readonly startFromOrigin: boolean;
+-  readonly runtimeMode: RuntimeMode;
++  /** Null until picked: the default of the project, as it is then. */
++  readonly runtimeMode: RuntimeMode | null;
+   readonly sendMode: ScheduledTaskSendMode;
+   readonly gateScript: string;
+@@ -285,5 +286,5 @@ export function createDraft(
+     enabled: true,
+     startFromOrigin: true,
+-    runtimeMode: "full-access",
++    runtimeMode: null,
+     sendMode: "queue",
+     gateScript: "",
+diff --git a/apps/mobile/src/features/threads/ThreadSettingsSheet.tsx b/apps/mobile/src/features/threads/ThreadSettingsSheet.tsx
+index edf38bfb76571d803e6afc5630aaa11745ba5af1..68495b2a4eee4f2be83114b18e5abc6fabee9b93 100644
+--- a/apps/mobile/src/features/threads/ThreadSettingsSheet.tsx
++++ b/apps/mobile/src/features/threads/ThreadSettingsSheet.tsx
+@@ -121,4 +121,5 @@ import { ModelRow } from "./ThreadSettingsRows";
+ import {
+   compatibleRuntimeModeForChoices,
++  RUNTIME_MODE_CHOICES,
+   runtimeModeChoicesForSupportedModes,
+   withManagedRuntimeModeLimits,
+@@ -336,4 +337,6 @@ type ThreadSettingsSessionProps = {
+   readonly heldRuntimeMode?: RuntimeMode | null | undefined;
+   readonly onUpdateRuntimeMode?: (mode: RuntimeMode) => void;
++  /** For a scheduled task: only a tap on a mode picks one, choosing a model does not. */
++  readonly keepsRuntimeMode?: boolean;
+   /** Lists only models that can write text such as titles. */
+   readonly textGeneration?: boolean;
+@@ -540,6 +543,7 @@ function ThreadSettingsSessionProvider(
+     messages,
+   );
+-  const compatibleRuntimeMode =
+-    props.runtimeMode && compatibleRuntimeModeForChoices(props.runtimeMode, runtimeModeChoices);
++  const compatibleRuntimeMode = props.keepsRuntimeMode
++    ? props.runtimeMode
++    : props.runtimeMode && compatibleRuntimeModeForChoices(props.runtimeMode, runtimeModeChoices);
+   const runtimeModeAhead =
+     props.runtimeMode !== undefined && isRuntimeModeAhead(props.thread, props.runtimeMode);
+@@ -600,5 +604,5 @@ function ThreadSettingsSessionProvider(
+         ),
+       });
+-      if (props.runtimeMode) {
++      if (props.runtimeMode && !props.keepsRuntimeMode) {
+         const mode = compatibleRuntimeModeForChoices(
+           props.runtimeMode,
+@@ -1025,5 +1029,5 @@ function ThreadSettingsOptionsItem(props: {
+               label={gt({ context: "agent permission mode setting" })`Runtime`}
+               value={(() => {
+-                const label = session.runtimeModeChoices.find(
++                const label = [...session.runtimeModeChoices, ...RUNTIME_MODE_CHOICES].find(
+                   (choice) => choice.mode === session.runtimeMode,
+                 )?.label;

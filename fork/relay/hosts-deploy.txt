@@ -1,0 +1,10 @@
+# Where the container with the keys may go, through proxy.mjs: HTTPS on port 443 to exactly these names. The
+# database on port 5432 has its own way (pg-forward.mjs). Every one of them is an API that others use as well, so this
+# list does not stop code that would send a key to somebody else's account there.
+api.cloudflare.com
+# Alchemy's state store. The run puts the secret of this name in its place, in a list of its own.
+STATE_STORE_HOST
+api.planetscale.com
+api.axiom.co
+# Refused, and harmless: otel.alchemy.run (its usage data, also switched off), registry.npmjs.org (its look for a newer
+# version), and a name under workers.dev that it makes from the account's id (it goes on without that answer).

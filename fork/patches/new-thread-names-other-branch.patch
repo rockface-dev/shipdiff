@@ -1,0 +1,267 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 12:22:40 -0600
+Subject: [PATCH] web: a new thread on a branch says when the project folder
+ stands on another
+
+Intent: "New thread on main", in a thread's own menu and in the thread list, opened a new thread that named main, but a thread in the project folder runs on what is checked out there. When the folder had been switched meanwhile, the draft took over the other branch as soon as the state of the folder was known, and the agent worked and committed there. Nothing said so: the notice about a changed branch was only for threads that had started. A draft that a person opened for a branch now keeps it, and shows the notice as soon as something is typed, before the message goes: "This thread will start on other, not on main.", with "Switch branch", which asks first when there are uncommitted changes, as for a started thread. Every other draft follows the folder as before, and so does one in a worktree. A message to several models starts in worktrees and has no such notice.
+
+A draft for which a person picked both the computer and the project folder by hand looks the same as one that was opened for a branch, so it also says when the folder is switched afterwards. When the message is sent all the same, the thread holds the branch it was opened for, and shows the notice of a started thread.
+
+Not covered: nothing is typed yet, or the state of the folder is not known yet; and a branch that is switched after the message went out.
+
+Kind: temporary. Goes when upstream says so itself, or starts the thread on the branch it names.
+
+Upstream: none known.
+
+Check: apps/web/src/components/chat/draftBranch.browser.test.tsx, in the whole app.
+Fork-Patch: new-thread-names-other-branch.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
+index d94899ab95206233a8e8fd7cdda106557c9bfc9f..97095fab6500b9ba1d48489b807ceaa9b35567c4 100644
+--- a/apps/web/src/components/ChatView.tsx
++++ b/apps/web/src/components/ChatView.tsx
+@@ -516,2 +516,4 @@ import { useDraftEnvironmentRouting } from "./chat/useDraftEnvironmentRouting";
+ import { branchMismatchBannerItem, extensionStatusBannerItem } from "./chat/ThreadActivityBanners";
++import { draftBranchBannerItem } from "./chat/draftBranch";
++import { draftNamesBranch } from "./chat/draftNamesBranch";
+ import { ThreadNow, ThreadSyncStatus } from "./chat/ThreadNow";
+@@ -2863,10 +2865,11 @@ export default function ChatView(props: ChatViewProps) {
+   }).strategyRepositories;
+-  const localCheckoutBranchMismatch = isServerThread
+-    ? resolveLocalCheckoutBranchMismatch({
+-        effectiveEnvMode: envMode,
+-        activeWorktreePath,
+-        activeThreadBranch,
+-        currentGitBranch: gitStatusQuery.data?.refName ?? null,
+-      })
+-    : null;
++  const localCheckoutBranchMismatch =
++    isServerThread || (multipleModelSelections === null && draftNamesBranch(draftThread))
++      ? resolveLocalCheckoutBranchMismatch({
++          effectiveEnvMode: envMode,
++          activeWorktreePath,
++          activeThreadBranch,
++          currentGitBranch: gitStatusQuery.data?.refName ?? null,
++        })
++      : null;
+   const publishComposerOverlayHeight = (height: number) => {
+@@ -3473,3 +3476,3 @@ export default function ChatView(props: ChatViewProps) {
+       ...handoffItems,
+-      branchMismatchBannerItem(
++      (isServerThread ? branchMismatchBannerItem : draftBranchBannerItem)(
+         {
+diff --git a/apps/web/src/components/GitActionsControl.tsx b/apps/web/src/components/GitActionsControl.tsx
+index a693f26cebc82db07e8cdcf9ced875dc5a7eb443..6664a69fe6e7b3e0689f14920895844e8172b4f3 100644
+--- a/apps/web/src/components/GitActionsControl.tsx
++++ b/apps/web/src/components/GitActionsControl.tsx
+@@ -9,2 +9,3 @@ import { useDiffTotalFormat } from "./chat/DiffStatLabel";
+ import { ThreadDetailsControl } from "./chat/ThreadDetailsControl";
++import { draftNamesBranch } from "./chat/draftNamesBranch";
+ import { useAtomMount, useAtomValue } from "@effect/atom-react";
+@@ -2361,3 +2362,3 @@ export default function ThreadGitActionsControl({
+   const persistLiveThreadBranch = useEffectEvent((branch: string | null) => {
+-    persistThreadBranchSync(branch);
++    if (!draftNamesBranch(activeDraftThread)) persistThreadBranchSync(branch);
+   });
+diff --git a/apps/web/src/components/chat/draftBranch.browser.test.tsx b/apps/web/src/components/chat/draftBranch.browser.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..bbd44f71913dfbc5487c6fdf51587391b1747af0
+--- /dev/null
++++ b/apps/web/src/components/chat/draftBranch.browser.test.tsx
+@@ -0,0 +1,128 @@
++import { WS_METHODS } from "@t3tools/contracts/rpc";
++import type * as Context from "effect/Context";
++import * as Effect from "effect/Effect";
++import * as Queue from "effect/Queue";
++import * as Stream from "effect/Stream";
++import { expect, it, vi } from "vite-plus/test";
++import { cdp, page, userEvent } from "vite-plus/test/browser";
++
++// Loads the lazy chat route before the test's own time starts.
++import "~/components/ChatView";
++import "~/index.css";
++import {
++  ENVIRONMENT_ID,
++  answerRpc,
++  installFakeEnvironment,
++  threadWithHistory,
++  type FakeDriver,
++} from "../../../test/fakeEnvironment";
++import { openApp } from "../../../test/openApp";
++import { draftNamesBranch } from "./draftNamesBranch";
++
++// The socket is the only fake layer, as in upstream's own tests of the whole app.
++// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- the fake environment is reached only so.
++vi.mock("../../../../../packages/client-runtime/src/connection/driver.ts", async (original) => {
++  const [actual, { fakeDriver }, Layer] = await Promise.all([
++    original<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
++    import("../../../test/fakeEnvironment"),
++    import("effect/Layer"),
++  ]);
++  return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
++});
++
++/** The project folder stands on `refName` until the app, or a person in a terminal, switches it. */
++function projectFolderOn(refName: string) {
++  const switched: string[] = [];
++  const local = (branch: string) => ({
++    isRepo: true,
++    hasPrimaryRemote: false,
++    isDefaultRef: branch === "main",
++    refName: branch,
++    hasWorkingTreeChanges: false,
++    workingTree: { files: [], insertions: 0, deletions: 0 },
++  });
++  const feeds = new Set<Queue.Queue<unknown>>();
++  const goTo = (branch: string) => {
++    for (const feed of feeds) {
++      Queue.offerUnsafe(feed, { _tag: "localUpdated", local: local(branch) });
++    }
++  };
++  const scope = new DisposableStack();
++  scope.use(
++    answerRpc(WS_METHODS.subscribeVcsStatus, () =>
++      Stream.unwrap(
++        Effect.gen(function* () {
++          const feed = yield* Queue.unbounded<unknown>();
++          feeds.add(feed);
++          yield* Queue.offer(feed, { _tag: "snapshot", local: local(refName), remote: null });
++          return Stream.fromQueue(feed);
++        }),
++      ),
++    ),
++  );
++  // A switch waits for the refresh before it, which nobody else answers here.
++  scope.use(answerRpc(WS_METHODS.vcsRefreshStatus, () => Effect.succeed({ omitted: true })));
++  scope.use(
++    answerRpc(WS_METHODS.vcsSwitchRef, (input: { readonly refName: string }) =>
++      Effect.sync(() => {
++        switched.push(input.refName);
++        goTo(input.refName);
++        return { refName: input.refName };
++      }),
++    ),
++  );
++  return { switched, goTo, [Symbol.dispose]: () => scope.dispose() };
++}
++
++/** Opens the app beside a thread of `main`, presses "New thread on main" and types a message. */
++async function typeInNewThreadOnMain() {
++  const cleanup = new AsyncDisposableStack();
++  const thread = threadWithHistory("draft-on-main", 1);
++  const shown = threadWithHistory("shown", 1);
++  cleanup.use(installFakeEnvironment([thread, shown], { acceptCommands: true }));
++  await page.viewport(1400, 900);
++  const screen = cleanup.use(await openApp(`/${ENVIRONMENT_ID}/${shown.id}`));
++  await userEvent.click(screen.getByText(thread.title).first(), { button: "right" });
++  await userEvent.click(page.getByRole("menuitem", { name: "New thread on main", exact: true }));
++  await vi.waitFor(() => expect(screen.router.state.location.pathname).toMatch(/^\/draft\//));
++  const editor = page.getByTestId("composer-editor");
++  await userEvent.click(editor);
++  await cdp().send("Input.insertText", { text: "Fix the header" });
++  await expect.element(editor).toHaveTextContent("Fix the header");
++  return cleanup;
++}
++
++const notice = page.getByText("This thread will start on other, not on main.", { exact: true });
++
++it("says before the message goes that the folder is on another branch, and switches it", async () => {
++  using folder = projectFolderOn("other");
++  await using _app = await typeInNewThreadOnMain();
++  await expect.element(notice).toBeVisible();
++  await userEvent.click(page.getByRole("button", { name: "Switch branch", exact: true }));
++  await vi.waitFor(() => expect(folder.switched).toEqual(["main"]));
++  await expect.element(notice).not.toBeInTheDocument();
++  await expect
++    .element(page.getByText("Checkout switched, but the thread could not be updated"))
++    .not.toBeInTheDocument();
++  // The draft keeps its branch, so it also says when the folder leaves it again.
++  folder.goTo("other");
++  await expect.element(notice).toBeVisible();
++});
++
++it("takes only a branch a person opened the draft for", () => {
++  const named = {
++    branch: "main",
++    environmentSelection: "manual",
++    envMode: "local",
++    worktreePath: null,
++    workspaceExplicit: true,
++  } as const;
++  expect(draftNamesBranch(named)).toBe(true);
++  expect(draftNamesBranch({ ...named, branch: null })).toBe(false);
++  expect(draftNamesBranch({ ...named, environmentSelection: "auto" })).toBe(false);
++  expect(draftNamesBranch({ ...named, envMode: "worktree" })).toBe(false);
++  expect(draftNamesBranch({ ...named, worktreePath: "/workspace/other" })).toBe(false);
++  const { workspaceExplicit: _, ...followed } = named;
++  expect(draftNamesBranch(followed)).toBe(false);
++  expect(draftNamesBranch(null)).toBe(false);
++});
+diff --git a/apps/web/src/components/chat/draftBranch.tsx b/apps/web/src/components/chat/draftBranch.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..9feb329ad55c033fc4a239cc72d1b587ecbbfb9f
+--- /dev/null
++++ b/apps/web/src/components/chat/draftBranch.tsx
+@@ -0,0 +1,22 @@
++import { mSource, msg, T } from "gt-react";
++import type { MessageResolver } from "../../i18n/messages";
++import { Button } from "../ui/button";
++import type { ComposerBannerStackItem } from "./ComposerBannerStack";
++import { branchMismatchBannerItem } from "./ThreadActivityBanners";
++
++/** The notice of a started thread, in the words for one that is still to start. */
++export function draftBranchBannerItem(
++  input: Parameters<typeof branchMismatchBannerItem>[0],
++  resolve: MessageResolver = mSource,
++): ComposerBannerStackItem {
++  const { currentBranch: current, threadBranch: named } = input.mismatch;
++  return {
++    ...branchMismatchBannerItem(input, resolve),
++    title: resolve(msg`This thread will start on ${{ current }}, not on ${{ named }}.`),
++    actions: (
++      <Button size="xs" variant="ghost" disabled={input.restoreDisabled} onClick={input.onRestore}>
++        <T>Switch branch</T>
++      </Button>
++    ),
++  };
++}
+diff --git a/apps/web/src/components/chat/draftNamesBranch.ts b/apps/web/src/components/chat/draftNamesBranch.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..d211ef57ea17a1fb57992eb4173d2be863e1b478
+--- /dev/null
++++ b/apps/web/src/components/chat/draftNamesBranch.ts
+@@ -0,0 +1,19 @@
++import type { DraftThreadState } from "../../composerDraftStore";
++
++type Workspace = Pick<
++  DraftThreadState,
++  "branch" | "environmentSelection" | "envMode" | "worktreePath" | "workspaceExplicit"
++>;
++
++/**
++ * Whether a person opened this draft for a branch in the project folder, as with "New thread on
++ * main". Any other draft takes the branch the folder stands on, and one that goes from a new
++ * worktree to the folder still holds the default base, which means nothing there.
++ */
++export const draftNamesBranch = (draft: Workspace | null): boolean =>
++  draft !== null &&
++  draft.branch !== null &&
++  draft.envMode === "local" &&
++  draft.worktreePath === null &&
++  draft.environmentSelection === "manual" &&
++  draft.workspaceExplicit === true;
+diff --git a/apps/web/src/components/chat/useThreadLifecycle.tsx b/apps/web/src/components/chat/useThreadLifecycle.tsx
+index 4287274fa00d4836e7a207fa0185d9418b8ce9e8..0aca0255ebf323166203a7e3846974cd089b6d21 100644
+--- a/apps/web/src/components/chat/useThreadLifecycle.tsx
++++ b/apps/web/src/components/chat/useThreadLifecycle.tsx
+@@ -421,3 +421,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
+     const nextBranch = checkoutResult.value.refName ?? localCheckoutBranchMismatch.threadBranch;
+-    if (nextBranch !== activeThread.branch) {
++    if (typeof composerDraftTarget === "string") {
++      // The server has no such thread yet.
++      const { setDraftThreadContext } = useComposerDraftStore.getState();
++      setDraftThreadContext(composerDraftTarget, { branch: nextBranch });
++    } else if (nextBranch !== activeThread.branch) {
+       const updateResult = await updateThreadMetadata({

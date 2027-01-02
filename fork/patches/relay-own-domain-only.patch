@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Sat, 2 Jan 2027 07:33:52 -0600
+Subject: [PATCH] relay: the server answers on its own domain only
+
+Intent: Cloudflare gives every Worker a second address under the account's workers.dev name, and Alchemy switches it on unless told otherwise. The relay answered there as on its domain, so a rule set on the domain (a rate limit, a block of a flood) could be walked around. Nothing uses the second address: clients, the deploy's own checks and the watcher ask the domain. It is off now, and with it the addresses for single versions of the Worker.
+
+Kind: temporary. Goes when upstream sets workersDev to false for the relay.
+
+Upstream: none known.
+
+Check: the relay deploy's plan (alchemy) changes the Worker alone; after the deploy Cloudflare's API says enabled false and previews_enabled false for it, its name under workers.dev answers 404, and the domain's /health answers 200. infra/relay typechecks.
+Fork-Patch: relay-own-domain-only.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/infra/relay/src/worker.ts b/infra/relay/src/worker.ts
+index e07cdaf7d8114dd9e6b0d8e091ed9b7a90782d46..30298ef598e3ef5a153381e4cc63ef47e2893e9c 100644
+--- a/infra/relay/src/worker.ts
++++ b/infra/relay/src/worker.ts
+@@ -75,2 +75,4 @@ export const layer = Api.make(
+       domain: relayPublicDomain,
++      // Its domain only: what is set there, such as a rate limit, does not hold on workers.dev.
++      workersDev: false,
+       observability: RELAY_WORKER_OBSERVABILITY,

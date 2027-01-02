@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 07:32:14 +0000
+Subject: [PATCH] fix(shared): skip the heading check for search lines with a
+ stray line break
+
+Intent: One long search result with a carriage return inside it held up the thread for seconds to minutes. Now it is read at once, with the same result.
+
+Kind: temporary. Goes when upstream checks for a stray line break before it compares a heading with the next line.
+
+Upstream: none known.
+
+Check: packages/shared/src/grepOutput.strayLineBreak.test.ts
+
+Fork-Patch: slow-grep-stray-line-break.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/packages/shared/src/grepOutput.strayLineBreak.test.ts b/packages/shared/src/grepOutput.strayLineBreak.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..e6bfaf908247dcaf6f880061929486624a033c5a
+--- /dev/null
++++ b/packages/shared/src/grepOutput.strayLineBreak.test.ts
+@@ -0,0 +1,12 @@
++import { expect, it } from "vite-plus/test";
++
++import { parseGrepOutput } from "./grepOutput.ts";
++
++// Long enough that rescanning the line from every `:N:` would not finish.
++it("reads a heading beside a long line with a stray carriage return", () => {
++  const malformed = `1${":1".repeat(500_000)}\rx`;
++  expect(parseGrepOutput(`a.ts\n${malformed}`, ".")).toBeUndefined();
++  expect(parseGrepOutput(`${malformed}\n2:3:needle`, ".")).toEqual([
++    { fileName: malformed, line: 2, preview: "3:needle" },
++  ]);
++});
+diff --git a/packages/shared/src/grepOutput.ts b/packages/shared/src/grepOutput.ts
+index 5d2df57c6798abbbd0d9f995f3381d518f9c30e5..b658722bf1b81c622e173f6784436835dcaae012 100644
+--- a/packages/shared/src/grepOutput.ts
++++ b/packages/shared/src/grepOutput.ts
+@@ -122,2 +122,4 @@ export function parseGrepOutput(
+         (options?.searchedFile !== true || line !== root) &&
++        !STRAY_LINE_BREAK.test(nextLine) &&
++        !STRAY_LINE_BREAK.test(trimmed) &&
+         PATH_LINE_TEXT.test(nextLine) &&

@@ -1,0 +1,931 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 22:24:52 -0600
+Subject: [PATCH] Deleting a captain names a person's own threads that go with
+ it, and how to keep them
+
+Intent: a captain is a thread that runs other threads. A person can move a thread of their own to it, perhaps a conversation of months, and deleting the captain deletes that one too. The question did not say so, and called those in other projects threads that its agents started. It names them now, the first three by title and then how many more, and says that they stay when the captain stops being one first; an archived captain, whose menu does not offer that, is to be unarchived before. The same when several threads are deleted at once. Before a project is removed, the question names those in other projects that go with a captain in it, counts those in the project itself, which no list shows, and names what runs in their terminals. Without an answer from the server it says that other threads may go too, in this or other projects. What is deleted has not changed. To tell them, a thread's entry in the server's lists now says that a captain took it over, as the thread's own record does. From a server that does not say it, the apps take the threads that the captain can give back and did not start as a task.
+The server looks for the threads that go with a project under the same roots as the deletion does: a subagent that started while a captain took its parent over can still name the root from before, and the removal refused each time because of a thread that the question could not name.
+Archiving a captain keeps its threads, but ends their watches of pull requests: the question before an archive names them, as it does for a running program.
+
+Limits: a task of a captain that was given back and then moved to one again is named only where the server says that it was taken over. A side chat of a taken-over thread, in another project, counts among the threads that agents started. Settling a captain ends the same watches and asks nothing, as before.
+
+Kind: temporary. Goes when upstream's question names the threads that a captain took over.
+
+Upstream: none known.
+
+Check: packages/client-runtime/src/state/deletedFamilies.test.ts, packages/client-runtime/src/state/deletedTasks.test.ts, packages/client-runtime/src/state/threadsElsewhere.test.ts and apps/server/src/project/threadsElsewhere.test.ts
+Fork-Patch: captain-names-own-threads.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/mobile-nitro/src/features/home/confirmArchive.ts b/apps/mobile-nitro/src/features/home/confirmArchive.ts
+index bda27acfd5346874c8ee8408ad8472ad4e24c479..45016efb824cb48110d273379ce2029ecbe4d3c2 100644
+--- a/apps/mobile-nitro/src/features/home/confirmArchive.ts
++++ b/apps/mobile-nitro/src/features/home/confirmArchive.ts
+@@ -1 +1,2 @@
++import { endedWatchLines } from "@t3tools/client-runtime/state/deleted-tasks";
+ import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
+@@ -48,2 +49,3 @@ export async function confirmArchive(
+       : [`${m(msg("Still running in the background, may be stopped:"))} ${listPrograms(agents)}`]),
++    ...endedWatchLines(archived, shells, m),
+   ];
+diff --git a/apps/mobile-nitro/src/features/home/confirmDeletion.test.ts b/apps/mobile-nitro/src/features/home/confirmDeletion.test.ts
+index 6ccc953448c05a632e791e5741144a7baf7f6788..c254ab26d20eb2bdecb43d3ca45ebaca676b141b 100644
+--- a/apps/mobile-nitro/src/features/home/confirmDeletion.test.ts
++++ b/apps/mobile-nitro/src/features/home/confirmDeletion.test.ts
+@@ -77,3 +77,3 @@ it("names what goes with the thread below the app's own question, once for two t
+       "It goes.",
+-      "Could not check whether its agents started threads in other projects. Those would be deleted too.",
++      "Could not check for other threads that go with it, in this or other projects. Those would be deleted too.",
+       "Still running in a terminal, will be stopped: vite",
+@@ -102,3 +102,3 @@ it("names what an idle subagent runs, and that it goes in another project", asyn
+ 
+-it("names the thread's own worktree, and says what it could not check", async () => {
++it("names a captain's taken-over thread and its own worktree, and says what it could not check", async () => {
+   vi.useFakeTimers();
+@@ -106,10 +106,27 @@ it("names the thread's own worktree, and says what it could not check", async ()
+   try {
+-    const thread = scopeThreadShell(EnvironmentId.make("here"), {
++    const at = "2027-01-01T00:00:00.000Z";
++    const captain = scopeThreadShell(EnvironmentId.make("here"), {
+       ...v2ThreadShell,
+-      id: ThreadId.make("with-worktree"),
++      id: ThreadId.make("captain"),
+       worktreePath: "/srv/person/site-1",
++      captain: { promotedAt: at },
+     });
+-    state.family = [];
++    const lineage = {
++      rootThreadId: captain.id,
++      parentThreadId: captain.id,
++      relationshipToParent: "subagent" as const,
++    };
++    const before = { rootThreadId: ThreadId.make("months"), parentThreadId: null };
++    state.family = [
++      {
++        ...v2ThreadShell,
++        id: ThreadId.make("months"),
++        title: "Months of talk",
++        projectId: ProjectId.make("shop"),
++        lineage,
++        takenOver: { at, lineage: { ...before, relationshipToParent: null } },
++      },
++    ];
+     const question = { title: "Delete?", message: "It goes.", confirmText: "Delete" };
+-    const asked = confirmDeletion([thread], question);
++    const asked = confirmDeletion([captain], question);
+     await vi.advanceTimersByTimeAsync(1_500);
+@@ -118,2 +135,4 @@ it("names the thread's own worktree, and says what it could not check", async ()
+       "It goes.",
++      "Threads moved to the captain will be deleted too: Months of talk",
++      'To keep them, choose "Stop being captain" in the captain\'s menu first.',
+       expect.stringMatching(/^Worktrees are deleted too if no other thread uses them\. ./),
+diff --git a/apps/mobile/src/features/home/confirm-archive.ts b/apps/mobile/src/features/home/confirm-archive.ts
+index 42e5a3c94942656f9765160ee7b35532964b3fc1..6f3a2706fc816e25bb69b88744a1f94d439d551d 100644
+--- a/apps/mobile/src/features/home/confirm-archive.ts
++++ b/apps/mobile/src/features/home/confirm-archive.ts
+@@ -1 +1,2 @@
++import { endedWatchLines } from "@t3tools/client-runtime/state/deleted-tasks";
+ import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
+@@ -48,2 +49,3 @@ export async function confirmArchive(
+       : [`${m(msg("Still running in the background, may be stopped:"))} ${listPrograms(agents)}`]),
++    ...endedWatchLines(archived, shells, m),
+   ];
+diff --git a/apps/mobile/src/features/home/confirm-deletion.test.ts b/apps/mobile/src/features/home/confirm-deletion.test.ts
+index 842b25c27ae7bbae0ab99995d488255a7ec91128..4aee532554beab4a2b7875fcaf71826cca2d6b38 100644
+--- a/apps/mobile/src/features/home/confirm-deletion.test.ts
++++ b/apps/mobile/src/features/home/confirm-deletion.test.ts
+@@ -115,3 +115,3 @@ it("names what goes with the thread and its idle subagent below the app's own qu
+ 
+-it("names the thread's own worktree, and says what it could not check", async () => {
++it("names a captain's taken-over thread and its own worktree, and says what it could not check", async () => {
+   vi.useFakeTimers();
+@@ -119,9 +119,25 @@ it("names the thread's own worktree, and says what it could not check", async ()
+   try {
+-    const thread = makeThreadShellFixture({
+-      id: ThreadId.make("with-worktree"),
++    const at = "2027-01-01T00:00:00.000Z";
++    const captain = makeThreadShellFixture({
++      id: ThreadId.make("captain"),
+       worktreePath: "/srv/person/site-1",
++      captain: { promotedAt: at },
+     });
+-    state.family = [];
++    const lineage = {
++      rootThreadId: captain.id,
++      parentThreadId: captain.id,
++      relationshipToParent: "subagent" as const,
++    };
++    const before = { rootThreadId: ThreadId.make("months"), parentThreadId: null };
++    state.family = [
++      {
++        ...makeRawThreadShell({ id: ThreadId.make("months") }),
++        title: "Months of talk",
++        projectId: ProjectId.make("shop"),
++        lineage,
++        takenOver: { at, lineage: { ...before, relationshipToParent: null } },
++      },
++    ];
+     const question = { title: "Delete?", message: "It goes.", confirmText: "Delete" };
+-    const asked = confirmDeletion([thread], mSource, {
++    const asked = confirmDeletion([captain], mSource, {
+       ...question,
+@@ -134,2 +150,4 @@ it("names the thread's own worktree, and says what it could not check", async ()
+       "It goes.",
++      "Threads moved to the captain will be deleted too: Months of talk",
++      'To keep them, choose "Stop being captain" in the captain\'s menu first.',
+       expect.stringMatching(/^Worktrees are deleted too if no other thread uses them\. ./),
+diff --git a/apps/server/src/orchestration-v2/ProjectionStore.ts b/apps/server/src/orchestration-v2/ProjectionStore.ts
+index e3aabdd07a66b119f0eef230315e06c943ccbd87..a21a985f92c5d80dffd60cd78320396ce69125f8 100644
+--- a/apps/server/src/orchestration-v2/ProjectionStore.ts
++++ b/apps/server/src/orchestration-v2/ProjectionStore.ts
+@@ -2930,2 +2930,3 @@ export function threadShellFromProjection(
+     ...(projection.thread.captain ? { captain: projection.thread.captain } : {}),
++    ...(projection.thread.takenOver ? { takenOver: projection.thread.takenOver } : {}),
+     ...(projection.thread.tags?.length ? { tags: projection.thread.tags } : {}),
+@@ -3225,2 +3226,3 @@ function shellFromState(input: {
+     ...(input.state.thread.captain ? { captain: input.state.thread.captain } : {}),
++    ...(input.state.thread.takenOver ? { takenOver: input.state.thread.takenOver } : {}),
+     ...(input.state.thread.tags?.length ? { tags: input.state.thread.tags } : {}),
+diff --git a/apps/server/src/project/ProjectService.ts b/apps/server/src/project/ProjectService.ts
+index 33fe5660cceb98bac2c62bc0adc8b0184ec3322e..33e10de72a994a4cbd85866b98239a38295cb252 100644
+--- a/apps/server/src/project/ProjectService.ts
++++ b/apps/server/src/project/ProjectService.ts
+@@ -1026,3 +1026,3 @@ export const make = Effect.gen(function* () {
+       const expected = new Set(input.expectedThreadIdsElsewhere);
+-      const elsewhere = yield* readThreadsElsewhere(sql, projectId).pipe(
++      const { threads } = yield* readThreadsElsewhere(sql, projectId).pipe(
+         Effect.mapError(
+@@ -1031,3 +1031,3 @@ export const make = Effect.gen(function* () {
+       );
+-      if (elsewhere.some(({ threadId }) => !expected.has(threadId))) {
++      if (threads.some(({ threadId }) => !expected.has(threadId))) {
+         return yield* threadsSinceConfirmed(projectId);
+diff --git a/apps/server/src/project/threadsElsewhere.test.ts b/apps/server/src/project/threadsElsewhere.test.ts
+index 1b4757b5118f3a35a5d1ba2885506620127ed0fe..14172ad007875ff12b91b2d22ed5dcf915670fa2 100644
+--- a/apps/server/src/project/threadsElsewhere.test.ts
++++ b/apps/server/src/project/threadsElsewhere.test.ts
+@@ -71,3 +71,3 @@ const layerTest = Layer.mergeAll(
+     ProviderAdapterRegistry.layerFromAdapters([adapter]),
+-    { databaseLayer: layerDatabase, runEffectWorker: false },
++    { databaseLayer: layerDatabase, runEffectWorker: false, settings: { captainsEnabled: true } },
+   ),
+@@ -128,4 +128,8 @@ const makeIdleThread = Effect.fnUntraced(function* (threadId: ThreadId, projectI
+ const makeWorkingThread = Effect.fnUntraced(function* (threadId: ThreadId, projectId: ProjectId) {
+-  const orchestrator = yield* Orchestrator.OrchestratorV2;
+   yield* makeIdleThread(threadId, projectId);
++  yield* startTurn(threadId);
++});
++
++const startTurn = Effect.fnUntraced(function* (threadId: ThreadId) {
++  const orchestrator = yield* Orchestrator.OrchestratorV2;
+   yield* orchestrator.dispatch({
+@@ -190,3 +194,3 @@ it.layer(layerTest)("threads in other projects", (it) => {
+ 
+-      const elsewhere = yield* readThreadsElsewhere(sql, home);
++      const { threads: elsewhere } = yield* readThreadsElsewhere(sql, home);
+       const inThird = { projectId: third, projectTitle: "The third" };
+@@ -198,3 +202,3 @@ it.layer(layerTest)("threads in other projects", (it) => {
+       assert.deepEqual(
+-        (yield* readThreadsElsewhere(sql, away)).map(({ threadId }) => threadId),
++        (yield* readThreadsElsewhere(sql, away)).threads.map(({ threadId }) => threadId),
+         [grandchildId],
+@@ -315,3 +319,3 @@ it.layer(layerTest)("threads in other projects", (it) => {
+ 
+-      const elsewhere = yield* readThreadsElsewhere(sql, home);
++      const { threads: elsewhere } = yield* readThreadsElsewhere(sql, home);
+       assert.deepEqual(
+@@ -343,2 +347,82 @@ it.layer(layerTest)("threads in other projects", (it) => {
+   );
++
++  it.effect(
++    "tells a person's own threads that a captain took over from what its agents started",
++    () =>
++      Effect.gen(function* () {
++        const sql = yield* SqlClient.SqlClient;
++        const orchestrator = yield* Orchestrator.OrchestratorV2;
++        const { home, away } = yield* makeProjects("captain", ["home", "away"]);
++        const captainId = ThreadId.make("captain-itself");
++        yield* makeIdleThread(captainId, home);
++        const [beside, months] = ["captain-beside", "captain-months"].map((id) =>
++          ThreadId.make(id),
++        );
++        yield* makeIdleThread(beside!, home);
++        yield* makeIdleThread(months!, away);
++        yield* orchestrator.dispatch({
++          type: "thread.captain.set",
++          commandId: CommandId.make("captain-set"),
++          threadId: captainId,
++          captain: true,
++        });
++        for (const threadId of [beside!, months!])
++          yield* orchestrator.dispatch({
++            type: "thread.captain.assign",
++            commandId: CommandId.make(`captain-takes:${threadId}`),
++            threadId,
++            captainThreadId: captainId,
++          });
++        const there = { projectId: away, projectTitle: "The away" };
++        const takenOver = { threadId: months!, ...there, takenOverTitle: months! };
++        for (const type of ["thread.archive", "thread.unarchive"] as const) {
++          yield* orchestrator.dispatch({
++            type,
++            commandId: CommandId.make(`captain:${type}`),
++            threadId: captainId,
++          });
++          assert.deepEqual((yield* readThreadsElsewhere(sql, home)).threads, [
++            type === "thread.archive" ? { ...takenOver, captainArchived: true } : takenOver,
++          ]);
++        }
++        yield* startTurn(captainId);
++        const workerId = yield* handOver(captainId, away);
++        // Its agent started this one while the captain took the thread over: it has the old root.
++        const late = ThreadId.make("captain-late");
++        const at = DateTime.makeUnsafe("2026-01-01T00:00:00.000Z");
++        const lineage = {
++          parentThreadId: months!,
++          rootThreadId: months!,
++          relationshipToParent: "subagent" as const,
++        };
++        yield* (yield* EventSink.EventSinkV2).write({
++          events: [
++            threadCreatedEvent(
++              "created:captain-late",
++              makeThread(late, at, { projectId: away, lineage }),
++            ),
++          ],
++        });
++
++        const { threads, takenOverHere } = yield* readThreadsElsewhere(sql, home);
++        assert.sameDeepMembers(
++          [...threads],
++          [{ threadId: workerId, ...there }, takenOver, { threadId: late, ...there }],
++        );
++        assert.deepEqual(takenOverHere, [beside!]);
++
++        // The question before the captain's own deletion reads it from the list of its family.
++        const projections = yield* ProjectionStore.ProjectionStoreV2;
++        const family = yield* projections.getShellSnapshot({ familyOf: captainId });
++        assert.sameMembers(
++          family.threads.filter((thread) => thread.takenOver != null).map(({ id }) => id),
++          [beside!, months!],
++        );
++
++        // What the question names is what goes.
++        yield* remove("captain-remove", home, [workerId, months!, late]);
++        for (const threadId of [captainId, beside!, workerId, months!, late])
++          assert.isTrue(yield* isDeleted(threadId));
++      }),
++  );
+ });
+diff --git a/apps/server/src/project/threadsElsewhere.ts b/apps/server/src/project/threadsElsewhere.ts
+index 48325191addfa8c6db98fbf1a87eec03cf8df220..1af59c9118b9424d58fdaf5a7705dd0593fcf870 100644
+--- a/apps/server/src/project/threadsElsewhere.ts
++++ b/apps/server/src/project/threadsElsewhere.ts
+@@ -15,5 +15,19 @@ export const readThreadsElsewhere = Effect.fn("readThreadsElsewhere")(function*
+   projectId: ProjectId,
+-): Effect.fn.Return<ReadonlyArray<ProjectThreadElsewhere>, SqlError.SqlError> {
+-  // A subagent shares its parent's root, so the root index finds them all in one read.
+-  const family = yield* sql<ProjectThreadElsewhere & { readonly parentId: ThreadId | null }>`
++): Effect.fn.Return<
++  {
++    readonly threads: ReadonlyArray<ProjectThreadElsewhere>;
++    readonly takenOverHere: ReadonlyArray<ThreadId>;
++  },
++  SqlError.SqlError
++> {
++  // A subagent shares its parent's root, so the root index finds them all in one read. One that
++  // started while a captain took its parent over can still name the root from before, as the
++  // deletion knows too.
++  const family = yield* sql<
++    Omit<ProjectThreadElsewhere, "takenOverTitle"> & {
++      readonly parentId: ThreadId | null;
++      readonly takenOverTitle: string | null;
++      readonly archivedAt: string | null;
++    }
++  >`
+     SELECT t.thread_id AS "threadId", t.project_id AS "projectId",
+@@ -21,3 +35,6 @@ export const readThreadsElsewhere = Effect.fn("readThreadsElsewhere")(function*
+       CASE WHEN json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
+-        THEN json_extract(t.payload_json, '$.lineage.parentThreadId') END AS "parentId"
++        THEN json_extract(t.payload_json, '$.lineage.parentThreadId') END AS "parentId",
++      CASE WHEN json_type(t.payload_json, '$.takenOver') = 'object'
++        THEN json_extract(t.payload_json, '$.title') END AS "takenOverTitle",
++      t.archived_at AS "archivedAt"
+     FROM orchestration_v2_projection_threads AS t
+@@ -26,6 +43,14 @@ export const readThreadsElsewhere = Effect.fn("readThreadsElsewhere")(function*
+         THEN json_extract(t.payload_json, '$.lineage.rootThreadId') END IN (
+-        SELECT CASE WHEN json_valid(member.payload_json)
+-          THEN json_extract(member.payload_json, '$.lineage.rootThreadId') END
+-        FROM orchestration_v2_projection_threads AS member
+-        WHERE member.project_id = ${projectId} AND member.deleted_at IS NULL
++        WITH RECURSIVE roots(id) AS (
++          SELECT CASE WHEN json_valid(member.payload_json)
++            THEN json_extract(member.payload_json, '$.lineage.rootThreadId') END
++          FROM orchestration_v2_projection_threads AS member
++          WHERE member.project_id = ${projectId} AND member.deleted_at IS NULL
++          UNION
++          SELECT json_extract(moved.payload_json, '$.takenOver.lineage.rootThreadId')
++          FROM roots CROSS JOIN orchestration_v2_projection_threads AS moved
++          WHERE CASE WHEN json_valid(moved.payload_json)
++            THEN json_extract(moved.payload_json, '$.lineage.rootThreadId') END = roots.id
++        )
++        SELECT id FROM roots
+       )
+@@ -40,5 +65,25 @@ export const readThreadsElsewhere = Effect.fn("readThreadsElsewhere")(function*
+     for (const child of children.get(threadId) ?? []) gone.add(child.threadId);
+-  return family
+-    .filter((thread) => thread.projectId !== projectId && gone.has(thread.threadId))
+-    .map(({ parentId: _parentId, ...thread }) => thread);
++  const archived = new Set(
++    family.filter((thread) => thread.archivedAt !== null).map((thread) => thread.threadId),
++  );
++  return {
++    threads: family
++      .filter((thread) => thread.projectId !== projectId && gone.has(thread.threadId))
++      .map(({ parentId, archivedAt: _archivedAt, takenOverTitle, ...thread }) => ({
++        ...thread,
++        ...(takenOverTitle === null ? {} : { takenOverTitle }),
++        ...(takenOverTitle !== null && parentId !== null && archived.has(parentId)
++          ? { captainArchived: true as const }
++          : {}),
++      })),
++    takenOverHere: family
++      .filter(
++        (thread) =>
++          thread.projectId === projectId &&
++          thread.parentId !== null &&
++          thread.takenOverTitle !== null &&
++          thread.archivedAt === null,
++      )
++      .map(({ threadId }) => threadId),
++  };
+ });
+diff --git a/apps/server/src/ws.ts b/apps/server/src/ws.ts
+index 0fe9764c8b099ba33f0889d37c16571b990181d8..1abe3434c520a332c1b18799d44b5ff1726ae593 100644
+--- a/apps/server/src/ws.ts
++++ b/apps/server/src/ws.ts
+@@ -4843,3 +4843,2 @@ const layerWsRpc = (
+             readThreadsElsewhere(sql, projectId).pipe(
+-              Effect.map((threads) => ({ threads })),
+               Effect.mapError(
+diff --git a/apps/web/src/components/stoppedPrograms.browser.test.tsx b/apps/web/src/components/stoppedPrograms.browser.test.tsx
+index b2ddf3addf1c13c6f0d056ea338638520bd8caf8..cb52a87ed91cffd29e08b8c392da928a5742b783 100644
+--- a/apps/web/src/components/stoppedPrograms.browser.test.tsx
++++ b/apps/web/src/components/stoppedPrograms.browser.test.tsx
+@@ -63,2 +63,3 @@ const snapshot: TerminalMetadataStreamEvent = {
+     "stops-delete",
++    "stops-captain",
+     "stops-late",
+@@ -80,3 +81,6 @@ const tellTasks = () =>
+     Effect.succeed({
+-      tasks: [{ threadId: "stops-late", title: "Weekly look" }],
++      tasks: [
++        { threadId: "stops-late", title: "Weekly look" },
++        { threadId: "stops-taken-over", title: "Nightly look" },
++      ],
+     }),
+@@ -224 +228,28 @@ it("asks before an archive that may stop what the agent left running", async ()
+ });
++
++it("names a captain's taken-over threads and what they take along", async () => {
++  const captain = threadWithHistory("stops-captain", 1).id;
++  const { cleanup, choose } = await openBeside(
++    "stops-captain",
++    [
++      {
++        ...threadWithHistory("stops-taken-over", 1),
++        title: "Months of talk",
++        takenOverBy: captain,
++        olderSettled: true,
++      },
++    ],
++    { captain: true },
++  );
++  await using _cleanup = cleanup;
++  tellTasks();
++  await choose("Delete…");
++  await expect
++    .element(question)
++    .toMatchTextContent(/Threads moved to the captain will be deleted too: Months of talk/);
++  await expect.element(question).toMatchTextContent(/To keep them, choose "Stop being captain"/);
++  await expect
++    .element(question)
++    .toMatchTextContent(/Scheduled task that will be deleted: Nightly look/);
++  await answer("Cancel");
++});
+diff --git a/apps/web/src/hooks/useThreadActions.permissions.test.ts b/apps/web/src/hooks/useThreadActions.permissions.test.ts
+index 60b12f69943894781b99ee91e1d1df0d8e89d0d3..a13d5360a8b8cef084a3ac72437ece3dda52ac3f 100644
+--- a/apps/web/src/hooks/useThreadActions.permissions.test.ts
++++ b/apps/web/src/hooks/useThreadActions.permissions.test.ts
+@@ -48,2 +48,3 @@ const state = vi.hoisted(() => ({
+     session: { status: "ready" | "stopped" } | null;
++    source?: object;
+     runtime?: null;
+@@ -487,2 +488,3 @@ describe("thread action permissions", () => {
+         id: ThreadId.make("side-chat"),
++        source: {},
+         lineage: { ...state.threads[0]!.lineage, parentThreadId: target.threadId, sideChat: true },
+@@ -656,2 +658,6 @@ describe("thread action permissions", () => {
+   it("offers to delete an exclusive worktree when deleting an archived thread", async () => {
++    Object.assign(state.serverConfig, {
++      settings: DEFAULT_SERVER_SETTINGS,
++      environment: { capabilities: {} },
++    });
+     state.threads = [];
+diff --git a/apps/web/src/state/deletedTasks.ts b/apps/web/src/state/deletedTasks.ts
+index e008cf4ba03920837427d549f6b0069aeacbbdf6..6484fa6321d1ba89e6c566ffd2a37ae4a638bed1 100644
+--- a/apps/web/src/state/deletedTasks.ts
++++ b/apps/web/src/state/deletedTasks.ts
+@@ -69,11 +69,16 @@ export const readListsForDeletion = (environmentIds: ReadonlyArray<EnvironmentId
+ 
+-/** The programs that an archive of this thread ends, its side chats' too. */
++/** The programs that an archive of this thread ends, its side chats' too, and a captain's watches. */
+ export function archivedProgramLines(thread: ScopedThreadRef, m: M): string[] {
+   const { environmentId, threadId } = thread;
+-  const sideChats = archivedSideChats(environmentId, threadId, readThreadShells());
+-  return DeletedTasks.stoppedProgramLines(
+-    [thread, ...sideChats.map(({ id }) => scopeThreadRef(environmentId, id))],
+-    readLists(),
+-    m,
+-  );
++  const lists = readLists();
++  const shell = readThreadShell(thread);
++  const sideChats = archivedSideChats(environmentId, threadId, lists.threads);
++  return [
++    ...DeletedTasks.stoppedProgramLines(
++      [thread, ...sideChats.map(({ id }) => scopeThreadRef(environmentId, id))],
++      lists,
++      m,
++    ),
++    ...DeletedTasks.endedWatchLines(shell === null ? [] : [shell], lists.threads, m),
++  ];
+ }
+diff --git a/apps/web/test/fakeEnvironment.ts b/apps/web/test/fakeEnvironment.ts
+index 17debe998d0749e4715eacadeaad49c5d298951f..11cde6377954f39aad907dc933a103a4d29c1123 100644
+--- a/apps/web/test/fakeEnvironment.ts
++++ b/apps/web/test/fakeEnvironment.ts
+@@ -349,2 +349,14 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
+     ...(thread.captain ? { captain: { promotedAt: DateTime.formatIso(AT) } } : {}),
++    ...(thread.takenOverBy
++      ? {
++          takenOver: {
++            at: "2026-01-01T00:00:00.000Z",
++            lineage: {
++              rootThreadId: thread.id,
++              parentThreadId: null,
++              relationshipToParent: null,
++            },
++          },
++        }
++      : {}),
+     forkedFrom: null,
+diff --git a/packages/client-runtime/src/state/deletedFamilies.test.ts b/packages/client-runtime/src/state/deletedFamilies.test.ts
+index 64e1e717ec7445ac3b487a5b18a2e11568a7b772..e0e4a9a532e14258f7b78801cb345236a0fa1d92 100644
+--- a/packages/client-runtime/src/state/deletedFamilies.test.ts
++++ b/packages/client-runtime/src/state/deletedFamilies.test.ts
+@@ -1,2 +1,2 @@
+-import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import { EnvironmentId, NodeId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+ import type { OrchestrationV2ThreadFamily } from "@t3tools/contracts/orchestrationV2";
+@@ -104,3 +104,3 @@ it("says that it could not check when the server is silent or fails", async () =
+   expect(deletedThreadLines([ref("parent")], families, held, projects, configs, mSource)).toEqual([
+-    "Could not check whether its agents started threads in other projects. Those would be deleted too.",
++    "Could not check for other threads that go with it, in this or other projects. Those would be deleted too.",
+     ownWorktree,
+@@ -147,2 +147,61 @@ it("waits for all families together no longer than for one", async () => {
+ 
++it("names a person's own threads that a captain took over, and how to keep them", async () => {
++  const captain = raw("parent", null, { captain: { promotedAt: "2027-01-01T00:00:00.000Z" } });
++  const own = (id: string, title: string, over: Partial<typeof v2ThreadShell> = {}) =>
++    raw(id, "parent", {
++      title,
++      takenOver: { at: "2027-01-01T00:00:00.000Z", lineage: parent.lineage },
++      ...over,
++    });
++  const started = {
++    type: "node" as const,
++    nodeId: NodeId.make("node"),
++  };
++  const threads = [
++    captain,
++    own("months", "Months\nof talk"),
++    own("notes", "Shop notes", { projectId: B }),
++    own("ideas", "Ideas"),
++    own("plan", "Old plan"),
++    raw("worker", "parent", { title: "A task of the captain", projectId: B, forkedFrom: started }),
++    raw("native", "parent", { title: "The agent's own", creationSource: "provider" }),
++    raw("step", "parent", {
++      title: "A step of its workflow",
++      lineage: { ...raw("step", "parent").lineage, workflowStep: true },
++    }),
++  ];
++  const named = [
++    "Threads moved to the captain will be deleted too: Months of talk, Shop notes, Ideas (+1)",
++    'To keep them, choose "Stop being captain" in the captain\'s menu first.',
++    "Threads its agents started in other projects will be deleted too: 1 (Shop)",
++  ];
++  const lists = { threads: [], tasks: () => [], terminals: () => [] };
++  const configs = serverConfigs(true);
++  const linesFor = async (answered: typeof threads, asked = ["parent"]) => {
++    const source = {
++      registry: AtomRegistry.make(),
++      serverConfigs: configs,
++      family: () => answer(answered),
++    };
++    const families = await readDeletedFamilies(asked.map(ref), source);
++    return deletedThreadLines(asked.map(ref), families, lists, projects, configs, mSource);
++  };
++  expect(await linesFor(threads)).toEqual(named);
++  // T3 Code's own server does not say which ones were taken over.
++  expect(await linesFor(threads.map(({ takenOver: _, ...thread }) => thread))).toEqual(named);
++  // One that is asked about by itself is no surprise, and alone it takes nobody along.
++  expect(await linesFor(threads, ["parent", "months", "ideas", "plan"])).toEqual([
++    "Threads moved to the captain will be deleted too: Shop notes",
++    ...named.slice(1),
++  ]);
++  expect(await linesFor(threads, ["notes"])).toEqual([]);
++  // The menu of an archived captain has no "Stop being captain".
++  const archived = { ...captain, archivedAt: parent.createdAt };
++  expect(await linesFor([archived, ...threads.slice(1)])).toEqual([
++    named[0],
++    'To keep them, unarchive the captain first and choose "Stop being captain" in its menu.',
++    named[2],
++  ]);
++});
++
+ it("names what hangs below an archived subagent", async () => {
+diff --git a/packages/client-runtime/src/state/deletedFamilies.ts b/packages/client-runtime/src/state/deletedFamilies.ts
+index 27fea758df486a6dc5eda532cc57a02c10e4c959..2ccb6927b66c7bb9693cbb87d8f9f82d48ea1285 100644
+--- a/packages/client-runtime/src/state/deletedFamilies.ts
++++ b/packages/client-runtime/src/state/deletedFamilies.ts
+@@ -11,2 +11,3 @@ import { scopedThreadKey, scopeThreadRef } from "../environment/scoped.ts";
+ import { projectWorktreeNote } from "../worktreeDeletionNotes.ts";
++import { canRemoveFromCaptain } from "./captain.ts";
+ import { deletedTaskLines, type DeletionLists, withNestedThreads } from "./deletedTasks.ts";
+@@ -22,2 +23,3 @@ import {
+   elsewhereWorktreeLine,
++  takenOverLines,
+   threadsElsewhereLine,
+@@ -25,2 +27,16 @@ import {
+ 
++/**
++ * Whether a captain took this thread over: then it is a person's own, and comes back when the
++ * captain ends. Where the server does not say so, it is one that the captain can give back and did
++ * not start as a task.
++ */
++const isTakenOver = (
++  { source, forkedFrom }: EnvironmentThreadShell,
++  parent: EnvironmentThreadShell | undefined,
++) =>
++  source.takenOver != null ||
++  (parent?.captain != null &&
++    canRemoveFromCaptain(source, parent.id) &&
++    forkedFrom?.type !== "node");
++
+ let newest: { readonly key: string; readonly replace: (answer: null) => void } | null = null;
+@@ -126,2 +142,4 @@ export function deletedThreadLines(
+ 
++  const takenOver = new Map<string, string>();
++  let isCaptainArchived = false;
+   const elsewhere = new Map<string, EnvironmentThreadShell>();
+@@ -142,3 +160,11 @@ export function deletedThreadLines(
+       const { environmentId, projectId, worktreePath } = nested;
+-      if (root !== undefined && projectId !== root.projectId) elsewhere.set(key, nested);
++      const parentId = nested.lineage.parentThreadId;
++      const parent =
++        parentId === null
++          ? undefined
++          : shells.get(scopedThreadKey(scopeThreadRef(environmentId, parentId)));
++      if (isTakenOver(nested, parent)) {
++        takenOver.set(key, nested.title);
++        isCaptainArchived ||= parent !== undefined && parent.archivedAt !== null;
++      } else if (root !== undefined && projectId !== root.projectId) elsewhere.set(key, nested);
+       if (worktreePath === null || worktreePath === root?.worktreePath) continue;
+@@ -155,2 +181,3 @@ export function deletedThreadLines(
+   return [
++    ...takenOverLines([...takenOver.values()], m, isCaptainArchived),
+     ...(titles.length === 0 ? [] : [threadsElsewhereLine(titles, m)]),
+diff --git a/packages/client-runtime/src/state/deletedTasks.test.ts b/packages/client-runtime/src/state/deletedTasks.test.ts
+index eebdd103f8ecc8d1bea8fdd0addec1e2c02ceed5..9ab7d2f5234d6cbecb90dc1cdaad9116c877e4ab 100644
+--- a/packages/client-runtime/src/state/deletedTasks.test.ts
++++ b/packages/client-runtime/src/state/deletedTasks.test.ts
+@@ -9,3 +9,8 @@ import { expect, it } from "vite-plus/test";
+ 
+-import { deletedProjectTaskLines, deletedTaskLines, readDeletionLists } from "./deletedTasks.ts";
++import {
++  deletedProjectTaskLines,
++  deletedTaskLines,
++  endedWatchLines,
++  readDeletionLists,
++} from "./deletedTasks.ts";
+ import type { EnvironmentThreadShell } from "./models.ts";
+@@ -69,6 +74,10 @@ it("names what goes with a project, its threads in other projects too", async ()
+   const project = { environmentId: here, id: A };
+-  expect(deletedProjectTaskLines([project], [ref("handed-over")], lists, mSource)).toEqual([
++  const named = [
+     "Still running in a terminal, will be stopped: vite, tail",
+     "Scheduled tasks that will be deleted: 2",
+-  ]);
++  ];
++  expect(deletedProjectTaskLines([project], [ref("handed-over")], lists, mSource)).toEqual(named);
++  // A thread that its captain runs is named by the server and, at work, in the list as well.
++  const both = [ref("side"), ref("handed-over")];
++  expect(deletedProjectTaskLines([project], both, lists, mSource)).toEqual(named);
+ });
+@@ -95 +104,19 @@ it("says that it could not check a list that does not come, and asks for none it
+ });
++
++it("names the threads of an archived captain that stop watching a pull request", () => {
++  const watch = { taskId: "pull-request-watch:1", kind: "monitor" };
++  const watching = (id: string, lineage: object, over: object = {}) =>
++    ({ ...shell(id, lineage), title: id, pendingBackgroundTasks: [watch], ...over }) as never;
++  const captain = watching("captain", {}, { captain: { at: "now" } });
++  const below = { parentThreadId: "captain", relationshipToParent: "subagent" };
++  const shells = [
++    captain,
++    watching("months of talk", below),
++    watching("idle", below, { pendingBackgroundTasks: [] }),
++    watching("another's", {}),
++  ];
++  expect(endedWatchLines([captain], shells, mSource)).toEqual([
++    "Still watching a pull request, will stop: months of talk",
++  ]);
++  expect(endedWatchLines([shells[1]!], shells, mSource)).toEqual([]);
++});
+diff --git a/packages/client-runtime/src/state/deletedTasks.ts b/packages/client-runtime/src/state/deletedTasks.ts
+index a29a5d43d28d068767b9ef63ef8c7827e3538e32..c5aafcb1baf21158e81afb5f980420b26bfcf41e 100644
+--- a/packages/client-runtime/src/state/deletedTasks.ts
++++ b/packages/client-runtime/src/state/deletedTasks.ts
+@@ -4,2 +4,3 @@ import type { ScheduledTask, ScheduledTaskListResult } from "@t3tools/contracts/
+ import type { TerminalSummary } from "@t3tools/contracts/terminal";
++import { isPullRequestWatchTask } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+ import type * as AsyncResult from "effect/reactivity/AsyncResult";
+@@ -140,2 +141,33 @@ export function withNestedThreads(
+ 
++/**
++ * An archived captain's threads stay, out of sight, but the server ends their pull request watches.
++ * A list always holds a thread that watches one.
++ */
++export function endedWatchLines(
++  archived: ReadonlyArray<EnvironmentThreadShell>,
++  shells: ReadonlyArray<EnvironmentThreadShell>,
++  m: M,
++): string[] {
++  const captains = new Set(
++    archived
++      .filter(({ captain }) => captain != null)
++      .map(({ environmentId, id }) => scopedThreadKey(scopeThreadRef(environmentId, id))),
++  );
++  const below = withNestedThreads(
++    [...captains].flatMap((key) => parseScopedThreadKey(key) ?? []),
++    shells,
++  );
++  const titles = shells.flatMap(({ environmentId, id, pendingBackgroundTasks, title }) => {
++    const key = scopedThreadKey(scopeThreadRef(environmentId, id));
++    return below.has(key) &&
++      !captains.has(key) &&
++      pendingBackgroundTasks.some(isPullRequestWatchTask)
++      ? [title.replace(/\s+/g, " ")]
++      : [];
++  });
++  return titles.length === 0
++    ? []
++    : [`${m(msg("Still watching a pull request, will stop:"))} ${listPrograms(titles)}`];
++}
++
+ /** What the server ends and deletes with these threads, as lines for the question. */
+@@ -166,3 +198,3 @@ export function deletedTaskLines(
+  * The same for removed projects, whose threads are deleted, also those this client never loaded.
+- * `elsewhere` are the threads in other projects that go with them.
++ * `elsewhere` are the threads in other projects that go with them, and those that no list holds.
+  */
+@@ -182,2 +214,4 @@ export function deletedProjectTaskLines(
+         .map((thread) => scopeThreadRef(thread.environmentId, thread.id))
++        // One at work is in both.
++        .filter((ref) => !keysElsewhere.has(scopedThreadKey(ref)))
+         .concat(elsewhere),
+diff --git a/packages/client-runtime/src/state/projectRemoval.ts b/packages/client-runtime/src/state/projectRemoval.ts
+index 27b37801988fed4259c3ca792c496e87b706b452..8dfcec92f59c26346b67abebc66ae7cfb5f9aef2 100644
+--- a/packages/client-runtime/src/state/projectRemoval.ts
++++ b/packages/client-runtime/src/state/projectRemoval.ts
+@@ -46,3 +46,8 @@ export function planProjectRemoval<
+     projectThreads.filter((thread) => isListedThreadLineage(thread.lineage)).length +
+-    (options.unloadedThreadCount ?? 0);
++    (options.unloadedThreadCount ?? 0) +
++    // A person's own, though a captain runs them.
++    (options.elsewhere ?? []).reduce(
++      (sum, { takenOverHere = [] }) => sum + takenOverHere.length,
++      0,
++    );
+   const isWholeGroup = members.length === groupMemberCount;
+diff --git a/packages/client-runtime/src/state/threadsElsewhere.test.ts b/packages/client-runtime/src/state/threadsElsewhere.test.ts
+index 6b1d4e0197afd0f12fbcfc8a5a530b5ee7516798..6217ffb3d51498d18c678ff4c6cda32298991326 100644
+--- a/packages/client-runtime/src/state/threadsElsewhere.test.ts
++++ b/packages/client-runtime/src/state/threadsElsewhere.test.ts
+@@ -68,2 +68,3 @@ function ask(
+     readonly serverConfigs?: ReadonlyMap<EnvironmentId, ServerConfig>;
++    readonly takenOverHere?: ReadonlyArray<ThreadId>;
+   } = {},
+@@ -85,3 +86,8 @@ function ask(
+     serverConfigs: options.serverConfigs ?? serverThatDeletes([]),
+-    elsewhere: members.map(({ id }) => ({ environmentId, projectId: id, threads })),
++    elsewhere: members.map(({ id }) => ({
++      environmentId,
++      projectId: id,
++      threads,
++      takenOverHere: options.takenOverHere,
++    })),
+   });
+@@ -107,2 +113,27 @@ it("says how many threads go in which other projects, and sends which ones it co
+ 
++it("names a person's own threads that go with their captain, and counts those in the project", () => {
++  const { lines, sent } = ask(
++    [child("1", B), child("2", C, { takenOverTitle: "Months of talk" })],
++    {
++      takenOverHere: [ThreadId.make("3"), ThreadId.make("4")],
++    },
++  );
++  expect(lines[0]).toBe('Remove project "A" and delete its 2 threads?');
++  expect(lines).toContain("Threads moved to the captain will be deleted too: Months of talk");
++  expect(lines).toContain(
++    'To keep them, choose "Stop being captain" in the captain\'s menu first.',
++  );
++  expect(lines).toContain(
++    "Threads its agents started in other projects will be deleted too: 1 (B)",
++  );
++  expect(sent).toMatchObject({ expectedThreadIdsElsewhere: ["1", "2"] });
++});
++
++it("says to unarchive the captain first, as an archived one's menu cannot give a thread back", () => {
++  const { lines } = ask([child("1", B, { takenOverTitle: "Months", captainArchived: true })]);
++  expect(lines).toContain(
++    'To keep them, unarchive the captain first and choose "Stop being captain" in its menu.',
++  );
++});
++
+ it("adds nothing when none go", () => {
+@@ -145,3 +176,3 @@ it.each([
+     threads: "no-answer",
+-    line: "Could not check whether its agents started threads in other projects. Those would be deleted too.",
++    line: "Could not check for other threads that go with it, in this or other projects. Those would be deleted too.",
+   },
+@@ -176,2 +207,8 @@ it("asks each server that can answer, and says which one cannot", async () => {
+   expect(threadRefsElsewhere(answer)).toEqual([{ environmentId, threadId: "1" }]);
++  // What runs in the terminal of one that a captain of the project runs is asked about too.
++  const takenOverHere = [ThreadId.make("2")];
++  expect(threadRefsElsewhere([{ ...answer[0]!, takenOverHere }])).toEqual([
++    { environmentId, threadId: "1" },
++    { environmentId, threadId: "2" },
++  ]);
+ 
+diff --git a/packages/client-runtime/src/state/threadsElsewhere.ts b/packages/client-runtime/src/state/threadsElsewhere.ts
+index 4bbde950c774ed7dbdc222a68567a7bff6aa8240..a91cdf7f3d13209699a2359d550fb8f57cea94ea 100644
+--- a/packages/client-runtime/src/state/threadsElsewhere.ts
++++ b/packages/client-runtime/src/state/threadsElsewhere.ts
+@@ -1,3 +1,3 @@
+ // oxlint-disable effecttsgo/global-timers -- the question waits in a press, outside any Effect fiber.
+-import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
++import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+@@ -11,2 +11,3 @@ import type { EnvironmentProject } from "./models.ts";
+ import type { AtomCommandResult } from "./runtime.ts";
++import { listPrograms } from "./runningPrograms.ts";
+ import { SCRATCH_PROJECT_TITLE } from "./scratchProjectTitle.ts";
+@@ -21,2 +22,4 @@ export interface ProjectThreadsElsewhere {
+   readonly threads: ReadonlyArray<ProjectThreadElsewhere> | "no-answer" | "cannot-say";
++  /** The project's own threads that a captain runs, which no list shows. */
++  readonly takenOverHere?: ReadonlyArray<ThreadId> | undefined;
+ }
+@@ -34,3 +37,9 @@ export function readThreadsElsewhere(
+   }) => Promise<
+-    AtomCommandResult<{ readonly threads: ReadonlyArray<ProjectThreadElsewhere> }, unknown>
++    AtomCommandResult<
++      {
++        readonly threads: ReadonlyArray<ProjectThreadElsewhere>;
++        readonly takenOverHere?: ReadonlyArray<ThreadId> | undefined;
++      },
++      unknown
++    >
+   >,
+@@ -45,4 +54,5 @@ export function readThreadsElsewhere(
+       const result = await Promise.race([read({ environmentId, input: { projectId } }), timeout]);
+-      const threads = result?._tag === "Success" ? result.value.threads : "no-answer";
+-      return { environmentId, projectId, threads };
++      return result?._tag === "Success"
++        ? { environmentId, projectId, ...result.value }
++        : { environmentId, projectId, threads: "no-answer" };
+     }),
+@@ -52,3 +62,3 @@ export function readThreadsElsewhere(
+ export const COULD_NOT_CHECK_ELSEWHERE = msg(
+-  "Could not check whether its agents started threads in other projects. Those would be deleted too.",
++  "Could not check for other threads that go with it, in this or other projects. Those would be deleted too.",
+ );
+@@ -61,2 +71,21 @@ export const elsewhereTitle = (projectTitle: string, resolve: M) =>
+ 
++/** The person's own threads that go with their captain, and the way to keep them. */
++export const takenOverLines = (
++  titles: ReadonlyArray<string>,
++  resolve: M,
++  isCaptainArchived = false,
++): string[] =>
++  titles.length === 0
++    ? []
++    : [
++        `${resolve(msg("Threads moved to the captain will be deleted too:"))} ${listPrograms(titles.map((title) => title.replace(/\s+/g, " ")))}`,
++        isCaptainArchived
++          ? resolve(
++              msg(
++                'To keep them, unarchive the captain first and choose "Stop being captain" in its menu.',
++              ),
++            )
++          : resolve(msg('To keep them, choose "Stop being captain" in the captain\'s menu first.')),
++      ];
++
+ /** How many threads go in other projects, and in which: one title for each thread. */
+@@ -84,9 +113,16 @@ function threadsGoing(elsewhere: ReadonlyArray<ProjectThreadsElsewhere>) {
+ 
+-/** Those threads without their projects: a key made of a ref that has both is the project's. */
++/**
++ * Those threads, and the project's own that no list holds, without their projects: a key made of a
++ * ref that has both is the project's.
++ */
+ export const threadRefsElsewhere = (
+   elsewhere: ReadonlyArray<ProjectThreadsElsewhere>,
+-): ReadonlyArray<ScopedThreadRef> =>
+-  threadsGoing(elsewhere).map(({ environmentId, threadId }) =>
++): ReadonlyArray<ScopedThreadRef> => [
++  ...threadsGoing(elsewhere).map(({ environmentId, threadId }) =>
+     scopeThreadRef(environmentId, threadId),
+-  );
++  ),
++  ...elsewhere.flatMap(({ environmentId, takenOverHere = [] }) =>
++    takenOverHere.map((threadId) => scopeThreadRef(environmentId, threadId)),
++  ),
++];
+ 
+@@ -110,2 +146,3 @@ export function threadsElsewhereNotes(
+   const threads = threadsGoing(elsewhere);
++  const startedByAgents = threads.filter((thread) => thread.takenOverTitle === undefined);
+   const unanswered = elsewhere.some((entry) => entry.threads === "no-answer");
+@@ -126,3 +163,8 @@ export function threadsElsewhereNotes(
+     lines: [
+-      ...(threads.length === 0
++      ...takenOverLines(
++        threads.flatMap((thread) => thread.takenOverTitle ?? []),
++        resolve,
++        threads.some((thread) => thread.captainArchived),
++      ),
++      ...(startedByAgents.length === 0
+         ? []
+@@ -130,3 +172,3 @@ export function threadsElsewhereNotes(
+             threadsElsewhereLine(
+-              threads.map((thread) => elsewhereTitle(thread.projectTitle, resolve)),
++              startedByAgents.map((thread) => elsewhereTitle(thread.projectTitle, resolve)),
+               resolve,
+diff --git a/packages/contracts/src/orchestrationV2.ts b/packages/contracts/src/orchestrationV2.ts
+index 874a100c681e24595d3a933603a15d7d5223005f..ce5c6c316a41c76ad8088f8c7852580779144170 100644
+--- a/packages/contracts/src/orchestrationV2.ts
++++ b/packages/contracts/src/orchestrationV2.ts
+@@ -728,3 +728,3 @@ export const OrchestrationV2AppThread = Schema.Struct({
+   captainEndedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+-  /** Set while a captain runs a thread it did not start. Not on shells. */
++  /** Set while a captain runs a thread it did not start. */
+   takenOver: Schema.optional(Schema.NullOr(ThreadTakenOver)),
+@@ -3063,2 +3063,4 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
+   captain: Schema.optional(Schema.NullOr(ThreadCaptain)),
++  /** Deleting its captain deletes it too, so the question names it. Absent from older servers. */
++  takenOver: OrchestrationV2AppThread.fields.takenOver,
+   /** MCP servers and skills this thread switches on or off. Absent: tools follow settings. */
+@@ -3168,2 +3170,3 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
+   captain: OrchestrationV2ThreadShell.fields.captain,
++  takenOver: OrchestrationV2ThreadShell.fields.takenOver,
+   toolOverrides: OrchestrationV2ThreadShell.fields.toolOverrides,
+diff --git a/packages/contracts/src/orchestrationV2ShellWire.ts b/packages/contracts/src/orchestrationV2ShellWire.ts
+index 3e80174450a46321de25ef7d12edda453884e66f..345c250f495c7e6ed8df96c581bb7ac554761d74 100644
+--- a/packages/contracts/src/orchestrationV2ShellWire.ts
++++ b/packages/contracts/src/orchestrationV2ShellWire.ts
+@@ -126,2 +126,3 @@ export const THREAD_SHELL_WIRE_POLICY = {
+   captain: "keep",
++  takenOver: "keep",
+   toolOverrides: "keep",
+diff --git a/packages/contracts/src/projectThreadsElsewhere.ts b/packages/contracts/src/projectThreadsElsewhere.ts
+index 27c3c9b78d13751d38b9d25d649aa4c90a46958f..106e49fddc10a7cdee77597aeb6625e5c04db91f 100644
+--- a/packages/contracts/src/projectThreadsElsewhere.ts
++++ b/packages/contracts/src/projectThreadsElsewhere.ts
+@@ -13,2 +13,6 @@ export const ProjectThreadElsewhere = Schema.Struct({
+   projectTitle: Schema.String,
++  /** Its title, when a captain took it over: it is a person's own. Absent from older servers. */
++  takenOverTitle: Schema.optionalKey(Schema.String),
++  /** That captain is archived: its menu gives the thread back only once it is unarchived. */
++  captainArchived: Schema.optionalKey(Schema.Literal(true)),
+ });
+@@ -23,3 +27,7 @@ export const WsProjectThreadsElsewhereRpc = Rpc.make(PROJECT_THREADS_ELSEWHERE,
+   payload: Schema.Struct({ projectId: ProjectId }),
+-  success: Schema.Struct({ threads: Schema.Array(ProjectThreadElsewhere) }),
++  success: Schema.Struct({
++    threads: Schema.Array(ProjectThreadElsewhere),
++    /** The project's own threads that a captain runs: no list shows them. Absent from older servers. */
++    takenOverHere: Schema.optionalKey(Schema.Array(ThreadId)),
++  }),
+   error: Schema.Union([ProjectThreadsElsewhereError, EnvironmentAuthorizationError]),

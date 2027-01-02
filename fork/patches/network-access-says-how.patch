@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 21:38:58 -0600
+Subject: [PATCH] web: Settings, Network access says how to let other devices
+ in
+
+Intent: With a server started from the command line, Settings, Network access said "Restart with a non-loopback host for remote pairing." A person who does not know what a loopback host is could do nothing with it. It now names the command that sets this up, "t3 up", which asks what to allow and says what else to do when a server already runs in a terminal.
+
+Kind: temporary. Goes when upstream's sentence says what to do.
+
+Upstream: #35521 (closed) is about the same row, for a server behind Tailscale.
+
+Check: none; the sentence alone. "vp run i18n:check" covers the text.
+Fork-Patch: network-access-says-how.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/components/settings/ConnectionsSettings.tsx b/apps/web/src/components/settings/ConnectionsSettings.tsx
+index 2a1f7f0581c7a58a54fe49b1dd7fbf99da5fc149..37d1494cdf3b8a8c1a1c8ea096b1b69119679501 100644
+--- a/apps/web/src/components/settings/ConnectionsSettings.tsx
++++ b/apps/web/src/components/settings/ConnectionsSettings.tsx
+@@ -1119,3 +1119,3 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
+             : currentAuthPolicy === "loopback-browser"
+-              ? gt`Only this machine can connect. Restart with a non-loopback host for remote pairing.`
++              ? gt`Only this machine can connect. To let your other devices in, run \`t3 up\` in a terminal on it.`
+               : gt`Network exposure information is unavailable.`

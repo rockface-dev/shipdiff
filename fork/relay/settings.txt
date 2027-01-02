@@ -1,0 +1,33 @@
+# What the GitHub environment ship-relay holds for a deploy of the relay, by name. All of it is needed.
+# .github/workflows/ship-relay.yml names each one again, because GitHub hands out only what is named there.
+secret CLOUDFLARE_API_TOKEN
+secret PLANETSCALE_API_TOKEN_ID
+secret PLANETSCALE_API_TOKEN
+secret AXIOM_TOKEN
+secret CLERK_SECRET_KEY
+secret CLERK_WEBHOOK_SIGNING_SECRET
+# The .p8 file as Apple gives it, with its line ends.
+secret APNS_PRIVATE_KEY
+# The database's host name. Secret only so that GitHub hides it in the log.
+secret RELAY_PG_HOST
+# The host name of Alchemy's state store. No key either: secret so that GitHub hides it, and nothing public names it.
+secret STATE_STORE_HOST
+variable PLANETSCALE_ORGANIZATION
+variable CLERK_PUBLISHABLE_KEY
+variable CLOUDFLARE_ACCOUNT_ID
+variable AXIOM_ORG_ID
+variable RELAY_API_ZONE_NAME
+variable RELAY_TUNNEL_ZONE_NAME
+variable CLERK_JWT_AUDIENCE
+variable APNS_ENABLED
+variable APNS_ENVIRONMENT
+variable APNS_TEAM_ID
+variable APNS_KEY_ID
+variable APNS_BUNDLE_ID
+variable RELAY_ALERT_NOTIFIER_ID
+variable RELAY_WARNING_NOTIFIER_ID
+variable RELAY_TUNNEL_CLEANUP_MODE
+variable RELAY_LEGACY_TUNNEL_CLEANUP_MODE
+variable CI
+variable ALCHEMY_TELEMETRY_DISABLED
+variable DO_NOT_TRACK

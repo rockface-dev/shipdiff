@@ -1,0 +1,890 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Sat, 2 Jan 2027 00:42:15 -0600
+Subject: [PATCH] A worktree that was to stay when its thread was deleted stays
+ when the rule is switched on later
+
+Intent: a thread was deleted with "Delete worktrees with deleted threads" off, and its worktree was to stay; on the web somebody had chosen "Keep worktree". Switching the rule on weeks later deleted it at once, with the ignored files that only it held. With the rule on, the web asks about a worktree with an .env of its own, and "Keep worktree" was forgotten too: choosing "Edited tracked files" later deleted it with its .env. Now the deletion tells the server what was answered, the deleted thread's record notes that its worktree was to stay, and cleanup keeps it and says so under "Last run". Without an answer the rule of that moment decides. A worktree for which somebody chose "Delete worktree", and whose removal failed, no longer counts as one that was to stay. When several deleted threads used one worktree, the last deletion decides. That holds also for a thread that was given the worktree of another one and has no branch on record. A folder that is to stay also keeps a worktree around it.
+
+Limits: threads deleted before this version have no note, and the rule goes on as before. An older server does not know the note and deletes such a worktree when the rule is on, and it does not hear the answer. The phones do not ask about the worktree, so there the rule decides. While a thread that was not deleted still uses the worktree, that thread's rules decide.
+
+Kind: temporary. Goes when upstream's cleanup leaves the worktrees of threads that were deleted with the rule off, and those somebody chose to keep.
+
+Upstream: none known.
+
+Check: apps/server/src/storageCleanupKeepsToStay.test.ts, and the cases in useThreadActions.permissions.test.ts and client-runtime's commands.test.ts.
+
+Fork-Patch: deleted-thread-worktree-stays.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/orchestration-v2/Orchestrator.ts b/apps/server/src/orchestration-v2/Orchestrator.ts
+index 9328a1502696f14c5caafcf9f6460182beef2be4..e7017d0691b1e00e826c14e7ce38bd623a16aeec 100644
+--- a/apps/server/src/orchestration-v2/Orchestrator.ts
++++ b/apps/server/src/orchestration-v2/Orchestrator.ts
+@@ -92,4 +92,5 @@ import {
+ } from "@t3tools/contracts/providerPolicy";
+ import {
++  DEFAULT_SERVER_SETTINGS,
+   type ServerSettings as ServerSettingsValue,
+   resolveProviderInstanceEnabled,
+@@ -22361,4 +22362,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+       case "thread.delete": {
+         const now = yield* DateTime.now;
++        // Settings that cannot be read stop no deletion. As shipped, the worktree stays.
++        const settings = yield* serverSettings.getSettings.pipe(
++          Effect.orElseSucceed(() => DEFAULT_SERVER_SETTINGS),
++        );
+         const planDeletion = Effect.fn("Orchestrator.planDeletion")(function* (
+           deletion: typeof command,
+@@ -22394,4 +22399,5 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+               now,
+               idAllocator,
++              settings,
+             }),
+           );
+diff --git a/apps/server/src/orchestration-v2/ThreadDeletion.ts b/apps/server/src/orchestration-v2/ThreadDeletion.ts
+index 92f54c99d1c85808b9cc2a80b88c99fabe77637b..c7c3e13040c7da3f4b5628fab708c5562c87752b 100644
+--- a/apps/server/src/orchestration-v2/ThreadDeletion.ts
++++ b/apps/server/src/orchestration-v2/ThreadDeletion.ts
+@@ -4,7 +4,9 @@ import type {
+   OrchestrationV2ThreadProjection,
+ } from "@t3tools/contracts/orchestrationV2";
++import type { ServerSettings } from "@t3tools/contracts/settings";
+ import type * as DateTime from "effect/DateTime";
+ import * as Effect from "effect/Effect";
+ 
++import { worktreeStaysNote } from "../workspace/worktreesToStay.ts";
+ import type { PendingOrchestrationEffectV2 } from "./EffectOutbox.ts";
+ import type * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+@@ -32,4 +34,6 @@ export const planThreadDeletion = Effect.fn("ThreadDeletion.planThreadDeletion")
+   readonly now: DateTime.Utc;
+   readonly idAllocator: IdAllocator.IdAllocatorV2["Service"];
++  /** As they are now: they say whether the thread's worktree is to stay. */
++  readonly settings?: ServerSettings;
+ }): Effect.fn.Return<ThreadDeletionPlan, IdAllocator.IdAllocatorV2Error> {
+   const { command, projection, now, idAllocator } = input;
+@@ -71,4 +75,5 @@ export const planThreadDeletion = Effect.fn("ThreadDeletion.planThreadDeletion")
+       deletedAt: projection.thread.deletedAt ?? now,
+       titleRegeneration: null,
++      ...worktreeStaysNote(input.settings, projection.thread, command.worktreeAnswer),
+       // Linked threads show again once their captain is gone, and their own Remove clears the rest.
+       ...(projection.thread.linkedThreads === undefined ? {} : { linkedThreads: [] }),
+diff --git a/apps/server/src/orchestration-v2/ThreadForkService.test.ts b/apps/server/src/orchestration-v2/ThreadForkService.test.ts
+index b3df99c3d6541de747c8a154281fb246c219bd24..8b32728b07df684ee8983ef6f161e818c0698aa1 100644
+--- a/apps/server/src/orchestration-v2/ThreadForkService.test.ts
++++ b/apps/server/src/orchestration-v2/ThreadForkService.test.ts
+@@ -265,4 +265,5 @@ it.effect("does not carry the source's rollback, limit recovery, move or title j
+         status: "renamed",
+       },
++      worktreeStays: true,
+     };
+     const result = yield* planFork(sourceRun, {
+@@ -279,4 +280,5 @@ it.effect("does not carry the source's rollback, limit recovery, move or title j
+       "unsettledAt",
+       "lastTitleRegeneration",
++      "worktreeStays",
+     ] as const;
+     assert.deepEqual(
+diff --git a/apps/server/src/orchestration-v2/ThreadForkService.ts b/apps/server/src/orchestration-v2/ThreadForkService.ts
+index 79953736df5783196cbff377ad0c09874574f0d7..72e86f82fc82ae762de3805223515c56e3d5ce7b 100644
+--- a/apps/server/src/orchestration-v2/ThreadForkService.ts
++++ b/apps/server/src/orchestration-v2/ThreadForkService.ts
+@@ -124,4 +124,6 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
+         captainReleasedAt: _captainReleasedAt,
+         linkedThreads: _linkedThreads,
++        // What a deleted source notes about its worktree.
++        worktreeStays: _worktreeStays,
+         ...inherited
+       } = input.sourceProjection.thread;
+diff --git a/apps/server/src/project/ProjectService.ts b/apps/server/src/project/ProjectService.ts
+index 33e10de72a994a4cbd85866b98239a38295cb252..2000126f567925e925b2fc1c12d021f1b308708d 100644
+--- a/apps/server/src/project/ProjectService.ts
++++ b/apps/server/src/project/ProjectService.ts
+@@ -10,4 +10,5 @@ import {
+   type ProjectSnapshot,
+ } from "@t3tools/contracts/project";
++import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+ import * as HostProcess from "@t3tools/shared/HostProcess";
+ import * as KeyedLock from "@t3tools/shared/KeyedLock";
+@@ -926,4 +927,7 @@ export const make = Effect.gen(function* () {
+       now,
+       idAllocator,
++      settings: yield* serverSettings.getSettings.pipe(
++        Effect.orElseSucceed(() => DEFAULT_SERVER_SETTINGS),
++      ),
+     });
+     const committed = yield* eventSink.commitCommand({
+diff --git a/apps/server/src/storageCleanup.ts b/apps/server/src/storageCleanup.ts
+index dd573a3cd221683cc23dd68e6d3ba23a890f7ecd..da340e2c257b6520ad539faac5c87982d62b4181 100644
+--- a/apps/server/src/storageCleanup.ts
++++ b/apps/server/src/storageCleanup.ts
+@@ -90,4 +90,5 @@ import { type CleanupRules, cleanupRulesFor, ownEnvReason } from "./workspace/ow
+ import * as TaskFolders from "./workspace/TaskFolders.ts";
+ import { withWorkspaceLease } from "./workspace/workspaceLease.ts";
++import { worktreesToStay } from "./workspace/worktreesToStay.ts";
+ import * as HostProcess from "@t3tools/shared/HostProcess";
+ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+@@ -1910,22 +1911,21 @@ const make = Effect.gen(function* () {
+               THEN json_extract(t.payload_json, '$.worktreePath') END IS NOT NULL
+         `.pipe(NodeSqliteClient.readOnly);
+-    // A deleted thread without a branch owns only a scratch folder; any other path is not its own.
+-    const deletedThreads = yield* Effect.filter(
+-      yield* Effect.forEach(deletedRows, (row) =>
+-        decodeCleanupThread(row.payload_json).pipe(
+-          Effect.map((thread) => ({ ...thread, workspaceRoot: row.workspaceRoot })),
+-        ),
++    const everyDeleted = yield* Effect.forEach(deletedRows, (row) =>
++      decodeCleanupThread(row.payload_json).pipe(
++        Effect.map((thread) => ({ ...thread, workspaceRoot: row.workspaceRoot })),
+       ),
+-      (thread) =>
+-        thread.worktreePath === null
+-          ? Effect.succeed(false)
+-          : thread.branch !== null
+-            ? Effect.succeed(true)
+-            : canonical(thread.worktreePath).pipe(
+-                Effect.map(
+-                  (key) =>
+-                    scratchRoot !== null && pathKey(path.dirname(key)) === pathKey(scratchRoot),
+-                ),
++    );
++    // A deleted thread without a branch owns only a scratch folder; any other path is not its own.
++    const deletedThreads = yield* Effect.filter(everyDeleted, (thread) =>
++      thread.worktreePath === null
++        ? Effect.succeed(false)
++        : thread.branch !== null
++          ? Effect.succeed(true)
++          : canonical(thread.worktreePath).pipe(
++              Effect.map(
++                (key) =>
++                  scratchRoot !== null && pathKey(path.dirname(key)) === pathKey(scratchRoot),
+               ),
++            ),
+     );
+     const snapshot = yield* readThreads();
+@@ -2022,4 +2022,13 @@ const make = Effect.gen(function* () {
+       canonical(thread.worktreePath!),
+     );
++    // Also by one that only used it: a thread that was given this folder has no branch of its own.
++    const toStay = worktreesToStay(
++      yield* Effect.forEach(everyDeleted, (thread) =>
++        canonical(thread.worktreePath!).pipe(Effect.map((key) => ({ thread, key }))),
++      ),
++    );
++    // One that is gone from the disk holds no folder around it.
++    const missingKeys = new Set([...missingPaths].map(pathKey));
++    const standingToStay = [...toStay].filter((key) => !missingKeys.has(key));
+     const deletedByPath = Map.groupBy(deletedThreads, (_thread, index) => deletedKeys[index]!);
+     const candidates = [
+@@ -2032,4 +2041,5 @@ const make = Effect.gen(function* () {
+             ?.find(
+               (deleted) =>
++                !toStay.has(worktreeKey) &&
+                 resolveWorktreeCleanup(serverSettings, deleted.projectId).worktreeOnDelete &&
+                 worktreeOwner([deleted, ...group]) === deleted,
+@@ -2116,5 +2126,12 @@ const make = Effect.gen(function* () {
+         if (!exists) return;
+         if (deleted && !settings.worktreeOnDelete) return keep("no rules apply");
+-        const elsewhere = yield* threadsElsewhereInFolder(liveKeys);
++        if (deleted && toStay.has(worktreeKey))
++          return keep("its worktree was kept when its thread was deleted");
++        // A folder inside this one that is to stay would go with it. Of a folder with several
++        // checkouts all was to stay, also when the thread's own checkout is gone.
++        const elsewhere = yield* threadsElsewhereInFolder([
++          ...liveKeys,
++          ...(taskFolder === null ? standingToStay : toStay),
++        ]);
+         if (elsewhere > 0 || (members.length > 1 && worktreeOwner(members) === undefined))
+           return keep(`shared by ${members.length + elsewhere} threads`);
+diff --git a/apps/server/src/storageCleanupKeepsToStay.test.ts b/apps/server/src/storageCleanupKeepsToStay.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..33348d2a43ffe25ddd69add1a29f74b8113e3db1
+--- /dev/null
++++ b/apps/server/src/storageCleanupKeepsToStay.test.ts
+@@ -0,0 +1,524 @@
++import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
++import * as NodeServices from "@effect/platform-node/NodeServices";
++import { assert, describe, it } from "@effect/vitest";
++import { CommandId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import type { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
++import type { WorktreeCleanupRules } from "@t3tools/contracts/settings";
++import * as Context from "effect/Context";
++import * as DateTime from "effect/DateTime";
++import * as Effect from "effect/Effect";
++import * as FileSystem from "effect/FileSystem";
++import * as Layer from "effect/Layer";
++import * as SqlClient from "effect/sql/SqlClient";
++import * as TestClock from "effect/testing/TestClock";
++
++import { makeRollbackAdapter } from "../testkit/CheckpointFixtures.ts";
++import {
++  makeThread,
++  TEST_MODEL_SELECTION as modelSelection,
++  TEST_PROVIDER_DRIVER as driver,
++  TEST_PROVIDER_INSTANCE_ID as instanceId,
++  threadCreatedEvent,
++} from "../testkit/PersistenceFixtures.ts";
++import * as ProviderReplayHarness from "../testkit/ProviderReplayHarness.ts";
++import * as ServerConfig from "./config.ts";
++import * as GitManager from "./git/GitManager.ts";
++import * as GitWorkflowService from "./git/GitWorkflowService.ts";
++import * as EffectWorker from "./orchestration-v2/EffectWorker.ts";
++import * as EventSink from "./orchestration-v2/EventSink.ts";
++import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
++import * as PendingSettleScripts from "./orchestration-v2/PendingSettleScripts.ts";
++import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
++import * as ProviderAdapterRegistry from "./orchestration-v2/ProviderAdapterRegistry.ts";
++import * as RuntimeLayer from "./orchestration-v2/runtimeLayer.ts";
++import * as SqlitePersistence from "./persistence/Sqlite.ts";
++import * as ProjectEnrichmentService from "./project/ProjectEnrichmentService.ts";
++import * as ProjectService from "./project/ProjectService.ts";
++import { ServerActivation } from "./serverActivation.ts";
++import * as ServerSettings from "./serverSettings.ts";
++import * as StorageCleanup from "./storageCleanup.ts";
++import * as TerminalManager from "./terminal/Manager.ts";
++import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
++import * as TaskFolders from "./workspace/TaskFolders.ts";
++import * as WorkspacePaths from "./workspace/WorkspacePaths.ts";
++import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
++
++/** What stays when the server stops: its disk and its database. */
++const layerMachine = GitVcsDriver.layer.pipe(
++  Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "worktree-to-stay-" })),
++  Layer.provideMerge(
++    Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, SqlitePersistence.layerMemory),
++  ),
++);
++
++const unresolved = {
++  repositoryIdentity: null,
++  faviconPath: null,
++  repositoryIdentityResolved: false,
++};
++const layerProjects = RuntimeLayer.layerProjectService.pipe(
++  Layer.provide(
++    Layer.succeed(ProjectEnrichmentService.ProjectEnrichmentService, {
++      peek: () => Effect.succeed(unresolved),
++      request: () => Effect.void,
++      readRepositoryIdentity: () => Effect.succeed(null),
++      getAvailable: () => Effect.succeed(unresolved),
++      invalidate: () => Effect.void,
++      refreshRepositoryIdentity: () => Effect.void,
++      subscribeChanges: Effect.never,
++    }),
++  ),
++  Layer.provide(
++    Layer.succeed(WorkspacePaths.WorkspacePaths, {
++      normalizeWorkspaceRoot: (workspaceRoot) => Effect.succeed(workspaceRoot),
++      resolveRelativePathWithinRoot: ({ workspaceRoot, relativePath }) =>
++        Effect.succeed({ absolutePath: `${workspaceRoot}/${relativePath}`, relativePath }),
++    }),
++  ),
++);
++
++interface Rule {
++  readonly worktreeOnDelete: boolean;
++  /** Set for the project itself, and then the machine's is the other way round. */
++  readonly ofProject?: boolean;
++}
++const ON: Rule = { worktreeOnDelete: true };
++const OFF: Rule = { worktreeOnDelete: false };
++
++const home = ProjectId.make("home");
++const settingsWith = ({ worktreeOnDelete, ofProject = false }: Rule) => {
++  const rules = (onDelete: boolean): WorktreeCleanupRules => ({
++    worktreeKeepWhen: "tracked-changes",
++    worktreeAfterDays: null,
++    worktreeSettledAfterDays: null,
++    worktreeOnMerge: false,
++    worktreeOnDelete: onDelete,
++    worktreeUnchanged: false,
++  });
++  return {
++    providerInstances: { [instanceId]: { driver, enabled: true } },
++    storageCleanup: rules(ofProject ? !worktreeOnDelete : worktreeOnDelete),
++    ...(ofProject
++      ? {
++          projectSettingsOverrides: {
++            [home]: {
++              worktreeCleanup: { mode: "custom" as const, rules: rules(worktreeOnDelete) },
++            },
++          },
++        }
++      : {}),
++  };
++};
++
++/** One run of the server on this machine, from its start to its stop. */
++const server = (rule: Rule) => {
++  const settings = settingsWith(rule);
++  const layerSettings = ServerSettings.layerTest(settings);
++  return Layer.unwrap(
++    Effect.map(SqlClient.SqlClient, (sql) =>
++      Layer.mergeAll(
++        ProviderReplayHarness.layerWithRegistry(
++          { name: "worktree-to-stay" },
++          ProviderAdapterRegistry.layerFromAdapters([makeRollbackAdapter({ instanceId, driver })]),
++          {
++            databaseLayer: Layer.succeed(SqlClient.SqlClient, sql),
++            runEffectWorker: false,
++            settings,
++          },
++        ),
++        layerProjects.pipe(Layer.provide(layerSettings)),
++        layerSettings,
++        ProjectStore.layer,
++        IdAllocator.layer,
++      ),
++    ),
++  );
++};
++const during =
++  (rule: Rule) =>
++  <A, E, R>(work: Effect.Effect<A, E, R>) =>
++    work.pipe(Effect.provide(server(rule), { local: true }));
++
++/** The server's own clean-up. Only what the threads here never use is a stub. */
++const sweep = Effect.gen(function* () {
++  const context = yield* Layer.build(StorageCleanup.layer).pipe(
++    Effect.provideService(GitWorkflowService.GitWorkflowService, {
++      currentBranch: () => Effect.succeed(null),
++    } as unknown as GitWorkflowService.GitWorkflowService["Service"]),
++    Effect.provideService(GitManager.GitManager, {
++      invalidateStatus: () => Effect.void,
++    } as unknown as GitManager.GitManager["Service"]),
++    Effect.provideService(TerminalManager.TerminalManager, {
++      listMetadata: Effect.succeed([]),
++    } as unknown as TerminalManager.TerminalManager["Service"]),
++    Effect.provideService(PendingSettleScripts.PendingSettleScripts, {
++      has: () => false,
++    } as unknown as PendingSettleScripts.PendingSettleScripts["Service"]),
++    Effect.provideService(TaskFolders.TaskFolders, {
++      // A folder with a checkout of each of several repositories.
++      find: (target: string) => {
++        const root = /^.*-several(?=\/)/.exec(target)?.[0];
++        return Effect.succeed(root === undefined ? null : { root, repositories: [] });
++      },
++    } as unknown as TaskFolders.TaskFolders["Service"]),
++    Effect.provideService(ServerActivation, Effect.never),
++  );
++  const { entries } = yield* Context.get(context, StorageCleanup.StorageCleanup).runNow;
++  return entries.flatMap(({ threadId, outcome, reason }) =>
++    // That is a thread nobody deleted.
++    reason === "No rules apply" ? [] : [`${threadId} ${outcome}: ${reason}`],
++  );
++}).pipe(Effect.scoped);
++
++const makeRepository = Effect.gen(function* () {
++  const fs = yield* FileSystem.FileSystem;
++  const git = yield* GitVcsDriver.GitVcsDriver;
++  const { worktreesDir } = yield* ServerConfig.ServerConfig;
++  const repo = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "to-stay-" }));
++  const command = (cwd: string, ...args: ReadonlyArray<string>) =>
++    git.execute({ operation: "worktree-to-stay-test", cwd, args });
++  yield* command(repo, "init", "-b", "main");
++  yield* command(repo, "config", "user.email", "test@example.test");
++  yield* command(repo, "config", "user.name", "Test");
++  yield* command(repo, "commit", "--allow-empty", "-m", "initial");
++  yield* fs.makeDirectory(worktreesDir, { recursive: true });
++  const root = yield* fs.realPath(worktreesDir);
++  return {
++    fs,
++    repo,
++    addWorktree: Effect.fnUntraced(function* (branch: string) {
++      const at = `${root}/${branch}`;
++      yield* command(repo, "worktree", "add", "-b", branch, at);
++      yield* fs.writeFileString(`${at}/notes.txt`, `${branch}\n`);
++      return at;
++    }),
++  };
++});
++
++const createProject = (projectId: ProjectId, workspaceRoot: string) =>
++  ProjectService.ProjectService.use((projects) =>
++    projects.create({
++      commandId: CommandId.make(`create:${projectId}`),
++      projectId,
++      title: projectId,
++      workspaceRoot,
++    }),
++  );
++const createThread = (
++  name: string,
++  branch: string | null,
++  worktreePath: string,
++  projectId = home,
++) => {
++  const threadId = ThreadId.make(name);
++  return Orchestrator.OrchestratorV2.use((orchestrator) =>
++    orchestrator.dispatch({
++      type: "thread.create",
++      commandId: CommandId.make(`create:${name}`),
++      threadId,
++      projectId,
++      title: name,
++      modelSelection,
++      runtimeMode: "full-access",
++      interactionMode: "default",
++      branch,
++      worktreePath,
++      createdBy: "user",
++      creationSource: "web",
++    }),
++  ).pipe(Effect.as(threadId));
++};
++/** Until the server has done all that a deletion asks for, or the sweep would wait for that. */
++const afterwards = <A, E, R>(deletion: Effect.Effect<A, E, R>) =>
++  deletion.pipe(
++    Effect.andThen(EffectWorker.OrchestrationEffectWorkerV2.use((worker) => worker.drain())),
++    // A later deletion has a later time.
++    Effect.andThen(TestClock.adjust("1 minute")),
++  );
++const deleteThread = (
++  threadId: ThreadId,
++  worktreeAnswer?: { readonly path: string; readonly stays: boolean },
++) =>
++  afterwards(
++    Orchestrator.OrchestratorV2.use((orchestrator) =>
++      orchestrator.dispatch({
++        type: "thread.delete",
++        commandId: CommandId.make(`delete:${threadId}:${worktreeAnswer?.stays}`),
++        threadId,
++        ...(worktreeAnswer === undefined ? {} : { worktreeAnswer }),
++      }),
++    ),
++  );
++const removeProject = (projectId: ProjectId) =>
++  afterwards(
++    ProjectService.ProjectService.use((projects) =>
++      projects.delete({ commandId: CommandId.make(`remove:${projectId}`), projectId, force: true }),
++    ),
++  );
++
++const toStay = "Its worktree was kept when its thread was deleted";
++const gone = "Thread was deleted";
++
++describe("a worktree that was to stay when its thread was deleted", () => {
++  it.effect.each([
++    { name: "by itself", by: "thread" as const, rule: OFF },
++    { name: "with its project", by: "project" as const, rule: OFF },
++    {
++      name: "in a project with a rule of its own",
++      by: "thread" as const,
++      rule: { ...OFF, ofProject: true },
++    },
++  ])("stays when the rule is switched on later: $name", ({ by, rule }) =>
++    Effect.gen(function* () {
++      const { fs, repo, addWorktree } = yield* makeRepository;
++      const kept = yield* addWorktree("kept");
++      const later = yield* addWorktree("later");
++      const other = ProjectId.make("other");
++      yield* during(rule)(
++        Effect.gen(function* () {
++          yield* createProject(home, repo);
++          yield* createProject(other, `${repo}/other`);
++          const threadId = yield* createThread("kept", "kept", kept);
++          yield* createThread("later", "later", later, other);
++          yield* by === "thread" ? deleteThread(threadId) : removeProject(home);
++          yield* sweep;
++        }),
++      );
++
++      // Switched on, off and on again. Somebody who deletes now was told that the worktree goes.
++      yield* during(ON)(
++        Effect.gen(function* () {
++          assert.deepEqual(yield* sweep, [`kept kept: ${toStay}`]);
++          yield* deleteThread(ThreadId.make("later"));
++          assert.sameMembers(yield* sweep, [`kept kept: ${toStay}`, `later removed: ${gone}`]);
++        }),
++      );
++      yield* during(OFF)(sweep);
++      assert.deepEqual(yield* during(ON)(sweep), [`kept kept: ${toStay}`]);
++      assert.equal(yield* fs.readFileString(`${kept}/notes.txt`), "kept\n");
++      assert.isFalse(yield* fs.exists(later));
++    }).pipe(Effect.scoped, Effect.provide(layerMachine)),
++  );
++
++  it.effect.each([
++    { first: OFF, last: ON, stays: false },
++    { first: ON, last: OFF, stays: true },
++  ])(
++    "goes by the last deletion when several threads used it, stays: $stays",
++    ({ first, last, stays }) =>
++      Effect.gen(function* () {
++        const { fs, repo, addWorktree } = yield* makeRepository;
++        const worktree = yield* addWorktree("shared");
++        const firstId = yield* during(first)(
++          Effect.gen(function* () {
++            yield* createProject(home, repo);
++            const threadId = yield* createThread("first", "shared", worktree);
++            yield* createThread("last", "shared", worktree);
++            yield* deleteThread(threadId);
++            yield* sweep;
++            return threadId;
++          }),
++        );
++        assert.isTrue(yield* fs.exists(worktree), `${firstId} left it to the other thread`);
++        yield* during(last)(deleteThread(ThreadId.make("last")));
++
++        const report = yield* during(ON)(sweep);
++        assert.equal(yield* fs.exists(worktree), stays);
++        if (stays) assert.sameMembers(report, [`first kept: ${toStay}`, `last kept: ${toStay}`]);
++        else assert.include(report.join("\n"), `removed: ${gone}`);
++      }).pipe(Effect.scoped, Effect.provide(layerMachine)),
++  );
++
++  it.effect.each([
++    { rule: ON, answer: true, stays: true },
++    { rule: OFF, answer: false, stays: false },
++    // A page of an older version, a phone, or nobody was asked.
++    { rule: ON, answer: undefined, stays: false },
++    { rule: OFF, answer: undefined, stays: true },
++  ])(
++    "goes by what was answered, else by the rule: $rule.worktreeOnDelete, $answer",
++    ({ rule, answer, stays }) =>
++      Effect.gen(function* () {
++        const { fs, repo, addWorktree } = yield* makeRepository;
++        const worktree = yield* addWorktree("asked");
++        const own = yield* addWorktree("own");
++        const at = yield* DateTime.now;
++        // Subagents that go with the thread: one in its worktree, one in a worktree of its own.
++        const subagent = (name: string, branch: string, worktreePath: string) =>
++          threadCreatedEvent(
++            `created:${name}`,
++            makeThread(ThreadId.make(name), at, {
++              projectId: home,
++              branch,
++              worktreePath,
++              lineage: {
++                parentThreadId: ThreadId.make("asked"),
++                rootThreadId: ThreadId.make("asked"),
++                relationshipToParent: "subagent",
++              },
++            }),
++          );
++        yield* during(rule)(
++          Effect.gen(function* () {
++            yield* createProject(home, repo);
++            const threadId = yield* createThread("asked", "asked", worktree);
++            yield* EventSink.EventSinkV2.use((sink) =>
++              sink.write({
++                events: [subagent("beside", "asked", worktree), subagent("apart", "own", own)],
++              }),
++            );
++            yield* deleteThread(
++              threadId,
++              answer === undefined ? undefined : { path: worktree, stays: answer },
++            );
++          }),
++        );
++        const report = (yield* during(ON)(sweep)).join("\n");
++        assert.equal(yield* fs.exists(`${worktree}/notes.txt`), stays, report);
++        assert.include(report, stays ? `asked kept: ${toStay}` : `removed: ${gone}`);
++        // Nobody was asked about that one, so the rule of that time decides.
++        assert.equal(yield* fs.exists(`${own}/notes.txt`), !rule.worktreeOnDelete, report);
++      }).pipe(Effect.scoped, Effect.provide(layerMachine)),
++  );
++
++  it.effect("stays by the answer about a thread that was given the worktree of another one", () =>
++    Effect.gen(function* () {
++      const { fs, repo, addWorktree } = yield* makeRepository;
++      const worktree = yield* addWorktree("given");
++      const report = yield* during(ON)(
++        Effect.gen(function* () {
++          yield* createProject(home, repo);
++          const owner = yield* createThread("owner", "given", worktree);
++          // As after "Choose folder" for a thread whose own folder is gone.
++          const guest = yield* createThread("guest", null, worktree);
++          yield* deleteThread(owner);
++          yield* deleteThread(guest, { path: worktree, stays: true });
++          return yield* sweep;
++        }),
++      );
++      assert.deepEqual(report, [`owner kept: ${toStay}`]);
++      assert.isTrue(yield* fs.exists(`${worktree}/notes.txt`));
++    }).pipe(Effect.scoped, Effect.provide(layerMachine)),
++  );
++
++  it.effect("goes when it was deleted elsewhere while the question stood open", () =>
++    Effect.gen(function* () {
++      const { fs, repo, addWorktree } = yield* makeRepository;
++      const worktree = yield* addWorktree("twice");
++      yield* during(OFF)(
++        Effect.gen(function* () {
++          yield* createProject(home, repo);
++          const threadId = yield* createThread("twice", "twice", worktree);
++          yield* deleteThread(threadId);
++          yield* deleteThread(threadId, { path: worktree, stays: false });
++        }),
++      );
++      assert.deepEqual(yield* during(ON)(sweep), [`twice removed: ${gone}`]);
++      assert.isFalse(yield* fs.exists(worktree));
++    }).pipe(Effect.scoped, Effect.provide(layerMachine)),
++  );
++
++  it.effect("stays with a worktree around it whose thread was deleted before", () =>
++    Effect.gen(function* () {
++      const { fs, repo, addWorktree } = yield* makeRepository;
++      const outer = yield* addWorktree("outer");
++      const inner = `${outer}/inner`;
++      yield* fs.makeDirectory(inner);
++      yield* fs.writeFileString(`${inner}/notes.txt`, "inner\n");
++      yield* during(ON)(
++        Effect.gen(function* () {
++          yield* createProject(home, repo);
++          const threadId = yield* createThread("outer", "outer", outer);
++          yield* createThread("inner", "outer", inner);
++          yield* deleteThread(threadId);
++          assert.deepEqual(yield* sweep, ["outer kept: Shared by 2 threads"]);
++        }),
++      );
++      yield* during(OFF)(deleteThread(ThreadId.make("inner")));
++      assert.sameMembers(yield* during(ON)(sweep), [
++        "outer kept: Shared by 2 threads",
++        `inner kept: ${toStay}`,
++      ]);
++      assert.equal(yield* fs.readFileString(`${inner}/notes.txt`), "inner\n");
++
++      // Once somebody removed the folder inside, nothing is left that is to stay.
++      yield* fs.remove(inner, { recursive: true });
++      assert.include((yield* during(ON)(sweep)).join("\n"), `outer removed: ${gone}`);
++    }).pipe(Effect.scoped, Effect.provide(layerMachine)),
++  );
++
++  it.effect(
++    "stays as a folder of several repositories when the project's own checkout is gone",
++    () =>
++      Effect.gen(function* () {
++        const { fs, repo, addWorktree } = yield* makeRepository;
++        const folder = `${yield* addWorktree("unused")}-several`;
++        const other = `${folder}/other`;
++        yield* fs.makeDirectory(other, { recursive: true });
++        yield* fs.writeFileString(`${other}/notes.txt`, "other\n");
++        yield* during(OFF)(
++          Effect.gen(function* () {
++            yield* createProject(home, repo);
++            yield* deleteThread(yield* createThread("several", "several", `${folder}/checkout`));
++          }),
++        );
++        assert.deepEqual(yield* during(ON)(sweep), [`several kept: ${toStay}`]);
++        // Nor does it go with a thread that used one of the checkouts that are left.
++        yield* during(ON)(
++          Effect.gen(function* () {
++            yield* deleteThread(yield* createThread("other", "other", other));
++          }),
++        );
++        assert.sameMembers(yield* during(ON)(sweep), [
++          `several kept: ${toStay}`,
++          "other kept: Shared by 2 threads",
++        ]);
++        assert.equal(yield* fs.readFileString(`${other}/notes.txt`), "other\n");
++      }).pipe(Effect.scoped, Effect.provide(layerMachine)),
++  );
++
++  it.effect.each([
++    { name: "a subagent that is still listed", live: true },
++    { name: "the record of a version that noted nothing", live: false },
++  ])("with $name", ({ live }) =>
++    Effect.gen(function* () {
++      const { fs, repo, addWorktree } = yield* makeRepository;
++      const worktree = yield* addWorktree("older");
++      const at = yield* DateTime.now;
++      const write = (name: string, overrides: Partial<OrchestrationV2AppThread>) =>
++        EventSink.EventSinkV2.use((sink) =>
++          sink.write({
++            events: [
++              threadCreatedEvent(
++                `created:${name}`,
++                makeThread(ThreadId.make(name), at, {
++                  projectId: home,
++                  branch: "older",
++                  worktreePath: worktree,
++                  ...overrides,
++                }),
++              ),
++            ],
++          }),
++        );
++      const report = yield* during(OFF)(
++        Effect.gen(function* () {
++          yield* createProject(home, repo);
++          if (!live) return yield* write("owner", { deletedAt: at });
++          const owner = yield* createThread("owner", "older", worktree);
++          yield* deleteThread(owner);
++          yield* write("child", {
++            lineage: {
++              parentThreadId: owner,
++              rootThreadId: owner,
++              relationshipToParent: "subagent",
++            },
++          });
++        }),
++      ).pipe(Effect.andThen(during(ON)(sweep)));
++      // Nobody knows what was said then, so the rule goes on as before.
++      assert.deepEqual(report, live ? [] : [`owner removed: ${gone}`]);
++      assert.equal(yield* fs.exists(worktree), live);
++    }).pipe(Effect.scoped, Effect.provide(layerMachine)),
++  );
++});
+diff --git a/apps/server/src/workspace/worktreesToStay.ts b/apps/server/src/workspace/worktreesToStay.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..e26cb9512ad1708e36ca76bcc15771385d4c8ae4
+--- /dev/null
++++ b/apps/server/src/workspace/worktreesToStay.ts
+@@ -0,0 +1,44 @@
++import type { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
++import type { ServerSettings } from "@t3tools/contracts/settings";
++import { resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
++import * as DateTime from "effect/DateTime";
++
++/**
++ * What a deleted thread notes about its worktree, and changing a rule later does not take it back:
++ * what somebody answered when asked about it, and without an answer that it stays while the rule for
++ * deleted threads is off. Side chats and subagents go with the same command, and nobody was asked
++ * about a worktree of their own, so an answer counts for its path only.
++ */
++export const worktreeStaysNote = (
++  settings: ServerSettings | undefined,
++  thread: Pick<OrchestrationV2AppThread, "projectId" | "worktreePath">,
++  answer?: { readonly path: string; readonly stays: boolean },
++): Pick<OrchestrationV2AppThread, "worktreeStays"> => {
++  if (thread.worktreePath === null) return {};
++  // Deleted on a phone while the question stood open: the answer takes that note back.
++  if (answer?.path === thread.worktreePath)
++    return { worktreeStays: answer.stays ? true : undefined };
++  return settings === undefined ||
++    resolveWorktreeCleanup(settings, thread.projectId).worktreeOnDelete
++    ? {}
++    : { worktreeStays: true };
++};
++
++/** The worktrees, by key, that were to stay when the last of their threads was deleted. */
++export const worktreesToStay = (
++  deleted: ReadonlyArray<{
++    readonly thread: Pick<OrchestrationV2AppThread, "deletedAt" | "worktreeStays">;
++    readonly key: string;
++  }>,
++): ReadonlySet<string> => {
++  const last = new Map<string, { readonly at: number; readonly stays: boolean }>();
++  for (const { thread, key } of deleted) {
++    const { deletedAt, worktreeStays: stays = false } = thread;
++    const at = deletedAt === null ? 0 : DateTime.toEpochMillis(deletedAt);
++    const before = last.get(key);
++    // Deleted in the same moment, as with a project: one that was to stay is enough.
++    if (before === undefined || at > before.at || (at === before.at && stays))
++      last.set(key, { at, stays });
++  }
++  return new Set([...last].flatMap(([key, { stays }]) => (stays ? [key] : [])));
++};
+diff --git a/apps/web/src/hooks/useThreadActions.permissions.test.ts b/apps/web/src/hooks/useThreadActions.permissions.test.ts
+index a13d5360a8b8cef084a3ac72437ece3dda52ac3f..a82ba9a69fb8df126f6dde703ba2de10a319bd75 100644
+--- a/apps/web/src/hooks/useThreadActions.permissions.test.ts
++++ b/apps/web/src/hooks/useThreadActions.permissions.test.ts
+@@ -697,4 +697,8 @@ describe("thread action permissions", () => {
+     expect((await useThreadActions().deleteThread(target))._tag).toBe("Success");
+     expect(state.requests.map((request) => request.action)).toEqual(["stopSession", "delete"]);
++    expect(state.requests[1]!.input).toEqual({
++      threadId: target.threadId,
++      worktreeAnswer: { path: "/worktrees/thread", stays: true },
++    });
+   });
+ 
+@@ -811,4 +815,8 @@ describe("thread action permissions", () => {
+       );
+     expect(state.requests.some(({ action }) => action === "removeWorktree")).toBe(asks);
++    expect(state.requests.find(({ action }) => action === "delete")?.input).toEqual({
++      threadId: target.threadId,
++      ...(asks ? { worktreeAnswer: { path: "/worktrees/thread", stays: false } } : {}),
++    });
+   });
+ 
+diff --git a/apps/web/src/hooks/useThreadActions.ts b/apps/web/src/hooks/useThreadActions.ts
+index 92a08ba2a1ee9ec16fa4c9a36d5911ace89bf206..052ba968fc3ffdeea229bbf3b80048cbbb1e4be8 100644
+--- a/apps/web/src/hooks/useThreadActions.ts
++++ b/apps/web/src/hooks/useThreadActions.ts
+@@ -756,4 +756,5 @@ export function useThreadActions() {
+     }
+     let shouldDeleteWorktree = false;
++    let answered: { worktreeAnswer?: { path: string; stays: boolean } } = {};
+     const environmentSettings = environmentConfig?.settings;
+     const automaticWorktreeCleanup = environmentSettings
+@@ -793,4 +794,5 @@ export function useThreadActions() {
+       if (confirmationResult.value === "cancel") return AsyncResult.failure(Cause.interrupt());
+       shouldDeleteWorktree = confirmationResult.value === "delete";
++      answered = { worktreeAnswer: { path: orphanedWorktreePath, stays: !shouldDeleteWorktree } };
+     }
+ 
+@@ -824,5 +826,5 @@ export function useThreadActions() {
+     const deleteResult = await deleteThreadMutation({
+       environmentId: threadRef.environmentId,
+-      input: { threadId: threadRef.threadId },
++      input: { threadId: threadRef.threadId, ...answered },
+     }).finally(stopWatchingHistory);
+     if (deleteResult._tag === "Failure") {
+diff --git a/packages/client-runtime/src/operations/commands.test.ts b/packages/client-runtime/src/operations/commands.test.ts
+index cd934ad67d445bb7391d3587e827e938736702a3..b35ebb1750cd124d7c690c0edcb3ed6be6a29daf 100644
+--- a/packages/client-runtime/src/operations/commands.test.ts
++++ b/packages/client-runtime/src/operations/commands.test.ts
+@@ -66,4 +66,5 @@ import {
+ import { isAtomCommandOutcomeUnknown } from "../state/runtime.ts";
+ import {
++  deleteThread,
+   confirmSideChatTurn,
+   forkSideChat,
+@@ -198,4 +199,22 @@ describe("V2 environment commands", () => {
+   );
+ 
++  it.effect("deletes a thread with what was answered about its worktree", () =>
++    Effect.gen(function* () {
++      const commands: OrchestrationV2Command[] = [];
++      const supervisor = yield* makeSupervisor({ commands, projects: [] });
++      const threadId = ThreadId.make("thread-1");
++      const worktreeAnswer = { path: "/worktrees/thread-1", stays: true };
++      yield* deleteThread({
++        commandId: CommandId.make("delete"),
++        threadId,
++        worktreeAnswer,
++      }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
++
++      expect(commands).toEqual([
++        { type: "thread.delete", commandId: "delete", threadId, worktreeAnswer },
++      ]);
++    }).pipe(Effect.provide(layerTestRandom)),
++  );
++
+   it.effect("resolves run ordinal zero to the persisted thread-start checkpoint", () =>
+     Effect.gen(function* () {
+diff --git a/packages/client-runtime/src/operations/commands.ts b/packages/client-runtime/src/operations/commands.ts
+index 2bd064531b3eb992d39858b8559a48af0822889f..a4e0730130289601f014e4d3f19027d93685f6a5 100644
+--- a/packages/client-runtime/src/operations/commands.ts
++++ b/packages/client-runtime/src/operations/commands.ts
+@@ -117,4 +117,5 @@ export interface ThreadCommandInput extends CommandMetadata {
+ 
+ export interface DeleteThreadInput extends ThreadCommandInput {
++  readonly worktreeAnswer?: { readonly path: string; readonly stays: boolean };
+   /** The server deletes only a thread with no runs and no messages. */
+   readonly onlyIfUnused?: boolean;
+@@ -691,4 +692,5 @@ export const deleteThread = Effect.fn("EnvironmentCommands.deleteThread")(functi
+     commandId: yield* allocateCommandId(input),
+     threadId: input.threadId,
++    ...(input.worktreeAnswer === undefined ? {} : { worktreeAnswer: input.worktreeAnswer }),
+     ...(input.onlyIfUnused === undefined ? {} : { onlyIfUnused: input.onlyIfUnused }),
+   });
+diff --git a/packages/contracts/src/orchestrationV2.ts b/packages/contracts/src/orchestrationV2.ts
+index ce5c6c316a41c76ad8088f8c7852580779144170..ed3ca45f3f6559e8e2e446ffda92ae669b293b66 100644
+--- a/packages/contracts/src/orchestrationV2.ts
++++ b/packages/contracts/src/orchestrationV2.ts
+@@ -771,4 +771,6 @@ export const OrchestrationV2AppThread = Schema.Struct({
+   ),
+   deletedAt: Schema.NullOr(Schema.DateTimeUtc),
++  /** Set on deletion: the worktree was to stay, by what somebody answered or else by the rule. */
++  worktreeStays: Schema.optional(Schema.Boolean),
+ });
+ export type OrchestrationV2AppThread = typeof OrchestrationV2AppThread.Type;
+@@ -3958,4 +3960,6 @@ export const OrchestrationV2Command = Schema.Union([
+     commandId: CommandId,
+     threadId: ThreadId,
++    /** What somebody answered when asked about the worktree at `path`. */
++    worktreeAnswer: Schema.optional(Schema.Struct({ path: Schema.String, stays: Schema.Boolean })),
+     /** Delete only a thread with no runs and no messages; otherwise succeed without a change. */
+     onlyIfUnused: Schema.optional(Schema.Boolean),

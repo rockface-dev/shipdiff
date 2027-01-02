@@ -1,0 +1,620 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 14:47:21 -0600
+Subject: [PATCH] The question before a revert says when earlier edits can be
+ lost too
+
+Intent: "Revert files too" goes back to the folder as the message found it, when that was kept: it gets five seconds, and a large folder, a busy computer or a crash can miss them. Then the turn's files are told from the person's by their times, and a file that both changed goes back to the end of the turn before, with everything else when they cannot be told apart. The question said only that earlier edits usually stay, and nobody can know that this time is not the usual one. Now the checkpoint of a turn notes that its message's folder was kept, and when the first message that goes has no such note, the question adds a sentence. It does so too when the rewind takes back a further repository of a task folder, since those are never kept as a message finds them. Whether the thread is in a task folder the question asks the server, and which repository goes back is decided by the server's own function. The same sentence stands in the question that offers only the repositories. And it shows when the first message that goes is not known here: the app opens a long thread with only its last runs, and a person can scroll up to the first message.
+
+Limits: the sentence can also show without need: for turns from before this change, with a server that does not know the note or was started again during the turn, for the moment between the end of a turn and its checkpoint, for a message that follows a discarded or renumbered one, and in a repository with submodules until the server has answered. It names no files.
+
+Kind: temporary. Goes with restore-before-message, or when upstream restores the folder as it was when the message was sent.
+
+Upstream: none known.
+
+Check: apps/server/stories/TurnStart.story.ts, packages/client-runtime/src/state/rewindEarlierEdits.test.ts and apps/web/src/components/chat/revertSays.browser.test.tsx
+
+Fork-Patch: revert-says-no-snapshot.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/checkpointing/turnStart.ts b/apps/server/src/checkpointing/turnStart.ts
+index 3704bc8e1c4fb91120c780842ba264fc74d387d7..a078d7174357c47f94f33da7b55ae5391e0f6685 100644
+--- a/apps/server/src/checkpointing/turnStart.ts
++++ b/apps/server/src/checkpointing/turnStart.ts
+@@ -15,2 +15,18 @@ export const turnStartRef = (checkpointRef: CheckpointRef, runOrdinal: number) =
+ 
++/**
++ * Notes in a turn's checkpoint that the folder was also kept as its message found it. Without the
++ * note a client says, before it restores files, that edits from before the message can go as well.
++ * So does it after a restart of the server in the turn, which forgets what was kept.
++ */
++export const noteStartSaved = <
++  C extends { readonly ref: CheckpointRef; readonly appRunOrdinal: number | null },
++>(
++  startsSaved: ReadonlySet<CheckpointRef>,
++  checkpoint: C,
++) =>
++  checkpoint.appRunOrdinal !== null &&
++  startsSaved.has(turnStartRef(checkpoint.ref, checkpoint.appRunOrdinal))
++    ? { ...checkpoint, startSaved: true as const }
++    : checkpoint;
++
+ /**
+@@ -19,3 +35,6 @@ export const turnStartRef = (checkpointRef: CheckpointRef, runOrdinal: number) =
+  */
+-export const makeCaptureTurnStart = (store: CheckpointStore["Service"]) => {
++export const makeCaptureTurnStart = (
++  store: CheckpointStore["Service"],
++  startsSaved = new Set<CheckpointRef>(),
++) => {
+   const restsUntil = new Map<string, number>();
+@@ -34,5 +53,5 @@ export const makeCaptureTurnStart = (store: CheckpointStore["Service"]) => {
+       return Effect.gen(function* () {
+-        if ((yield* Clock.currentTimeMillis) < (restsUntil.get(cwd) ?? 0)) return;
++        if ((yield* Clock.currentTimeMillis) < (restsUntil.get(cwd) ?? 0)) return false;
+         // The run is started again: what it found the first time counts.
+-        if (yield* store.hasCheckpointRef({ cwd, checkpointRef: startRef })) return;
++        if (yield* store.hasCheckpointRef({ cwd, checkpointRef: startRef })) return true;
+         looking = true;
+@@ -44,3 +63,3 @@ export const makeCaptureTurnStart = (store: CheckpointStore["Service"]) => {
+         looking = false;
+-        if (unchanged) return;
++        if (unchanged) return true;
+         yield* store.captureCheckpoint({ ...folder, checkpointRef: startRef }).pipe(
+@@ -51,3 +70,5 @@ export const makeCaptureTurnStart = (store: CheckpointStore["Service"]) => {
+         );
++        return true;
+       }).pipe(
++        Effect.tap((saved) => Effect.sync(() => saved && startsSaved.add(startRef))),
+         Effect.timeout(BUDGET),
+diff --git a/apps/server/src/orchestration-v2/CheckpointService.ts b/apps/server/src/orchestration-v2/CheckpointService.ts
+index 297ff0e15200b2f067e791bc09e87f42da834bd5..0227767edd2f8cd84240ead69d84430edcfcb93c 100644
+--- a/apps/server/src/orchestration-v2/CheckpointService.ts
++++ b/apps/server/src/orchestration-v2/CheckpointService.ts
+@@ -41,3 +41,3 @@ import { turnEndRef } from "../checkpointing/commitsSinceTurn.ts";
+ import type { BeforeTurn } from "../checkpointing/restoreBeforeTurn.ts";
+-import { makeCaptureTurnStart } from "../checkpointing/turnStart.ts";
++import { makeCaptureTurnStart, noteStartSaved } from "../checkpointing/turnStart.ts";
+ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+@@ -606,3 +606,4 @@ export const layer: Layer.Layer<
+ 
+-    const captureTurnStart = makeCaptureTurnStart(checkpointStore);
++    const startsSaved = new Set<CheckpointRef>();
++    const captureTurnStart = makeCaptureTurnStart(checkpointStore, startsSaved);
+ 
+@@ -1132,3 +1133,5 @@ export const layer: Layer.Layer<
+     const capture = (input: Parameters<typeof captureSummarized>[0]) =>
+-      captureSummarized(input).pipe(Effect.map((captured) => captured.checkpoint));
++      captureSummarized(input).pipe(
++        Effect.map(({ checkpoint }) => noteStartSaved(startsSaved, checkpoint)),
++      );
+ 
+diff --git a/apps/server/stories/TurnStart.story.ts b/apps/server/stories/TurnStart.story.ts
+index eb26a1aefd8102597b039d8bc9d6f1492172aa7e..bb066de7337bf523bcb37b82818ff453c1f362f1 100644
+--- a/apps/server/stories/TurnStart.story.ts
++++ b/apps/server/stories/TurnStart.story.ts
+@@ -37,2 +37,8 @@ const afterFirstTurn = Effect.fnUntraced(function* (
+     starts,
++    /** Keeps the folder from being kept for the message whose run has this number. */
++    blockStart: (ordinal: number) =>
++      Story.projection(t1, () => {
++        // Git cannot make a ref where others are below its name.
++        git("update-ref", starts()[0]!.replace(/\d+-start$/, `${ordinal}-start/taken`), "HEAD");
++      }),
+     first: [
+@@ -177,2 +183,39 @@ describe("Spec: the folder as a message found it", () => {
+ 
++  it.effect("a turn's checkpoint says whether its message has one", () =>
++    Effect.gen(function* () {
++      const t1 = Thread.ref("turn-start-noted");
++      const { first, write, starts, blockStart, rewind, holds } = yield* afterFirstTurn(t1);
++      const turn = (ordinal: number, text: string) => [
++        Story.advance("1 minute"),
++        Story.when(Thread.send(t1, text)),
++        ...Story.turnStarts(t1, text),
++        write(`turn ${ordinal}\n`),
++        Story.emit(Provider.turnCompleted(t1)),
++      ];
++      yield* story(
++        ...first,
++        write("mine\n"),
++        blockStart(2),
++        ...turn(2, "two"),
++        ...turn(3, "three"),
++        Story.projection(t1, ({ checkpoints }) => {
++          assert.deepEqual(
++            checkpoints
++              .filter(({ appRunOrdinal }) => appRunOrdinal !== null)
++              .map(({ appRunOrdinal, startSaved }) => [appRunOrdinal, startSaved]),
++            [
++              [1, true],
++              [2, undefined],
++              [3, true],
++            ],
++          );
++          assert.isFalse(starts().some((ref) => ref.endsWith("/2-start")));
++        }),
++        // What the note is for: the user's text went.
++        ...rewind,
++        holds({ "notes.txt": "turn 1\n" }),
++      );
++    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
++  );
++
+   it.effect("a message sent into the running turn takes no snapshot of its own", () =>
+diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
+index f921a444fa4776f2d2bfaab8ba51fee710bc7dd0..470d8cfa0002d7cb5af474504d3ee1ae896e4272 100644
+--- a/apps/web/src/components/ChatView.tsx
++++ b/apps/web/src/components/ChatView.tsx
+@@ -5271,3 +5271,12 @@ export default function ChatView(props: ChatViewProps) {
+         taskFolderPath={activeThreadWorktreePath}
+-        projection={checkpoints && checkpointScopes ? { checkpoints, checkpointScopes } : null}
++        projection={
++          checkpoints && checkpointScopes
++            ? {
++                checkpoints,
++                checkpointScopes,
++                runs: serverProjection?.runs ?? [],
++                providerTurns: serverProjection?.providerTurns ?? [],
++              }
++            : null
++        }
+         worktreePath={activeThread?.worktreePath ?? null}
+diff --git a/apps/web/src/components/chat/ChatOverlayHosts.tsx b/apps/web/src/components/chat/ChatOverlayHosts.tsx
+index a61572b2f22080b20faceb6d35aa1e21ebd47ccc..c58abac6ad490141a30cf2ec3ea23c9ba3ced772 100644
+--- a/apps/web/src/components/chat/ChatOverlayHosts.tsx
++++ b/apps/web/src/components/chat/ChatOverlayHosts.tsx
+@@ -3,3 +3,6 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+ import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
+-import { rewindFileRestore } from "@t3tools/client-runtime/state/thread-repositories";
++import {
++  isRepositoryCheckpointScope,
++  rewindFileRestore,
++} from "@t3tools/client-runtime/state/thread-repositories";
+ import { useAtomValue } from "@effect/atom-react";
+@@ -28,2 +31,3 @@ import { filesystemEnvironment } from "../../state/filesystem";
+ import { useEnvironmentQuery } from "../../state/query";
++import { RevertSays } from "./RevertSays";
+ import { registerChatOverlay } from "./threadOverlayRetention";
+@@ -221,3 +225,3 @@ export function RevertConfirmHost(props: {
+     OrchestrationV2ThreadProjection,
+-    "checkpoints" | "checkpointScopes"
++    "checkpoints" | "checkpointScopes" | "runs" | "providerTurns"
+   > | null;
+@@ -230,4 +234,7 @@ export function RevertConfirmHost(props: {
+   // Only a missing snapshot depends on the task folder: its repositories may still restore.
++  // So does whether the thread's repositories go back at all.
++  const hasRepositories = props.projection?.checkpointScopes.some(isRepositoryCheckpointScope);
+   const taskFolderQuery = useEnvironmentQuery(
+-    checkpoint?.status === "missing" && props.taskFolderPath !== null
++    (checkpoint?.status === "missing" || (checkpoint !== undefined && hasRepositories)) &&
++      props.taskFolderPath !== null
+       ? filesystemEnvironment.taskFolder({
+@@ -279,2 +286,9 @@ export function RevertConfirmHost(props: {
+             )}
++            {pending !== null && props.projection !== null && fileRestore !== null ? (
++              <RevertSays
++                projection={props.projection}
++                turnCount={pending.turnCount}
++                taskFolder={taskFolderQuery.data?.taskFolder}
++              />
++            ) : null}
+           </AlertDialogDescription>
+diff --git a/apps/web/src/components/chat/MessagesTimeline.browser.test.tsx b/apps/web/src/components/chat/MessagesTimeline.browser.test.tsx
+index 3080745b9ce7b22f9dfbd064aa4e62797feb03cb..a223c2761316ed66a0c11f23354d61ee0dfb406f 100644
+--- a/apps/web/src/components/chat/MessagesTimeline.browser.test.tsx
++++ b/apps/web/src/components/chat/MessagesTimeline.browser.test.tsx
+@@ -303,2 +303,4 @@ it("opens Edit on the first destination prompt and only offers a conversation re
+   const projection = {
++    runs: [],
++    providerTurns: [],
+     checkpointScopes: [],
+diff --git a/apps/web/src/components/chat/RevertSays.tsx b/apps/web/src/components/chat/RevertSays.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..fb2cc1675425a2bc1c99090b51851819a397809c
+--- /dev/null
++++ b/apps/web/src/components/chat/RevertSays.tsx
+@@ -0,0 +1,30 @@
++import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
++import type { TaskFolder } from "@t3tools/contracts/workspaceFolders";
++import { mayLoseEarlierEdits } from "@t3tools/client-runtime/state/rewind-earlier-edits";
++import { T } from "gt-react";
++
++/** What the question before a revert adds when restoring files does something this time only. */
++export function RevertSays(props: {
++  readonly projection: Pick<
++    OrchestrationV2ThreadProjection,
++    "checkpoints" | "checkpointScopes" | "runs" | "providerTurns"
++  >;
++  /** The last run that stays. */
++  readonly turnCount: number;
++  /** Undefined while the server has not answered. */
++  readonly taskFolder: TaskFolder | null | undefined;
++}) {
++  const { projection, turnCount, taskFolder } = props;
++  return (
++    <>
++      {mayLoseEarlierEdits(projection, turnCount, taskFolder) ? (
++        <span className="mt-2 block">
++          <T>
++            This time earlier edits can be lost too, above all in files the agent also changed,
++            because your files may not have been saved right before this message.
++          </T>
++        </span>
++      ) : null}
++    </>
++  );
++}
+diff --git a/apps/web/src/components/chat/revertSays.browser.test.tsx b/apps/web/src/components/chat/revertSays.browser.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..c2fbd7946e4b4c5b2323a3d5f22deeb4c410ae94
+--- /dev/null
++++ b/apps/web/src/components/chat/revertSays.browser.test.tsx
+@@ -0,0 +1,144 @@
++import { EventId, ProviderThreadId } from "@t3tools/contracts/baseSchemas";
++import type { OrchestrationV2ProviderThread } from "@t3tools/contracts/orchestrationV2";
++import { WS_METHODS } from "@t3tools/contracts/rpc";
++import type { TaskFolder } from "@t3tools/contracts/workspaceFolders";
++import type * as Context from "effect/Context";
++import * as Deferred from "effect/Deferred";
++import * as Effect from "effect/Effect";
++import { expect, it, vi } from "vite-plus/test";
++import { page } from "vite-plus/test/browser";
++
++// Loads the lazy chat route before the test's own time starts.
++import "~/components/ChatView";
++import "~/index.css";
++import {
++  answerRpc,
++  ENVIRONMENT_ID,
++  installFakeEnvironment,
++  pushThreadEvent,
++  threadWithHistory,
++  type FakeDriver,
++} from "../../../test/fakeEnvironment";
++import { openApp } from "../../../test/openApp";
++
++// The socket is the only fake layer, as in upstream's own tests of the whole app.
++// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- the fake environment is reached only so.
++vi.mock(
++  "../../../../../packages/client-runtime/src/connection/driver.ts",
++  async (importOriginal) => {
++    const [actual, { fakeDriver }, Layer] = await Promise.all([
++      importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
++      import("../../../test/fakeEnvironment"),
++      import("effect/Layer"),
++    ]);
++    return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
++  },
++);
++
++it("says before a revert that earlier edits can go when a folder was not kept", async () => {
++  const history = threadWithHistory("revert-says", 1);
++  const run = history.runs[0]!;
++  const at = run.requestedAt;
++  const cwd = "/worktrees/revert-says";
++  const thread = {
++    ...history,
++    worktreePath: cwd,
++    providerThreads: [
++      {
++        id: ProviderThreadId.make("revert-says-provider"),
++        driver: "codex",
++        providerInstanceId: run.providerInstanceId,
++        providerSessionId: "revert-says-session",
++        appThreadId: history.id,
++        ownerNodeId: null,
++        nativeThreadRef: null,
++        nativeConversationHeadRef: null,
++        status: "idle",
++        firstRunOrdinal: 1,
++        lastRunOrdinal: 1,
++        handoffIds: [],
++        forkedFrom: null,
++        createdAt: at,
++        updatedAt: at,
++      } as unknown as OrchestrationV2ProviderThread,
++    ],
++  };
++  using _environment = installFakeEnvironment([thread]);
++  const answer = Deferred.makeUnsafe<{ readonly taskFolder: Partial<TaskFolder> }>();
++  using _taskFolder = answerRpc(WS_METHODS.workspaceTaskFolder, () => Deferred.await(answer));
++  const push = (id: string, type: string, payload: unknown) =>
++    pushThreadEvent({
++      id: EventId.make(`revert-says-${id}`),
++      type,
++      threadId: thread.id,
++      occurredAt: at,
++      payload,
++    } as never);
++  await page.viewport(1400, 900);
++  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
++  await expect.element(page.getByText("revert-says: question 0").first()).toBeVisible();
++  const scope = { id: "revert-says-scope", threadId: thread.id, cwd, runId: null };
++  push("scope", "checkpoint-scope.created", { ...scope, kind: "root_run", createdAt: at });
++  let captures = 0;
++  const capture = (
++    ordinal: number,
++    note: { startSaved?: true; scopeId?: string; status?: "missing" } = {},
++  ) =>
++    push(`checkpoint-${captures++}`, "checkpoint.captured", {
++      id: `${note.scopeId ?? "revert-says"}-${ordinal}`,
++      threadId: thread.id,
++      scopeId: scope.id,
++      runId: ordinal === 0 ? null : run.id,
++      ordinalWithinScope: ordinal,
++      appRunOrdinal: ordinal || null,
++      status: "ready",
++      files: [],
++      ...note,
++      capturedAt: at,
++    });
++  capture(0);
++  capture(1);
++
++  const says = page.getByText(/This time earlier edits can be lost too/);
++  const revert = page.getByRole("button", { name: "Revert files too" });
++  const ask = async () => {
++    await page.getByRole("button", { name: "Edit from here" }).click();
++    await expect.element(revert).toBeEnabled();
++  };
++  const cancel = async () => {
++    await page.getByRole("button", { name: "Cancel" }).click();
++    await expect.element(revert).not.toBeInTheDocument();
++  };
++  await ask();
++  await expect.element(says).toBeVisible();
++  await cancel();
++
++  capture(1, { startSaved: true });
++  await ask();
++  await expect.element(says).not.toBeInTheDocument();
++  await cancel();
++
++  // Whether the server takes this repository back as well, it has not answered yet.
++  const library = { ...scope, id: "revert-says-library", cwd: `${cwd}/library` };
++  push("library", "checkpoint-scope.created", {
++    ...library,
++    kind: "manual",
++    repositoryPath: library.cwd,
++    parentScopeId: scope.id,
++    createdAt: at,
++  });
++  capture(0, { scopeId: library.id });
++  await ask();
++  await expect.element(says).toBeVisible();
++  await cancel();
++
++  // Only this repository goes back: the project's own folder has no snapshot.
++  Deferred.doneUnsafe(
++    answer,
++    Effect.succeed({ taskFolder: { root: cwd, projectIsWorktree: false, repositories: [] } }),
++  );
++  capture(0, { status: "missing" });
++  await page.getByRole("button", { name: "Edit from here" }).click();
++  await expect.element(page.getByRole("button", { name: "Revert repositories too" })).toBeEnabled();
++  await expect.element(says).toBeVisible();
++});
+diff --git a/packages/client-runtime/package.json b/packages/client-runtime/package.json
+index 230b8d8094b2ebedc0d809ebbb3459ef176c13ee..a28c6acb03ee3313e52807a0cb3b49300add8195 100644
+--- a/packages/client-runtime/package.json
++++ b/packages/client-runtime/package.json
+@@ -275,2 +275,3 @@
+     "./state/thread-relationships": "./src/state/threadRelationships.ts",
++    "./state/rewind-earlier-edits": "./src/state/rewindEarlierEdits.ts",
+     "./state/thread-checkpoints": "./src/state/threadCheckpoints.ts",
+diff --git a/packages/client-runtime/src/state/rewindEarlierEdits.test.ts b/packages/client-runtime/src/state/rewindEarlierEdits.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..52e3aec455553099917275d1d07a7936b65332d2
+--- /dev/null
++++ b/packages/client-runtime/src/state/rewindEarlierEdits.test.ts
+@@ -0,0 +1,114 @@
++import { CheckpointScopeId, RunAttemptId, RunId } from "@t3tools/contracts/baseSchemas";
++import type { OrchestrationV2RunStatus } from "@t3tools/contracts/orchestrationV2";
++import * as DateTime from "effect/DateTime";
++import { describe, expect, it } from "vite-plus/test";
++
++import { mayLoseEarlierEdits } from "./rewindEarlierEdits.ts";
++
++const startedAt = DateTime.makeUnsafe("2026-12-31T10:00:00.000Z");
++const root = CheckpointScopeId.make("root");
++const library = CheckpointScopeId.make("library");
++
++const attempt = (ordinal: number) => RunAttemptId.make(`attempt-${ordinal}`);
++const run = (ordinal: number, status: OrchestrationV2RunStatus = "completed", started = true) => ({
++  ordinal,
++  status,
++  startedAt: started ? startedAt : null,
++  activeAttemptId: attempt(ordinal),
++});
++const end = (
++  ordinal: number,
++  note: { startSaved?: true; stale?: true } = { startSaved: true },
++) => ({
++  scopeId: root,
++  runId: RunId.make(`run-${ordinal}`),
++  status: note.stale ? ("stale" as const) : ("ready" as const),
++  ordinalWithinScope: ordinal,
++  appRunOrdinal: ordinal,
++  ...(note.startSaved ? { startSaved: true as const } : {}),
++});
++const scopes = [{ id: root }, { id: library, repositoryPath: "/worktrees/one/library" }];
++
++describe("mayLoseEarlierEdits", () => {
++  it.each([
++    { name: "each message was kept", runs: [run(1), run(2)], ends: [end(1), end(2)], says: false },
++    {
++      name: "only the first counts",
++      runs: [run(1), run(2)],
++      ends: [end(1), end(2, {})],
++      says: false,
++    },
++    {
++      name: "the first was not kept",
++      runs: [run(1), run(2)],
++      ends: [end(1, {}), end(2)],
++      says: true,
++    },
++    { name: "a crash left the first no end", runs: [run(1), run(2)], ends: [end(2)], says: true },
++    {
++      name: "the first never started",
++      runs: [run(1, "failed", false), run(2)],
++      ends: [end(2)],
++      says: false,
++    },
++    {
++      name: "one started unconfirmed",
++      runs: [run(1, "failed", false)],
++      ends: [end(1, {})],
++      says: true,
++    },
++    {
++      name: "one started unconfirmed and has no end",
++      runs: [run(1, "failed", false), run(2)],
++      ends: [end(2)],
++      turns: [1],
++      says: true,
++    },
++    {
++      name: "one waits in the queue",
++      runs: [run(1, "queued"), run(2)],
++      ends: [end(2)],
++      says: false,
++    },
++    {
++      name: "an earlier rewind discarded one",
++      runs: [run(1, "rolled_back"), run(2)],
++      ends: [end(1, { stale: true }), end(2)],
++      says: false,
++    },
++    { name: "no run is known", runs: [], ends: [end(1)], says: true },
++    { name: "the first is not known", runs: [run(2)], ends: [end(2)], says: true },
++  ])("$name: $says", ({ runs, ends, turns = [], says }) => {
++    const providerTurns = turns.map((ordinal) => ({ runAttemptId: attempt(ordinal) }));
++    const projection = { runs, providerTurns, checkpoints: ends, checkpointScopes: scopes };
++    expect(mayLoseEarlierEdits(projection, 0, null)).toBe(says);
++  });
++
++  it("looks only at what goes", () => {
++    const projection = {
++      runs: [run(1), run(2)],
++      providerTurns: [],
++      checkpoints: [end(1, {}), end(2)],
++      checkpointScopes: scopes,
++    };
++    expect(mayLoseEarlierEdits(projection, 0, null)).toBe(true);
++    expect(mayLoseEarlierEdits(projection, 1, null)).toBe(false);
++    expect(mayLoseEarlierEdits({ ...projection, runs: [run(1)] }, 1, null)).toBe(true);
++  });
++
++  it("counts a repository that the server takes back beside the project, and no submodule", () => {
++    const says = (ordinal: number, runId: RunId | null, taskFolder: { root: string } | null) => {
++      const inLibrary = { ...end(ordinal, {}), scopeId: library, runId };
++      const checkpoints = [end(1), inLibrary, end(2)];
++      const all = { runs: [run(1), run(2)], providerTurns: [], checkpointScopes: scopes };
++      return mayLoseEarlierEdits({ ...all, checkpoints }, 1, taskFolder);
++    };
++    const task = { root: "/worktrees/one" };
++    // To the snapshot from before the turn that goes, or to one that the turn before it left.
++    expect(says(1, null, task)).toBe(true);
++    expect(says(1, RunId.make("run-1"), task)).toBe(true);
++    // With no snapshot from before it, the server leaves the repository as it is.
++    expect(says(2, RunId.make("run-2"), task)).toBe(false);
++    expect(says(1, null, null)).toBe(false);
++  });
++});
+diff --git a/packages/client-runtime/src/state/rewindEarlierEdits.ts b/packages/client-runtime/src/state/rewindEarlierEdits.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..8384727e7740ebd7f1f32731c734c3b962e801b1
+--- /dev/null
++++ b/packages/client-runtime/src/state/rewindEarlierEdits.ts
+@@ -0,0 +1,80 @@
++import {
++  repositoryRewindCheckpoint,
++  type OrchestrationV2Checkpoint,
++  type OrchestrationV2CheckpointScope,
++  type OrchestrationV2ProviderTurn,
++  type OrchestrationV2Run,
++} from "@t3tools/contracts/orchestrationV2";
++import type { TaskFolder } from "@t3tools/contracts/workspaceFolders";
++
++import { isRepositoryCheckpointScope } from "./threadRepositories.ts";
++
++type Checkpoint = Pick<
++  OrchestrationV2Checkpoint,
++  "scopeId" | "runId" | "status" | "ordinalWithinScope" | "appRunOrdinal" | "startSaved"
++>;
++type Run = Pick<OrchestrationV2Run, "ordinal" | "status" | "startedAt" | "activeAttemptId">;
++
++/** The app opens a long thread with only its last runs, and a message further up without its own. */
++const lacksRunBefore = (
++  runs: ReadonlyArray<Pick<Run, "ordinal">>,
++  turnCount: number,
++  before: number,
++) =>
++  runs.filter(({ ordinal }) => ordinal > turnCount && ordinal < before).length <
++  before - turnCount - 1;
++
++/**
++ * Whether restoring files to before a message can also undo what the user did before it. The server
++ * then has no copy of the folder as the message found it, and tells the user's files from the
++ * turn's by their times: what both changed goes back further. Said too often rather than too
++ * seldom: also when it is not known whether there is a copy, or what goes.
++ */
++export function mayLoseEarlierEdits(
++  projection: {
++    readonly runs: ReadonlyArray<Run>;
++    readonly providerTurns: ReadonlyArray<Pick<OrchestrationV2ProviderTurn, "runAttemptId">>;
++    readonly checkpoints: ReadonlyArray<Checkpoint>;
++    readonly checkpointScopes: ReadonlyArray<
++      Pick<OrchestrationV2CheckpointScope, "id" | "repositoryPath">
++    >;
++  },
++  /** The last run that stays. */
++  turnCount: number,
++  /** As the server finds it. Null when the thread is in none, undefined when that is not known. */
++  taskFolder: Pick<TaskFolder, "root"> | null | undefined,
++): boolean {
++  const { runs, providerTurns, checkpoints } = projection;
++  const repositories = projection.checkpointScopes.filter(isRepositoryCheckpointScope);
++  const ends = checkpoints.filter(
++    ({ scopeId, status }) => status !== "stale" && !repositories.some(({ id }) => id === scopeId),
++  );
++  const endOf = ({ ordinal }: Run) => ends.find((end) => end.appRunOrdinal === ordinal);
++  // Only the first that started counts: what a later message found is what this one's turn left.
++  const [first] = runs
++    .filter(
++      (run) =>
++        run.ordinal > turnCount &&
++        run.status !== "rolled_back" &&
++        run.status !== "queued" &&
++        (run.startedAt !== null ||
++          endOf(run) !== undefined ||
++          providerTurns.some(({ runAttemptId }) => runAttemptId === run.activeAttemptId)),
++    )
++    .sort((one, other) => one.ordinal - other.ordinal);
++  if (first === undefined) return runs.every(({ ordinal }) => ordinal <= turnCount);
++  if (lacksRunBefore(runs, turnCount, first.ordinal)) return true;
++  if (endOf(first)?.startSaved !== true) return true;
++  // The repositories of a task folder are never kept as a message finds them. Submodules go back
++  // with the folder they are in.
++  return (
++    taskFolder !== null &&
++    repositories.some(
++      ({ id }) =>
++        repositoryRewindCheckpoint(
++          checkpoints.filter(({ scopeId }) => scopeId === id),
++          turnCount,
++        ) !== null,
++    )
++  );
++}
+diff --git a/packages/contracts/src/orchestrationV2.ts b/packages/contracts/src/orchestrationV2.ts
+index 06f6b568e4270d68cc202ec1546f58824f85fd5a..1163e15c7fe0d31a1acef99f73bc9e3e29da684a 100644
+--- a/packages/contracts/src/orchestrationV2.ts
++++ b/packages/contracts/src/orchestrationV2.ts
+@@ -2047,2 +2047,4 @@ export const OrchestrationV2Checkpoint = Schema.Struct({
+   filesTotal: Schema.optionalKey(OrchestrationV2CheckpointFileTotals),
++  /** The folder was also kept as this checkpoint's turn found it. */
++  startSaved: Schema.optional(Schema.Literal(true)),
+   capturedAt: Schema.DateTimeUtc,

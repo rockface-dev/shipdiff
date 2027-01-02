@@ -1,0 +1,214 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 22:22:54 +0000
+Subject: [PATCH] web: files left out of a commit stay left out after a reload
+
+Intent: a person took a file out of a commit, closed the window with Esc and reloaded the page. The choice was forgotten, and the first Git button committed and pushed that file at once. The same when the page was reloaded while a commit ran. Now the tab keeps the choice and the typed message in its session storage, before the commit starts, and the button opens the window with them.
+
+Not covered: a closed tab or desktop window forgets the choice, and other tabs do not know it. Where the browser's storage is full or blocked, it lasts until the reload, as before.
+
+Kind: temporary. Goes when upstream keeps the files left out in the commit window over a reload.
+
+Upstream: none known.
+
+Check: apps/web/src/components/GitActionsControl.leftOut.browser.test.tsx
+Check: apps/web/src/components/keptCommits.test.ts
+
+Fork-Patch: left-out-files-survive-reload.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/components/GitActionsControl.leftOut.browser.test.tsx b/apps/web/src/components/GitActionsControl.leftOut.browser.test.tsx
+index 080c84db0cb23341ac67f374c7c654b7e0c85bd6..5d291fcbd69aec44c0c7f7efe46bbf0c275529a1 100644
+--- a/apps/web/src/components/GitActionsControl.leftOut.browser.test.tsx
++++ b/apps/web/src/components/GitActionsControl.leftOut.browser.test.tsx
+@@ -18,2 +18,3 @@ const state = vi.hoisted(() => ({
+   switchTo: (_refName: string) => {},
++  onStart: () => {},
+ }));
+@@ -78,2 +79,3 @@ vi.mock(import("~/state/vcs"), async (importOriginal) => {
+           Effect.suspend(() => {
++            state.onStart();
+             state.sent.push({
+@@ -104,2 +106,3 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
+ import { GitActionsControl } from "./GitActionsControl";
++import { KeptCommits } from "./keptCommits";
+ 
+@@ -122,3 +125,11 @@ const pressEscape = async () => {
+ };
+-const showFolder = (folder: string, commit: typeof state.commit = "created") => {
++/** The control as a page that has just loaded has it: nothing left in its memory. */
++let loads = 0;
++const reloadControl = async (): Promise<typeof GitActionsControl> =>
++  (await import(/* @vite-ignore */ `./GitActionsControl.tsx?load=${++loads}`)).GitActionsControl;
++const showFolder = (
++  folder: string,
++  commit: typeof state.commit = "created",
++  Control = GitActionsControl,
++) => {
+   state.sent = [];
+@@ -129,3 +140,3 @@ const showFolder = (folder: string, commit: typeof state.commit = "created") =>
+     <RegistryContext.Provider value={appAtomRegistry}>
+-      <GitActionsControl
++      <Control
+         target={{ key: folder, cwd: folder, name: "repo" }}
+@@ -289 +300,35 @@ it("keeps it left out, and shows so, on a branch switched to since", async () =>
+ });
++
++it("keeps it left out after the page is reloaded", async () => {
++  const folder = "/work/reloaded";
++  {
++    await using _screen = await showFolder(folder);
++    await leaveOutPrivateFile();
++    await message.fill("Explain the change");
++    await pressEscape();
++  }
++
++  await using _screen = await showFolder(folder, "created", await reloadControl());
++  await pressQuickAction();
++  await expect.element(excluded).toBeInTheDocument();
++  await expect.element(message).toHaveValue("Explain the change");
++  expect(state.sent).toEqual([]);
++
++  // Cancel ends it for the next load too.
++  await page.getByRole("button", { name: "Cancel", exact: true }).click();
++  await expect.element(message).not.toBeInTheDocument();
++  expect(new KeptCommits().has(JSON.stringify(["environment", folder]))).toBe(false);
++});
++
++it("has stored the files left out before the commit starts", async () => {
++  const folder = "/work/slow-hook";
++  await using _screen = await showFolder(folder);
++  await leaveOutPrivateFile();
++  let stored: ReadonlySet<string> | undefined;
++  state.onStart = () => {
++    stored = new KeptCommits().get(JSON.stringify(["environment", folder]))?.excludedFiles;
++  };
++  await page.getByRole("button", { name: "Commit", exact: true }).click();
++  await vi.waitFor(() => expect(state.sent).toEqual([partial]));
++  expect(stored).toEqual(new Set(["private.txt"]));
++});
+diff --git a/apps/web/src/components/GitActionsControl.tsx b/apps/web/src/components/GitActionsControl.tsx
+index d813c8bbbeb6c2940d38d380fd8a653b97c36e79..3deb580759ad8b296d1c3439e5d39315c9334f70 100644
+--- a/apps/web/src/components/GitActionsControl.tsx
++++ b/apps/web/src/components/GitActionsControl.tsx
+@@ -75,2 +75,3 @@ import {
+ } from "./GitActionsControl.logic";
++import { KeptCommits } from "./keptCommits";
+ import { toBranchActionErrorMessage } from "./BranchToolbar.logic";
+@@ -1012,11 +1013,4 @@ function PublishRepositoryDialog(props: PublishRepositoryDialogProps) {
+ 
+-interface FailedCommit {
+-  readonly message: string;
+-  readonly excludedFiles: ReadonlySet<string>;
+-  readonly selectionBranch: string | null;
+-  readonly createdBranch: string | undefined;
+-}
+-
+ // Outlives the control, which unmounts when you open a thread in another folder.
+-const failedCommits = new Map<string, FailedCommit>();
++const failedCommits = new KeptCommits();
+ 
+@@ -1458,3 +1452,11 @@ function CheckoutGitActionsControl({
+ 
+-    failedCommits.delete(failedCommitKey);
++    // The page can be reloaded while the commit runs, and files left out must stay out then too.
++    if (leavesFilesOut)
++      failedCommits.set(failedCommitKey, {
++        message: commitMessage,
++        excludedFiles,
++        selectionBranch,
++        createdBranch: undefined,
++      });
++    else failedCommits.delete(failedCommitKey);
+     setIsCommitDialogOpen(false);
+diff --git a/apps/web/src/components/keptCommits.test.ts b/apps/web/src/components/keptCommits.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..0f884b26fa2d04f295be5b30339c59026f15c892
+--- /dev/null
++++ b/apps/web/src/components/keptCommits.test.ts
+@@ -0,0 +1,22 @@
++import { expect, it, vi } from "vite-plus/test";
++
++import { KeptCommits } from "./keptCommits";
++
++it("keeps them in memory while the browser's storage is full or blocked", () => {
++  const refuse = () => {
++    throw new Error("QuotaExceededError");
++  };
++  vi.stubGlobal("sessionStorage", { getItem: refuse, setItem: refuse });
++  const kept = new KeptCommits();
++  const commit = {
++    message: "",
++    excludedFiles: new Set(["private.txt"]),
++    selectionBranch: "feature",
++    createdBranch: undefined,
++  };
++  kept.set("/work", commit);
++  expect(kept.get("/work")).toBe(commit);
++  expect(kept.delete("/work")).toBe(true);
++  expect(kept.size).toBe(0);
++  vi.unstubAllGlobals();
++});
+diff --git a/apps/web/src/components/keptCommits.ts b/apps/web/src/components/keptCommits.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..fb4fb84a0093431d3dd9b3b049c6cc87f67b92c2
+--- /dev/null
++++ b/apps/web/src/components/keptCommits.ts
+@@ -0,0 +1,57 @@
++export interface KeptCommit {
++  readonly message: string;
++  readonly excludedFiles: ReadonlySet<string>;
++  readonly selectionBranch: string | null;
++  readonly createdBranch: string | undefined;
++}
++
++const STORAGE_KEY = "t3code:kept-commits";
++
++type Stored = Omit<KeptCommit, "excludedFiles"> & { readonly excludedFiles: readonly string[] };
++
++function readStored(): ReadonlyArray<readonly [string, KeptCommit]> {
++  try {
++    const stored = JSON.parse(sessionStorage.getItem(STORAGE_KEY) ?? "[]") as [string, Stored][];
++    return stored.map(([folder, commit]) => [
++      folder,
++      { ...commit, excludedFiles: new Set(commit.excludedFiles) },
++    ]);
++  } catch {
++    return [];
++  }
++}
++
++/**
++ * Messages and left-out files of commits that are still to come, by folder. This tab's session
++ * storage holds them too: after a reload, the quick action would commit and push those files.
++ */
++export class KeptCommits extends Map<string, KeptCommit> {
++  constructor() {
++    super();
++    for (const [folder, commit] of readStored()) super.set(folder, commit);
++  }
++
++  override set(folder: string, commit: KeptCommit) {
++    super.set(folder, commit);
++    this.#store();
++    return this;
++  }
++
++  override delete(folder: string) {
++    const existed = super.delete(folder);
++    if (existed) this.#store();
++    return existed;
++  }
++
++  #store() {
++    try {
++      const stored = Array.from(this, ([folder, commit]) => [
++        folder,
++        { ...commit, excludedFiles: [...commit.excludedFiles] },
++      ]);
++      sessionStorage.setItem(STORAGE_KEY, JSON.stringify(stored));
++    } catch {
++      // Storage is full or blocked: they last until the page is reloaded.
++    }
++  }
++}

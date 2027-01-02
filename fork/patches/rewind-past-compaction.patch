@@ -1,0 +1,389 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 00:04:54 +0000
+Subject: [PATCH] server: a Claude thread rewound to before a compaction goes
+ on
+
+Intent: Claude Code loads a session from its newest compaction on. A thread rewound to a message before that was dead: the rewind succeeded, and every message after it failed with "No message found with message.uuid". When a compaction stands after the message to resume at, the turn now goes on in a copy of the session that ends at that message, made with the same fork a side chat uses, so Claude knows all that is still on the screen, word for word. The original file is not touched, and threads that are dead already go on too. When no copy can be made, the person reads the existing sentence for a lost conversation, and sending again opens a new session with the thread's history, also after a restart: the turn marks the stored thread as broken, as other adapters do. A message Claude still loads is resumed as before.
+
+Kind: temporary. Goes when upstream merges #64769 or another repair of the same fault.
+
+Upstream: #17423, #64769.
+
+Check: apps/server/src/orchestration-v2/Adapters/claudeRewindCopy.test.ts
+Fork-Patch: rewind-past-compaction.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts
+index b2fe0657e29ed6b6e267eb8cc9853b4935f1f479..cca6bf9d625a09069b447c9a6ca22bfec6bb6ba9 100644
+--- a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts
++++ b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts
+@@ -45,2 +45,3 @@ import type { ProviderApprovalFileChange } from "@t3tools/contracts/approvalFile
+ import { claudeApprovalFileChange } from "../approvalFileChange.ts";
++import { copyBeforeCompaction, isClaudeResumeHeadNotFound } from "./claudeRewindCopy.ts";
+ import {
+@@ -6273,3 +6274,6 @@ function isClaudeConversationNotFoundResult(message: SDKMessage): boolean {
+     message.subtype !== "success" &&
+-    message.errors.some((error) => error.startsWith(CLAUDE_CONVERSATION_NOT_FOUND))
++    message.errors.some(
++      (error) =>
++        error.startsWith(CLAUDE_CONVERSATION_NOT_FOUND) || isClaudeResumeHeadNotFound(error),
++    )
+   );
+@@ -6458,3 +6462,5 @@ function providerFailureFromResult(
+       : "provider_error";
+-  const listedError = resultUserFacingError(message);
++  const listedError = isClaudeConversationNotFoundResult(message)
++    ? new ClaudeConversationNotFoundError({ cause: message }).message
++    : resultUserFacingError(message);
+   const apiErrorMessage =
+@@ -13266,3 +13272,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
+                   ],
+-                  status: input.status === "completed" ? "active" : "idle",
++                  status:
++                    threadDisposition === "broken"
++                      ? "error"
++                      : input.status === "completed"
++                        ? "active"
++                        : "idle",
+                   updatedAt: input.completedAt,
+@@ -16551,2 +16562,4 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
+               ...(preInitFailure ? { promptDropped: true as const } : {}),
++              // Stored, so the next message opens a new session after a restart too.
++              ...(isClaudeConversationNotFoundResult(message) && { threadDisposition: "broken" }),
+             });
+@@ -18072,2 +18085,22 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
+             resumeSessionAt !== undefined || openedWithResume || hasPersistedProviderTurn;
++          // Claude loads a session from its newest compaction on, so a head before that needs a copy.
++          const resumeCopyId =
++            resumeSessionAt === undefined
++              ? undefined
++              : yield* copyBeforeCompaction({
++                  fileSystem,
++                  transcriptPath: locateClaudeTranscript(nativeThreadId, { skipEmpty: true }),
++                  newestLines: newestTranscriptLines,
++                  head: resumeSessionAt,
++                  copy: (sourcePath) =>
++                    forkInOwnHome(sourcePath, {
++                      sessionId: nativeThreadId,
++                      options: {
++                        upToMessageId: resumeSessionAt,
++                        title: turnInput.appThread.title,
++                        readHead: false,
++                      },
++                      threadId: turnInput.threadId,
++                    }),
++                });
+           const sdkSettings = withThreadSkillSettings(
+@@ -18083,6 +18116,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
+             modelCatalog: catalog,
+-            nativeThreadId,
++            // The adapter adopts the copy's id from the init message, as it does after /clear.
++            nativeThreadId: resumeCopyId ?? nativeThreadId,
+             title: turnInput.appThread.title,
+             resume: shouldResume,
+-            ...(resumeSessionAt === undefined ? {} : { resumeSessionAt }),
++            ...(resumeSessionAt === undefined || resumeCopyId !== undefined
++              ? {}
++              : { resumeSessionAt }),
+             cwd: turnInput.runtimePolicy.cwd,
+@@ -20324,2 +20360,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
+             }) {
++              if (threadInput.providerThread.status === "error") {
++                return yield* new ProviderAdapter.ProviderAdapterProtocolError({
++                  driver: CLAUDE_PROVIDER,
++                  detail: "The last turn found no conversation to resume.",
++                });
++              }
+               const nativeThreadId = threadInput.providerThread.nativeThreadRef?.nativeId;
+diff --git a/apps/server/src/orchestration-v2/Adapters/claudeRewindCopy.test.ts b/apps/server/src/orchestration-v2/Adapters/claudeRewindCopy.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..f58298c8d5dcbe59b93d7eadd94ef230a8c1b91e
+--- /dev/null
++++ b/apps/server/src/orchestration-v2/Adapters/claudeRewindCopy.test.ts
+@@ -0,0 +1,198 @@
++import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
++import * as NodeServices from "@effect/platform-node/NodeServices";
++import { assert, it } from "@effect/vitest";
++import { CheckpointId } from "@t3tools/contracts/baseSchemas";
++import { ClaudeSettings } from "@t3tools/contracts/settings";
++import { ProviderEventLoggers } from "@t3tools/provider-core/server/ProviderEventLoggers";
++import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
++import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
++import * as Effect from "effect/Effect";
++import * as Exit from "effect/Exit";
++import * as FileSystem from "effect/FileSystem";
++import * as Layer from "effect/Layer";
++import * as Path from "effect/Path";
++import * as Schema from "effect/Schema";
++import * as SecureRandom from "effect/crypto/SecureRandom";
++
++import * as PortScanner from "../../preview/PortScanner.ts";
++import * as ClaudeAdapter from "./ClaudeAdapter.ts";
++import {
++  ClaudeSdkFrames,
++  claudeRunnerError,
++  makeFakeClaudeQueryRunner,
++  type FakeClaudeQueryOptions,
++} from "./ClaudeQueryFake.ts";
++
++const settings = Schema.decodeSync(ClaudeSettings)({});
++const SESSION = "11111111-1111-4111-8111-111111111111";
++const id = (n: number) => `aaaaaaaa-0000-4000-8000-00000000000${n}`;
++const encode = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
++
++const entry = (n: number, parent: number | null, role: "user" | "assistant", text: string) => ({
++  type: role,
++  uuid: id(n),
++  parentUuid: parent === null ? null : id(parent),
++  sessionId: SESSION,
++  cwd: "/workspace",
++  isSidechain: false,
++  timestamp: "2026-12-01T00:00:00.000Z",
++  message: { role, content: role === "user" ? text : [{ type: "text", text }] },
++});
++
++/** Two turns, a compaction and a turn after it, as Claude Code writes them. */
++const transcript = [
++  entry(1, null, "user", "first question"),
++  // Text that only names a compaction is none.
++  entry(2, 1, "assistant", 'first answer, "compact_boundary"'),
++  entry(3, 2, "user", "second question"),
++  entry(4, 3, "assistant", "second answer"),
++  {
++    ...entry(5, null, "user", ""),
++    type: "system",
++    subtype: "compact_boundary",
++    message: undefined,
++    content: "Conversation compacted",
++    logicalParentUuid: id(4),
++    compactMetadata: { trigger: "auto", preTokens: 1 },
++  },
++  { ...entry(6, 5, "user", "the summary"), isCompactSummary: true },
++  entry(7, 6, "assistant", "last answer"),
++]
++  .map((line) => `${encode(line)}\n`)
++  .join("");
++
++const layer = Layer.mergeAll(
++  AdapterHarness.testLayer(),
++  ClaudeAdapter.makeLayerQueryRunner().pipe(
++    Layer.provide(PortScanner.layerTest),
++    Layer.provide(Layer.succeed(ProviderEventLoggers, { native: undefined, canonical: undefined })),
++    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
++  ),
++);
++
++/** A thread whose three turns are in the transcript, with the runner's real copy of a session. */
++const makeThread = Effect.fnUntraced(function* (query: FakeClaudeQueryOptions = {}) {
++  const fileSystem = yield* FileSystem.FileSystem;
++  const path = yield* Path.Path;
++  const { forkSession } = yield* ClaudeAdapter.ClaudeAgentSdkQueryRunner;
++  const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-rewind-" });
++  const project = path.join(home, "projects", "-workspace");
++  yield* fileSystem.makeDirectory(project, { recursive: true });
++  yield* fileSystem.writeFileString(path.join(project, `${SESSION}.jsonl`), transcript);
++  const { runner, controller } = yield* makeFakeClaudeQueryRunner({
++    sessionId: SESSION,
++    manual: true,
++    onForkSession: forkSession,
++    ...query,
++  });
++  const adapter = yield* ClaudeAdapter.makeClaudeAdapter({
++    instanceId: ClaudeAdapter.CLAUDE_DEFAULT_INSTANCE_ID,
++    settings,
++    environment: { CLAUDE_CONFIG_DIR: home },
++    attachmentsDir: home,
++    fileSystem,
++    path,
++    random: yield* SecureRandom.SecureRandom,
++    idAllocator: yield* IdAllocator.IdAllocatorV2,
++    queryRunner: runner,
++    resolveSettings: async () => ({ effective: {}, provenance: {}, sources: [] }),
++  });
++  const harness = yield* AdapterHarness.open(adapter, {
++    modelSelection: {
++      instanceId: ClaudeAdapter.CLAUDE_DEFAULT_INSTANCE_ID,
++      model: "claude-sonnet-4-6",
++    },
++    cwd: "/workspace",
++  });
++  const thread = yield* harness.ensureThread({ title: "Rewound" });
++  for (const reply of [2, 4, 7]) {
++    const turn = yield* thread.startTurn("Go on.");
++    yield* controller.emitAndWait(ClaudeSdkFrames.assistantText("answer", { uuid: id(reply) }));
++    yield* controller.emitAndWait(ClaudeSdkFrames.result());
++    yield* turn.awaitTerminal();
++  }
++  const rewindTo = (ordinal: number) =>
++    thread.rollback({
++      type: "provider_turn",
++      checkpointId: CheckpointId.make(`cp-${ordinal}`),
++      appRunOrdinal: ordinal,
++      providerTurn: harness.providerTurns().findLast((turn) => turn.ordinal === ordinal)!,
++      message: { ...AdapterHarness.turnMessage("Go on."), role: "user" },
++    });
++  const read = (session: string) =>
++    fileSystem.readFileString(path.join(project, `${session}.jsonl`));
++  return { controller, harness, thread, rewindTo, read, files: fileSystem.readDirectory(project) };
++});
++
++it.effect("goes on in a copy after a rewind to before a compaction, also a second time", () =>
++  Effect.gen(function* () {
++    const { controller, harness, thread, rewindTo, read } = yield* makeThread();
++    yield* rewindTo(2);
++    const turn = yield* thread.startTurn("Which questions?");
++    const { resume, resumeSessionAt } = controller.latestOptions()!;
++    assert.notEqual(resume, SESSION);
++    assert.isUndefined(resumeSessionAt);
++    const copy = yield* read(resume!);
++    assert.include(copy, "second answer");
++    assert.notInclude(copy, "the summary");
++    assert.notInclude(copy, "last answer");
++    assert.equal(yield* read(SESSION), transcript);
++
++    yield* controller.emitAndWait(ClaudeSdkFrames.init({ session_id: resume }));
++    // One step for a server that stops now: the id of the copy, and no message to resume at.
++    const moved = yield* harness.awaitEventOf(
++      "provider_thread.updated",
++      ({ providerThread }) => providerThread.nativeThreadRef?.nativeId === resume,
++    );
++    assert.isNull(moved.providerThread.nativeConversationHeadRef);
++    yield* controller.emitAndWait(ClaudeSdkFrames.assistantText("Two.", { sessionId: resume! }));
++    yield* controller.emitAndWait(ClaudeSdkFrames.result({ sessionId: resume! }));
++    yield* turn.awaitTerminal();
++    assert.equal(thread.currentProviderThread().nativeThreadRef?.nativeId, resume);
++    assert.isNull(thread.currentProviderThread().nativeConversationHeadRef);
++
++    // The copy has no compaction, so Claude finds the first turn's own message in it.
++    yield* rewindTo(1);
++    yield* thread.startTurn("Which question?");
++    const again = controller.latestOptions()!;
++    assert.equal(again.resume, resume);
++    const first = copy.split("\n").find((line) => line.includes("first answer"))!;
++    assert.include(first, `"uuid":"${again.resumeSessionAt}"`);
++  }).pipe(Effect.provide(layer)),
++);
++
++it.effect("stays in the session when Claude still loads the message", () =>
++  Effect.gen(function* () {
++    const { controller, thread, rewindTo, files } = yield* makeThread();
++    yield* rewindTo(3);
++    yield* thread.startTurn("Go on.");
++    assert.equal(controller.latestOptions()?.resume, SESSION);
++    assert.equal(controller.latestOptions()?.resumeSessionAt, id(7));
++    assert.deepEqual(yield* files, [`${SESSION}.jsonl`]);
++  }).pipe(Effect.provide(layer)),
++);
++
++it.effect("hands the thread to a new session when no copy can be made", () =>
++  Effect.gen(function* () {
++    const { controller, thread, rewindTo } = yield* makeThread({
++      onForkSession: () => Effect.fail(claudeRunnerError("forkSession", "No space left.")),
++    });
++    yield* rewindTo(1);
++    const turn = yield* thread.startTurn("Go on.");
++    assert.equal(controller.latestOptions()?.resumeSessionAt, id(2));
++    const refusal = `No message found with message.uuid of: ${id(2)}`;
++    yield* controller.emitAndWait(
++      ClaudeSdkFrames.result({
++        subtype: "error_during_execution",
++        isError: true,
++        errors: [refusal],
++      }),
++    );
++    const { failure, threadDisposition } = yield* turn.awaitTerminal();
++    assert.include(failure?.message, "Send the message again to continue in a new Claude session");
++    // The stored thread alone says so: nothing here tells this adapter that the process ended.
++    assert.equal(threadDisposition, "broken");
++    assert.equal(thread.currentProviderThread().status, "error");
++    assert.isTrue(Exit.isFailure(yield* Effect.exit(thread.resume())));
++  }).pipe(Effect.provide(layer)),
++);
+diff --git a/apps/server/src/orchestration-v2/Adapters/claudeRewindCopy.ts b/apps/server/src/orchestration-v2/Adapters/claudeRewindCopy.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..469f2f5d90e370a3f664cedb086734d928781b06
+--- /dev/null
++++ b/apps/server/src/orchestration-v2/Adapters/claudeRewindCopy.ts
+@@ -0,0 +1,81 @@
++import * as Effect from "effect/Effect";
++import type * as FileSystem from "effect/FileSystem";
++import type * as Scope from "effect/Scope";
++import * as Stream from "effect/Stream";
++
++import { field } from "../unknownField.ts";
++
++const parse = (line: string): unknown => {
++  try {
++    return JSON.parse(line);
++  } catch {
++    return undefined;
++  }
++};
++
++/** Follows a transcript line by line: whether the main conversation was compacted after `head`. */
++function compactionAfter(head: string) {
++  let found = false;
++  let compacted = false;
++  return {
++    push(line: string) {
++      if (compacted || !line.includes(found ? '"compact_boundary"' : head)) return;
++      const entry = parse(line);
++      if (!found) found = field(entry, "uuid") === head;
++      else
++        compacted = field(entry, "subtype") === "compact_boundary" && !field(entry, "isSidechain");
++    },
++    /** Undefined when these lines do not hold the head. */
++    result: () => (found ? compacted : undefined),
++  };
++}
++
++/** Claude Code's answer to `--resume-session-at` with a message it does not load. */
++export const isClaudeResumeHeadNotFound = (error: string) =>
++  error.startsWith("No message found with message.uuid");
++
++/**
++ * The id of a copy of the session that ends at `head`, when a compaction hides that message from
++ * Claude. Undefined when Claude loads it, or when no copy can be made: Claude then answers for
++ * itself, and a message it cannot find moves the thread to a new session that says so.
++ */
++export const copyBeforeCompaction = Effect.fn("claudeRewindCopy.copyBeforeCompaction")(
++  function* <E1, E2, E3>(input: {
++    readonly fileSystem: FileSystem.FileSystem;
++    readonly transcriptPath: Effect.Effect<string | undefined, E1>;
++    readonly newestLines: (transcriptPath: string) => Effect.Effect<ReadonlyArray<string>>;
++    readonly head: string;
++    readonly copy: (
++      transcriptPath: string,
++    ) => Effect.Effect<
++      { readonly sessionId: string; readonly keep: Effect.Effect<string, E3> },
++      E2,
++      Scope.Scope
++    >;
++  }) {
++    const transcriptPath = yield* input.transcriptPath;
++    if (transcriptPath === undefined) return undefined;
++    const newest = compactionAfter(input.head);
++    for (const line of yield* input.newestLines(transcriptPath)) newest.push(line);
++    let compacted = newest.result();
++    if (compacted === undefined) {
++      const whole = compactionAfter(input.head);
++      yield* input.fileSystem.stream(transcriptPath).pipe(
++        Stream.decodeText(),
++        Stream.splitLines,
++        Stream.runForEach((line) => Effect.sync(() => whole.push(line))),
++      );
++      compacted = whole.result();
++    }
++    if (compacted !== true) return undefined;
++    const { sessionId, keep } = yield* input.copy(transcriptPath);
++    yield* Effect.uninterruptible(keep);
++    return sessionId;
++  },
++  Effect.scoped,
++  Effect.catch((cause) =>
++    Effect.logWarning("orchestration-v2.claude-rewind-copy-failed", { cause }).pipe(
++      Effect.as(undefined),
++    ),
++  ),
++);

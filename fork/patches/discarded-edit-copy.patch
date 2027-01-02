@@ -1,0 +1,121 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 12:33:29 -0600
+Subject: [PATCH] web: an edit of a queued message that is thrown away can be
+ copied
+
+Intent: when a queued message starts, or is removed elsewhere, while somebody edits it and the thread's own message field holds another unsent text, the edit is thrown away. The notice said so, and the words were nowhere. The notice now has "Copy message" and stays until the words are copied or it is closed. A file or another chip in the edit is copied as its name, because the file itself is released with the edit. With an empty message field the edit is kept there, as before.
+
+Kind: temporary. Goes when upstream keeps such an edit, or offers its words.
+
+Upstream: none known.
+
+Check: apps/web/src/components/chat/useQueuedRunEdit.browser.test.tsx, 'offers the words of an edit it throws away beside another unsent text'
+Fork-Patch: discarded-edit-copy.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/components/chat/discardedEditCopy.ts b/apps/web/src/components/chat/discardedEditCopy.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..7f5b13a22d07e36ca68d0675843edcc493bfd066
+--- /dev/null
++++ b/apps/web/src/components/chat/discardedEditCopy.ts
+@@ -0,0 +1,27 @@
++import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
++import { type M, msg } from "gt-react";
++
++import { type ComposerThreadTarget, useComposerDraftStore } from "../../composerDraftStore";
++import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
++
++/**
++ * Reads the words of an edit that may be thrown away, and offers them on the notice that says so. A
++ * chip becomes its name: what it stood for is released with the edit.
++ */
++export function discardedEditCopy(editTarget: ComposerThreadTarget, m: M) {
++  const prompt = useComposerDraftStore.getState().getComposerDraft(editTarget)?.prompt ?? "";
++  const words = replaceComposerContextReferences(prompt, ({ label }) => label).trim();
++  return (copied: () => void) =>
++    words === ""
++      ? {}
++      : {
++          // The notice holds the only trace of the words, so it stays until they are copied.
++          timeout: 0,
++          actionProps: {
++            children: m(msg("Copy message")),
++            onClick: () => {
++              void writeTextToClipboard(words).then(copied, () => undefined);
++            },
++          },
++        };
++}
+diff --git a/apps/web/src/components/chat/useQueuedRunEdit.browser.test.tsx b/apps/web/src/components/chat/useQueuedRunEdit.browser.test.tsx
+index 8a16966df83a71ecef3197ce9b3d6774ac5a8f53..41ae913b6ac60873fb049f2a64a93d4fdf876400 100644
+--- a/apps/web/src/components/chat/useQueuedRunEdit.browser.test.tsx
++++ b/apps/web/src/components/chat/useQueuedRunEdit.browser.test.tsx
+@@ -782,4 +782,37 @@ describe("useQueuedRunEdit", () => {
+   });
+ 
++  it("offers the words of an edit it throws away beside another unsent text", async () => {
++    const { hook } = setup();
++    await using _screen = await render(view(THREAD_A, "queued", hook));
++    await beginChangedEdit(hook);
++    const store = useComposerDraftStore.getState();
++    const chip = formatInlineContextReference({
++      kind: "file",
++      contextId: ComposerContextId.make("file_notes"),
++      label: "notes.txt",
++    });
++    await act(() => {
++      store.setPrompt(requireHook(hook).draftTarget, `changed after ${chip}`);
++      store.setPrompt(THREAD_A, "another text");
++    });
++    using toast = vi.spyOn(toastManager, "add");
++    using close = vi.spyOn(toastManager, "close");
++    using copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
++
++    await act(() => setRuns(THREAD_A, "running"));
++
++    expect(toast).toHaveBeenCalledTimes(1);
++    const shown = toast.mock.calls[0]![0];
++    expect(shown).toMatchObject({
++      description: "Your unsaved edit was discarded.",
++      timeout: 0,
++      actionProps: { children: "Copy message" },
++    });
++    expect(promptOf(THREAD_A)).toBe("another text");
++    shown.actionProps!.onClick!({} as never);
++    await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1));
++    expect(copy).toHaveBeenCalledWith("changed after notes.txt");
++  });
++
+   it.each([
+     {
+diff --git a/apps/web/src/components/chat/useQueuedRunEdit.ts b/apps/web/src/components/chat/useQueuedRunEdit.ts
+index ecaf1a0aa6b355ef7655fc558907e4229bb263bd..5c909d6493b0b9a202b4a3d1681f94a0ae8342d1 100644
+--- a/apps/web/src/components/chat/useQueuedRunEdit.ts
++++ b/apps/web/src/components/chat/useQueuedRunEdit.ts
+@@ -87,4 +87,5 @@ import {
+   type EditingQueuedRun,
+ } from "./queuedMessageEdit";
++import { discardedEditCopy } from "./discardedEditCopy";
+ import type { EditQueuedRunRequest } from "./QueuedRunsControl";
+ import type { QueuedMessageStashMove } from "./useComposerStash";
+@@ -433,4 +434,6 @@ export function useQueuedRunEdit(input: {
+         // unscoped and names the thread: the user may be anywhere by now.
+         onRunLeftQueue: (_, edit) => {
++          // Read first: the recovery below deletes the edit's draft.
++          const offerCopy = discardedEditCopy(queuedRunEditDraftId(routeThreadRef, edit.runId), m);
+           const recovery = recoverQueuedMessageEdit({
+             editTarget: queuedRunEditDraftId(routeThreadRef, edit.runId),
+@@ -455,5 +458,5 @@ export function useQueuedRunEdit(input: {
+             environmentThreadShells.threadShellAtom(threadRef),
+           )?.title;
+-          toastManager.add(
++          const toastId = toastManager.add(
+             stackedThreadToast({
+               type: recovery === "kept" ? "info" : "warning",
+@@ -463,4 +466,5 @@ export function useQueuedRunEdit(input: {
+               // The agent works on the old words by now, so this stays until it is read.
+               ...(sent ? { timeout: 0 } : {}),
++              ...(recovery === "discarded" ? offerCopy(() => toastManager.close(toastId)) : {}),
+               description:
+                 title === undefined

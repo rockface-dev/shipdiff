@@ -1,0 +1,5 @@
+# Where the relay's install may go, through proxy.mjs: HTTPS on port 443 to exactly these names.
+registry.npmjs.org
+github.com
+codeload.github.com
+release-assets.githubusercontent.com

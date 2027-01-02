@@ -1,0 +1,442 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 21:04:07 +0000
+Subject: [PATCH] server: a worktree setup that is taken back keeps a commit
+ made meanwhile
+
+Intent: a thread in a project with several repositories gets a worktree of each, which can take minutes. When one of them failed, or the setup was cancelled, the others were removed and their branches deleted by force. A commit that somebody, a hook or the project's own layout command had made meanwhile in a repository that was ready was then on no branch any more. The same happened with a single worktree when its launch was cancelled or failed before the thread had it, for instance while its submodules were fetched, and when an agent's move into a new worktree was taken back. Such a branch now stays when it holds a commit that no other branch, no remote branch, no tag and not the repository's own checkout has; Git is asked just before the branch is deleted, after its folder has gone. Every other branch is deleted as before, and what the person is told about the failure or the cancel is the same. It also holds when a repository that is added later fails. When Git cannot say, the branch stays. Not covered: files that were changed and not committed go with the folder, as before, because hooks and layout commands write files there too; and a commit on a detached HEAD.
+
+Kind: temporary. Goes when upstream deletes such a branch only while it holds no commit of its own.
+
+Upstream: none known.
+
+Check: apps/server/src/workspace/rolledBackBranch.test.ts, 'cancelled before the thread has its worktree' in apps/server/src/orchestration-v2/ThreadLaunchService.test.ts and 'rolled back' in apps/server/src/mcp/WorktreeMcpService.test.ts, all on real repositories.
+Fork-Patch: rolled-back-branch-keeps-commit.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/mcp/WorktreeMcpService.test.ts b/apps/server/src/mcp/WorktreeMcpService.test.ts
+index c9d4f7ee5553748f491b165fc1ab3cb5d6b1e9f1..ba320ba50627a639ab89763b15474804000a4469 100644
+--- a/apps/server/src/mcp/WorktreeMcpService.test.ts
++++ b/apps/server/src/mcp/WorktreeMcpService.test.ts
+@@ -803 +803,57 @@ it.live("names the blocking branch in another case when the repository ignores c
+ );
++
++it.live.each([
++  { name: "keeps a commit made in it", commits: true },
++  { name: "leaves no branch without one", commits: false },
++])("a handoff that is rolled back $name", ({ commits }) =>
++  Effect.gen(function* () {
++    const fs = yield* FileSystem.FileSystem;
++    const git = yield* GitVcsDriver.GitVcsDriver;
++    const repo = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "mcp-back-" }));
++    const run = (cwd: string, ...args: ReadonlyArray<string>) =>
++      git
++        .execute({ operation: "rollback-test", cwd, args })
++        .pipe(Effect.map(({ stdout }) => stdout.trim()));
++    yield* run(repo, "init", "-b", "main");
++    yield* run(repo, "config", "user.email", "test@example.test");
++    yield* run(repo, "config", "user.name", "Test");
++    yield* run(repo, "commit", "--allow-empty", "-m", "initial");
++    const harness = makeHarness({
++      workspaceRoot: repo,
++      dispatchDies: true,
++      git: {
++        // As a hook does, or somebody while the submodules are fetched.
++        createWorktree: (input, options) =>
++          git
++            .createWorktree(input, options)
++            .pipe(
++              Effect.tap(({ worktree }) =>
++                commits ? run(worktree.path, "commit", "--allow-empty", "-m", "mine") : Effect.void,
++              ),
++            ),
++        removeWorktree: git.removeWorktree,
++        deleteLocalBranch: git.deleteLocalBranch,
++      },
++    });
++
++    const exit = yield* Effect.exit(runHandoff(harness, { branch: "feature", baseRef: "main" }));
++
++    expectTypedFailure(exit, {
++      code: "operation_failed",
++      message:
++        "Unable to re-point the thread at the worktree: The operation could not be completed.",
++    });
++    expect((yield* run(repo, "worktree", "list")).split("\n")).toHaveLength(1);
++    expect(yield* run(repo, "branch", "--format=%(refname:short) %(subject)")).toBe(
++      commits ? "feature mine\nmain initial" : "main initial",
++    );
++  }).pipe(
++    Effect.provide(
++      GitVcsDriver.layer.pipe(
++        Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "mcp-back-" })),
++        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
++      ),
++    ),
++    Effect.scoped,
++  ),
++);
+diff --git a/apps/server/src/mcp/WorktreeMcpService.ts b/apps/server/src/mcp/WorktreeMcpService.ts
+index ffc4e55f2c3a50902253697b87150b3c4803644b..cc597d39a251aa9290e44d697c3eb96b94620a07 100644
+--- a/apps/server/src/mcp/WorktreeMcpService.ts
++++ b/apps/server/src/mcp/WorktreeMcpService.ts
+@@ -31,2 +31,3 @@ import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
+ import * as TaskFolders from "../workspace/TaskFolders.ts";
++import { deleteRolledBackBranch } from "../workspace/rolledBackBranch.ts";
+ import type { McpInvocationScope, McpThreadInvocationScope } from "./McpInvocationContext.ts";
+@@ -79,2 +80,3 @@ const make = Effect.gen(function* () {
+   const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
++  const gitDriver = yield* GitVcsDriver.GitVcsDriver;
+   const setupScriptRunner = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
+@@ -390,3 +392,4 @@ const make = Effect.gen(function* () {
+                     Effect.andThen(
+-                      Effect.suspend(() =>
++                      deleteRolledBackBranch(
++                        gitDriver,
+                         gitWorkflow.deleteLocalBranch({
+@@ -396,2 +399,3 @@ const make = Effect.gen(function* () {
+                         }),
++                        { cwd: projectCwd, branch: worktree.refName },
+                       ),
+@@ -642,2 +646,3 @@ export const layer: Layer.Layer<
+   | GitWorkflowService.GitWorkflowService
++  | GitVcsDriver.GitVcsDriver
+   | ProjectSetupScriptRunner.ProjectSetupScriptRunner
+diff --git a/apps/server/src/orchestration-v2/ThreadLaunchService.test.ts b/apps/server/src/orchestration-v2/ThreadLaunchService.test.ts
+index 9c2c30e3a67952426df2b0e4ddf5fac67b822fd0..24918a11a13a9300f9286179be8494b5f2aae329 100644
+--- a/apps/server/src/orchestration-v2/ThreadLaunchService.test.ts
++++ b/apps/server/src/orchestration-v2/ThreadLaunchService.test.ts
+@@ -19,2 +19,3 @@ import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
+ import * as ServerConfig from "../config.ts";
++import * as GitWorkflow from "../git/GitWorkflowService.ts";
+ import * as SqlitePersistence from "../persistence/Sqlite.ts";
+@@ -64,2 +65,4 @@ interface LaunchFixtureOptions {
+   readonly taskFolders?: Layer.Layer<TaskFolders.TaskFolders>;
++  /** Runs before a new worktree is returned, as fetching its submodules does. */
++  readonly afterCheckout?: (worktreePath: string) => Effect.Effect<void>;
+   readonly generateBranchName?: TextGeneration.TextGeneration["Service"]["generateBranchName"];
+@@ -104,2 +107,16 @@ const makeLaunchFixture = (options: LaunchFixtureOptions) => {
+   const overrides = Layer.mergeAll(
++    Layer.effect(
++      GitWorkflow.GitWorkflowService,
++      Effect.map(GitWorkflow.GitWorkflowService, (service) =>
++        GitWorkflow.GitWorkflowService.of({
++          ...service,
++          createWorktree: (input, created) =>
++            service
++              .createWorktree(input, created)
++              .pipe(
++                Effect.tap(({ worktree }) => options.afterCheckout?.(worktree.path) ?? Effect.void),
++              ),
++        }),
++      ),
++    ),
+     Layer.effect(
+@@ -1808 +1825,49 @@ it.live("a setup cancelled after it bound its worktree still refuses the next me
+ );
++
++it.live.each([
++  { name: "keeps a commit made in it", commits: true },
++  { name: "leaves no branch without one", commits: false },
++])("a launch cancelled before the thread has its worktree $name", ({ commits }) =>
++  withGitRepo("launch-cancel-early-", ({ repo, git }) =>
++    Effect.gen(function* () {
++      const run = (cwd: string, ...args: ReadonlyArray<string>) =>
++        git
++          .execute({ operation: "launch-test", cwd, args })
++          .pipe(Effect.map(({ stdout }) => stdout.trim()));
++      const checkedOut = yield* Deferred.make<void>();
++      const fixture = makeLaunchFixture({
++        workspaceRoot: repo,
++        afterCheckout: (folder) =>
++          (commits ? run(folder, "commit", "--allow-empty", "-m", "mine") : Effect.void).pipe(
++            Effect.orDie,
++            Effect.andThen(Deferred.succeed(checkedOut, undefined)),
++            Effect.andThen(Effect.never),
++          ),
++      });
++      yield* Effect.gen(function* () {
++        const launches = yield* ThreadLaunch.ThreadLaunchService;
++        const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
++        const { threadId } = yield* launches.launch(
++          launchInput({
++            command: "launch:cancel-early",
++            thread: "thread:cancel-early",
++            workspace: { type: "worktree", baseRef: "main", branch: "feature" },
++          }),
++        );
++        yield* Deferred.await(checkedOut);
++        assert.isTrue(yield* tracker.cancel(threadId));
++        yield* tracker.awaitWorkspaceRelease(threadId);
++        yield* assertMessageRefused(
++          threadId,
++          "message:cancel-early",
++          "Workspace preparation interrupted.",
++        );
++      }).pipe(Effect.provide(fixture.layer));
++      assert.lengthOf((yield* run(repo, "worktree", "list")).split("\n"), 1);
++      assert.equal(
++        yield* run(repo, "branch", "--format=%(refname:short) %(subject)"),
++        commits ? "feature mine\nmain initial" : "main initial",
++      );
++    }),
++  ),
++);
+diff --git a/apps/server/src/orchestration-v2/ThreadLaunchService.ts b/apps/server/src/orchestration-v2/ThreadLaunchService.ts
+index 3d1ca565898a636227f9a580bd81561cf34451c0..818390fb973eb9c7083db01723cd8f49ab535c87 100644
+--- a/apps/server/src/orchestration-v2/ThreadLaunchService.ts
++++ b/apps/server/src/orchestration-v2/ThreadLaunchService.ts
+@@ -88,2 +88,3 @@ import * as ThreadManagement from "./ThreadManagementService.ts";
+ import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
++import { deleteRolledBackBranch } from "../workspace/rolledBackBranch.ts";
+ import * as TaskFolders from "../workspace/TaskFolders.ts";
+@@ -420,2 +421,3 @@ const make = Effect.gen(function* () {
+   const requireUntouchedWorktree = yield* makeRequireUntouchedWorktree;
++  const gitDriver = yield* GitVcsDriver.GitVcsDriver;
+   const fileSystem = yield* FileSystem.FileSystem;
+@@ -1466,4 +1468,5 @@ const make = Effect.gen(function* () {
+                             ? Effect.void
+-                            : git
+-                                .deleteLocalBranch({
++                            : deleteRolledBackBranch(
++                                gitDriver,
++                                git.deleteLocalBranch({
+                                   cwd: project.workspaceRoot,
+@@ -1471,4 +1474,5 @@ const make = Effect.gen(function* () {
+                                   force: true,
+-                                })
+-                                .pipe(Effect.ignoreCause({ log: true })),
++                                }),
++                                { cwd: project.workspaceRoot, branch: removedBranch },
++                              ).pipe(Effect.ignoreCause({ log: true })),
+                         ),
+diff --git a/apps/server/src/workspace/TaskFolders.ts b/apps/server/src/workspace/TaskFolders.ts
+index aefba1c132dc986a3d514e2fb1005412b890db20..e445ddbc2b2f5492e517911c764f0532ee9608e9 100644
+--- a/apps/server/src/workspace/TaskFolders.ts
++++ b/apps/server/src/workspace/TaskFolders.ts
+@@ -70,2 +70,3 @@ import { isWithinRoot } from "./KnownWorkspaces.ts";
+ import * as LayoutCommandApprovals from "./LayoutCommandApprovals.ts";
++import { deleteRolledBackBranch } from "./rolledBackBranch.ts";
+ import * as TaskFolderStore from "./TaskFolderStore.ts";
+@@ -1077,2 +1078,9 @@ const make = Effect.gen(function* () {
+ 
++  const deleteMadeBranch = (cwd: string, branch: string) =>
++    deleteRolledBackBranch(
++      gitDriver,
++      git.deleteLocalBranch({ cwd, refName: branch, force: true }),
++      { cwd, branch },
++    );
++
+   const removeCheckout = Effect.fnUntraced(function* (
+@@ -1092,5 +1100,5 @@ const make = Effect.gen(function* () {
+     if (deleteBranch !== undefined) {
+-      yield* git
+-        .deleteLocalBranch({ cwd: checkout.repositoryPath, refName: deleteBranch, force: true })
+-        .pipe(Effect.ignoreCause({ log: true }));
++      yield* deleteMadeBranch(checkout.repositoryPath, deleteBranch).pipe(
++        Effect.ignoreCause({ log: true }),
++      );
+     }
+@@ -1752,4 +1760,3 @@ const make = Effect.gen(function* () {
+                 branchMadeIn,
+-                (cwd) =>
+-                  git.deleteLocalBranch({ cwd, refName: branch, force: true }).pipe(Effect.ignore),
++                (cwd) => deleteMadeBranch(cwd, branch).pipe(Effect.ignore),
+                 { concurrency: REPOSITORY_CONCURRENCY, discard: true },
+diff --git a/apps/server/src/workspace/rolledBackBranch.test.ts b/apps/server/src/workspace/rolledBackBranch.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..098b5c98759fc41e0b54ddf8d4d65146c06f3a9c
+--- /dev/null
++++ b/apps/server/src/workspace/rolledBackBranch.test.ts
+@@ -0,0 +1,144 @@
++import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
++import * as NodeServices from "@effect/platform-node/NodeServices";
++import { assert, it } from "@effect/vitest";
++import * as Deferred from "effect/Deferred";
++import * as Effect from "effect/Effect";
++import * as FileSystem from "effect/FileSystem";
++import * as Layer from "effect/Layer";
++import * as Path from "effect/Path";
++
++import * as ServerConfig from "../config.ts";
++import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
++import * as TaskFolders from "./TaskFolders.ts";
++import {
++  approveLayoutCommands,
++  layerTaskFoldersWithGit,
++  taskFoldersTestProjectId as projectId,
++  type TaskFoldersTestState,
++} from "./TaskFolders.testkit.ts";
++
++const layerFor = (state: TaskFoldersTestState) =>
++  layerTaskFoldersWithGit(state).pipe(
++    Layer.provideMerge(
++      GitVcsDriver.layer.pipe(
++        Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "rolled-back-" })),
++        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
++      ),
++    ),
++  );
++
++/** A plain folder that holds the repositories `api` and `web`, and a try to set up both. */
++const fixture = Effect.fnUntraced(function* (state: TaskFoldersTestState) {
++  const fs = yield* FileSystem.FileSystem;
++  const path = yield* Path.Path;
++  const driver = yield* GitVcsDriver.GitVcsDriver;
++  const tmp = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "rolled-back-" }));
++  const git = (cwd: string, ...args: ReadonlyArray<string>) =>
++    driver
++      .execute({ operation: "rolled-back-test", cwd, args })
++      .pipe(Effect.map(({ stdout }) => stdout.trim()));
++  const repository = Effect.fnUntraced(function* (name: string) {
++    const folder = path.join(tmp, "shop", name);
++    yield* fs.makeDirectory(folder, { recursive: true });
++    yield* git(folder, "init", "-b", "main");
++    yield* git(folder, "config", "user.email", "test@example.test");
++    yield* git(folder, "config", "user.name", "Test");
++    yield* git(folder, "commit", "--allow-empty", "-m", "initial");
++    return folder;
++  });
++  const [api, web] = [yield* repository("api"), yield* repository("web")];
++  state.workspaceRoot = path.join(tmp, "shop");
++  state.trackedFolders = [
++    { path: api, name: "api" },
++    { path: web, name: "web" },
++  ];
++  const taskFolders = yield* TaskFolders.TaskFolders;
++  const attempt = Effect.fnUntraced(function* (onReady?: (name: string) => Effect.Effect<void>) {
++    // Named, so neither may be left out.
++    const plan = yield* taskFolders.plan({
++      projectId,
++      repositories: [{ path: api }, { path: web }],
++    });
++    return yield* taskFolders.create({
++      plan: plan!,
++      branch: "feature",
++      projectStart: { refName: "main", baseRefName: "main" },
++      startFromOrigin: false,
++      projectCommands: "permitted",
++      ...(onReady && { onRepository: ({ name }) => onReady(name) }),
++    });
++  });
++  const branches = (cwd: string) => git(cwd, "branch", "--format=%(refname:short) %(subject)");
++  /** The folders of every worktree but the repository's own. */
++  const worktrees = (cwd: string) =>
++    git(cwd, "worktree", "list", "--porcelain").pipe(
++      Effect.map((list) =>
++        list
++          .split("\n")
++          .flatMap((line) => (line.startsWith("worktree ") ? [line.slice(9)] : []))
++          .filter((folder) => folder !== cwd),
++      ),
++    );
++  return { fs, path, git, api, web, attempt, branches, worktrees };
++});
++
++const withState = <A, E, R>(test: (state: TaskFoldersTestState) => Effect.Effect<A, E, R>) => {
++  const state: TaskFoldersTestState = { workspaceRoot: "/unset", trackedFolders: [], thread: null };
++  return test(state).pipe(Effect.provide(layerFor(state)), Effect.scoped);
++};
++
++it.live.each([
++  { name: "keeps a commit made in a ready repository", commits: true },
++  { name: "leaves no branch of a ready repository without one", commits: false },
++])("$name when a later repository fails", ({ commits }) =>
++  withState((state) =>
++    Effect.gen(function* () {
++      const { fs, path, git, api, web, attempt, branches, worktrees } = yield* fixture(state);
++      // Git keeps its worktrees in a folder of this name, so none can be added here.
++      yield* fs.writeFileString(path.join(web, ".git", "worktrees"), "");
++      const ready = yield* Deferred.make<void>();
++      state.onCreateWorktree = (cwd) =>
++        cwd === api
++          ? Effect.void
++          : Effect.gen(function* () {
++              yield* Deferred.await(ready);
++              const [folder] = yield* worktrees(api);
++              if (commits) yield* git(folder!, "commit", "--allow-empty", "-m", "mine");
++            }).pipe(Effect.orDie);
++
++      yield* Effect.flip(
++        attempt((name) => (name === "api" ? Deferred.succeed(ready, undefined) : Effect.void)),
++      );
++
++      assert.deepEqual(yield* worktrees(api), []);
++      assert.equal(yield* branches(api), commits ? "feature mine\nmain initial" : "main initial");
++      assert.equal(yield* branches(web), "main initial");
++    }),
++  ),
++);
++
++it.live("keeps a commit on a branch that the project's own layout command made", () =>
++  withState((state) =>
++    Effect.gen(function* () {
++      const { fs, path, api, web, attempt, branches, worktrees } = yield* fixture(state);
++      const add = (name: string) =>
++        `git -C "$T3_PROJECT_ROOT/${name}" worktree add -q -b "$T3_WORKTREE_BRANCH" "$T3_WORKTREE_PROJECT_PATH/${name}"`;
++      const commit = `git -C "$T3_WORKTREE_PROJECT_PATH/api" commit -q --allow-empty -m mine`;
++      yield* fs.writeFileString(
++        path.join(state.workspaceRoot, "t3.json"),
++        JSON.stringify({
++          worktreeLayout: {
++            create: `mkdir -p "$T3_WORKTREE_PROJECT_PATH" && ${add("api")} && ${add("web")} && ${commit} && exit 1`,
++          },
++        }),
++      );
++      yield* approveLayoutCommands;
++
++      yield* Effect.flip(attempt());
++
++      assert.deepEqual([yield* worktrees(api), yield* worktrees(web)], [[], []]);
++      assert.equal(yield* branches(api), "feature mine\nmain initial");
++      assert.equal(yield* branches(web), "main initial");
++    }),
++  ),
++);
+diff --git a/apps/server/src/workspace/rolledBackBranch.ts b/apps/server/src/workspace/rolledBackBranch.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..bffedeabcd84a97ba5e4732068a88f5b99d8f05e
+--- /dev/null
++++ b/apps/server/src/workspace/rolledBackBranch.ts
+@@ -0,0 +1,41 @@
++import * as Effect from "effect/Effect";
++
++import type * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
++
++/**
++ * Deletes the branch of a checkout that was rolled back, unless a commit is on it and nowhere else:
++ * a setup can run for minutes, and somebody may have worked in a repository that was ready. Asked of
++ * Git, as a project's own layout command does not say where its branch began. Call it once the
++ * checkout's folder has gone. A branch that Git cannot tell about fails this, and stays.
++ */
++export const deleteRolledBackBranch = Effect.fn("rolledBackBranch.deleteRolledBackBranch")(
++  function* <E>(
++    git: Pick<GitVcsDriver.GitVcsDriver["Service"], "execute">,
++    remove: Effect.Effect<void, E>,
++    { cwd, branch }: { readonly cwd: string; readonly branch: string },
++  ) {
++    const { stdout } = yield* git.execute({
++      operation: "rolledBackBranch.deleteRolledBackBranch",
++      cwd,
++      args: [
++        "rev-list",
++        "--max-count=1",
++        `refs/heads/${branch}`,
++        "--not",
++        "HEAD",
++        `--exclude=${branch}`,
++        "--branches",
++        "--remotes",
++        "--tags",
++        "--",
++      ],
++    });
++    const commitSha = stdout.trim();
++    if (commitSha === "") return yield* remove;
++    yield* Effect.logWarning("kept the branch of a failed setup, a commit is only there", {
++      cwd,
++      branch,
++      commitSha,
++    });
++  },
++);

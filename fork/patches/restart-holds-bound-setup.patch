@@ -1,0 +1,110 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 08:23:04 +0000
+Subject: [PATCH] server: a restart during worktree setup holds the next
+ message, also with the worktree bound
+
+Intent: The server stops or updates while a blocking setup script runs in a new worktree. The launch removes and unbinds that worktree, but the run was recorded as cancelled, so the next or the resumed message started in the project's own checkout: an agent worked on the person's own files. Upstream's 2df0ccd63f covers only a thread whose worktree is not bound yet. Such a run now ends interrupted, as after Stop: later messages are held and Retry is offered. After a crash the worktree stays bound, and Retry sets it up again.
+
+Kind: temporary. Goes when upstream closes the same gap.
+
+Upstream: #63454.
+
+Check: apps/server/src/orchestration-v2/runtimeLayer.test.ts: "a restart during a blocking setup script holds the next message until Retry"; it fails with upstream's condition.
+Fork-Patch: restart-holds-bound-setup.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.ts b/apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.ts
+index 33247f13af4c19fdfcd7527287190c8349b114af..411eb4df456d8b278f5f90742d0037bae907539c 100644
+--- a/apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.ts
++++ b/apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.ts
+@@ -1009,8 +1009,7 @@ export const make = Effect.gen(function* () {
+       for (const run of runs) {
+-        // A cancelled run is skipped by the next send. Keep an unbound worktree setup
+-        // retryable like Stop does, or that send would start in the project checkout.
++        // A cancelled run is skipped by the next send. Keep a worktree setup retryable like
++        // Stop does, or that send would start in the project checkout. A bound worktree too:
++        // its launch removes and unbinds it while the server stops.
+         const status =
+-          run.status === "preparing" &&
+-          run.workspacePreparation?.type === "worktree" &&
+-          projection.thread.worktreePath === null
++          run.status === "preparing" && run.workspacePreparation?.type === "worktree"
+             ? "interrupted"
+diff --git a/apps/server/src/orchestration-v2/runtimeLayer.test.ts b/apps/server/src/orchestration-v2/runtimeLayer.test.ts
+index 170e5d3eff380747062c3eb054dd616ed3075a9f..18404a322ed4236096506413e70c800d837e418e 100644
+--- a/apps/server/src/orchestration-v2/runtimeLayer.test.ts
++++ b/apps/server/src/orchestration-v2/runtimeLayer.test.ts
+@@ -5047,2 +5047,72 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
+ 
++  it.effect("a restart during a blocking setup script holds the next message until Retry", () =>
++    Effect.gen(function* () {
++      const orchestrator = yield* Orchestrator.OrchestratorV2;
++      const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
++      const threadId = ThreadId.make("restart-setup-script");
++      const projectId = ProjectId.make("restart-setup-script-project");
++      yield* seedProject({
++        projectId,
++        title: "Project",
++        workspaceRoot: process.cwd(),
++        defaultModelSelection: modelSelection,
++        createdAt: DateTime.formatIso(yield* DateTime.now),
++      });
++      yield* orchestrator.dispatch({
++        type: "thread.create",
++        commandId: CommandId.make("setup-script:create"),
++        threadId,
++        projectId,
++        title: "First message",
++        createdBy: "user",
++        creationSource: "web",
++        modelSelection,
++        runtimeMode: "full-access",
++        interactionMode: "default",
++        branch: null,
++        worktreePath: null,
++        initialMessage: {
++          messageId: MessageId.make("setup-script:first"),
++          text: "Reply with ONE",
++          attachments: [],
++          workspaceStrategy: { type: "worktree", baseRef: "main" },
++        },
++      });
++      const bind = (step: string, worktreePath: string | null) =>
++        orchestrator.dispatch({
++          type: "thread.metadata.update",
++          commandId: CommandId.make(`setup-script:${step}`),
++          threadId,
++          worktreePath,
++        });
++      // The launch binds the worktree before its setup script, and unbinds it as the server stops.
++      yield* bind("bind", "/tmp/setup-script-worktree");
++      yield* recovery.reconcile("shutdown");
++      yield* bind("unbind", null);
++      yield* orchestrator.dispatch({
++        type: "message.dispatch",
++        commandId: CommandId.make("setup-script:next"),
++        threadId,
++        messageId: MessageId.make("setup-script:next"),
++        text: "Reply with TWO",
++        attachments: [],
++        createdBy: "user",
++        creationSource: "web",
++        dispatchMode: { type: "start_immediately" },
++        deliveryIntent: "auto",
++      });
++      const { runs } = yield* orchestrator.getThreadProjection(threadId);
++      assert.equal(runs[0]?.status, "interrupted");
++      assert.include(runs[1], { status: "queued", queueHeld: true });
++      yield* orchestrator.dispatch({
++        type: "prepared-run.retry",
++        commandId: CommandId.make("setup-script:retry"),
++        threadId,
++        runId: runs[0]!.id,
++      });
++      const retried = yield* orchestrator.getThreadProjection(threadId);
++      assert.equal(retried.runs[0]?.status, "preparing");
++    }).pipe(Effect.provide(Layer.fresh(layerTest))),
++  );
++
+   it.effect("a restart during worktree setup holds the next scheduled message until Retry", () =>

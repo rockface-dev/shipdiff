@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 10:30:37 -0600
+Subject: [PATCH] web tests: the redraw test counts three times, one of them
+ quiet
+
+Intent: the test "a tool call's start and finish reach the timeline without rendering the chat screen" counted every drawing of the chat screen after its warm-up, and a page that is still starting draws it again by itself: 6 of 16 runs were red beside ten busy programs. One more wait before the count left 3 of 16. It now counts in three rounds of two commands each and asks for one round without a drawing. A tool row that draws the screen does so in every round: with such a fault put in, all 5 runs were red, 4 of them beside the busy programs, and without it 12 of 12 were green there.
+
+Kind: temporary. Goes when upstream's test no longer counts what the page's start draws.
+
+Upstream: none known.
+
+Check: apps/web/src/components/ChatView.browser.test.tsx
+
+Fork-Patch: redraw-test-waits.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/components/ChatView.browser.test.tsx b/apps/web/src/components/ChatView.browser.test.tsx
+index 8e0c9077443cbfefd122796ec096f81c61326243..b1fbfa1b6547434270a11713077c1f186ee3f994 100644
+--- a/apps/web/src/components/ChatView.browser.test.tsx
++++ b/apps/web/src/components/ChatView.browser.test.tsx
+@@ -2043,11 +2043,17 @@ it("a tool call's start and finish reach the timeline without rendering the chat
+   const renders = vi.mocked(deriveTimelineWorking);
+-  renders.mockClear();
+ 
+-  for (const [index, id] of ["first", "second"].entries()) {
+-    command(id, index + 3, "running");
+-    command(id, index + 3, "completed");
++  // A page that is still starting may draw once more by itself. A tool row that draws the screen
++  // does so in every round.
++  const perRound: number[] = [];
++  for (const round of [1, 2, 3]) {
++    renders.mockClear();
++    for (const [index, id] of [`first-${round}`, `second-${round}`].entries()) {
++      command(id, round * 2 + index + 1, "running");
++      command(id, round * 2 + index + 1, "completed");
++    }
++    await vi.waitFor(() => expect(delivered()).toContainEqual([`second-${round}`, "completed"]));
++    await expect.element(page.getByText("Ran ls").last()).toBeVisible();
++    perRound.push(renders.mock.calls.length);
+   }
+-  await vi.waitFor(() => expect(delivered()).toContainEqual(["second", "completed"]));
+-  await expect.element(page.getByText("Ran ls")).toBeVisible();
+-  expect(renders, "ChatView rendered for a tool status change").not.toHaveBeenCalled();
++  expect(perRound, "ChatView rendered for the tools of every round").toContain(0);
+ });

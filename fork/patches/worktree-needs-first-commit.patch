@@ -1,0 +1,90 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 19:39:25 +0000
+Subject: [PATCH] server: a worktree launch in a repository without a commit
+ says what to do
+
+Intent: "New worktree" in a repository right after git init failed with "Base ref "main" does not resolve to a commit", and Retry failed the same way; nothing said that a first commit is missing. When the base does not resolve and the checked-out branch has no commit, the message now adds that a first commit is needed before the retry. Every other failure keeps upstream's words. A task folder of several repositories has a message of its own and is unchanged.
+
+Kind: temporary. Goes when upstream names the missing first commit, or starts such a thread without a worktree.
+
+Upstream: #22017, #65092.
+
+Check: 'a worktree launch in a repository without a commit says to make the first one' in ThreadLaunchService.test.ts (apps/server/src/orchestration-v2)
+
+Fork-Patch: worktree-needs-first-commit.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/orchestration-v2/ThreadLaunchService.test.ts b/apps/server/src/orchestration-v2/ThreadLaunchService.test.ts
+index 733d883e78cf2e12d73a56563759d3d43f33781d..9c2c30e3a67952426df2b0e4ddf5fac67b822fd0 100644
+--- a/apps/server/src/orchestration-v2/ThreadLaunchService.test.ts
++++ b/apps/server/src/orchestration-v2/ThreadLaunchService.test.ts
+@@ -1444,2 +1444,27 @@ it.live("the project folder chosen for a thread without its worktree takes every
+ 
++it.live("a worktree launch in a repository without a commit says to make the first one", () =>
++  withGitRepo("launch-no-commit-", ({ tmp, git }) =>
++    Effect.gen(function* () {
++      const fs = yield* FileSystem.FileSystem;
++      const repo = (yield* Path.Path).join(tmp, "empty");
++      yield* fs.makeDirectory(repo);
++      yield* git.execute({ operation: "launch-test", cwd: repo, args: ["init", "-b", "main"] });
++      const fixture = makeLaunchFixture({ workspaceRoot: repo });
++      yield* Effect.gen(function* () {
++        const launches = yield* ThreadLaunch.ThreadLaunchService;
++        const { threadId } = yield* launches.launch(
++          launchInput({
++            command: "launch:no-commit",
++            thread: "thread:no-commit",
++            workspace: { type: "worktree", baseRef: "main" },
++          }),
++        );
++        const error = yield* Effect.flip(sendMessage(threadId, "message:no-commit"));
++        assert(error._tag === "OrchestratorCommandRejectedError");
++        assert.include(String(error.cause), "make a first commit, then retry.");
++      }).pipe(Effect.provide(fixture.layer));
++    }),
++  ),
++);
++
+ it.live("a thread archived during worktree setup holds the next message until Retry", () =>
+diff --git a/apps/server/src/orchestration-v2/ThreadLaunchService.ts b/apps/server/src/orchestration-v2/ThreadLaunchService.ts
+index f94195430d4998cc67f8085c89d008dee78b64bc..4aa266fa8de379b1dc355a274949bd7656d1a15c 100644
+--- a/apps/server/src/orchestration-v2/ThreadLaunchService.ts
++++ b/apps/server/src/orchestration-v2/ThreadLaunchService.ts
+@@ -235,2 +235,3 @@ export class ThreadLaunchBaseRefError extends Schema.TaggedError<ThreadLaunchBas
+     baseRef: Schema.String,
++    noCommitYet: Schema.optional(Schema.Boolean),
+     cause: Schema.optional(Schema.Defect()),
+@@ -239,3 +240,6 @@ export class ThreadLaunchBaseRefError extends Schema.TaggedError<ThreadLaunchBas
+   override get message(): string {
+-    return `Base ref "${this.baseRef}" does not resolve to a commit in project "${this.projectTitle}" (${this.workspaceRoot}).`;
++    const next = this.noCommitYet
++      ? " The checked-out branch has no commit yet: make a first commit, then retry."
++      : "";
++    return `Base ref "${this.baseRef}" does not resolve to a commit in project "${this.projectTitle}" (${this.workspaceRoot}).${next}`;
+   }
+@@ -1065,10 +1069,16 @@ const make = Effect.gen(function* () {
+                     (cause) =>
+-                      Effect.fail(
+-                        new ThreadLaunchBaseRefError({
+-                          projectId: project.id,
+-                          projectTitle: project.title,
+-                          workspaceRoot: project.workspaceRoot,
+-                          baseRef: requestedBaseRef,
+-                          cause,
+-                        }),
++                      git.hasCommit({ cwd: project.workspaceRoot, refName: "HEAD" }).pipe(
++                        Effect.orElseSucceed(() => true),
++                        Effect.flatMap((hasCommit) =>
++                          Effect.fail(
++                            new ThreadLaunchBaseRefError({
++                              projectId: project.id,
++                              projectTitle: project.title,
++                              workspaceRoot: project.workspaceRoot,
++                              baseRef: requestedBaseRef,
++                              noCommitYet: !hasCommit,
++                              cause,
++                            }),
++                          ),
++                        ),
+                       ),

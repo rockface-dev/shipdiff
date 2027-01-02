@@ -1,0 +1,212 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 22:22:55 +0000
+Subject: [PATCH] server: reading the changes no longer leaves the repository
+ locked
+
+Intent: the app stops its own `git diff` when a newer one is wanted. That command saves refreshed file times into the index, although GIT_OPTIONAL_LOCKS=0 is set, and takes index.lock for it. Stopped in that moment, it left the lock behind, and Git refused every commit in the folder until a person deleted the file. Now the two reads before a commit, and the review's two when they use the folder's own index, run with diff.autoRefreshIndex=false: they never take the lock. A review on its throwaway copy still refreshes that copy, which upstream's search for stale entries needs. Files that were only touched are still not listed: for a binary file, or one marked -diff, Git no longer knows that by itself, so the review compares its content's hash. A lock that is there already is left alone.
+
+Kind: temporary. Goes when upstream's review reads take no index lock.
+
+Upstream: #35756, #14718 (closed).
+
+Check: apps/server/src/vcs/reviewLeavesIndex.test.ts
+
+Fork-Patch: review-takes-no-index-lock.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/vcs/GitVcsDriverCore.ts b/apps/server/src/vcs/GitVcsDriverCore.ts
+index 21888ddbd8fec5e1eb3ff00fdac281974bbcac31..c73fb692bd06bfaec9b90ac7c42d26908a69b710 100644
+--- a/apps/server/src/vcs/GitVcsDriverCore.ts
++++ b/apps/server/src/vcs/GitVcsDriverCore.ts
+@@ -213,4 +213,7 @@ const REVIEW_BRANCH_COMMIT_MAX_OUTPUT_BYTES = 128 * 1024;
+ // Client patch parsers require a/ and b/ prefixes; override user diff prefix settings.
+ export const PATCH_RENDER_PREFIX_ARGS = ["--src-prefix=a/", "--dst-prefix=b/"] as const;
++// `git diff` against files on the disk saves refreshed times into the index, whatever
++// GIT_OPTIONAL_LOCKS says. Stopped in that step, it leaves index.lock, and Git refuses every commit.
++const NO_INDEX_REFRESH_ARGS = ["-c", "diff.autoRefreshIndex=false"] as const;
+ // Client patch parsers drop blank context lines under diff.suppressBlankEmpty and summaries under diff.submodule.
+ const REVIEW_DIFF_ARGS = [
+@@ -6463,5 +6466,13 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function*
+         "GitVcsDriver.commit.unmergedPaths",
+         cwd,
+-        ["-c", "diff.relative=false", "diff", "--name-only", "--diff-filter=U", "-z"],
++        [
++          ...NO_INDEX_REFRESH_ARGS,
++          "-c",
++          "diff.relative=false",
++          "diff",
++          "--name-only",
++          "--diff-filter=U",
++          "-z",
++        ],
+         env ? { env } : {},
+       ))
+@@ -6494,4 +6505,5 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function*
+             cwd,
+             [
++              ...NO_INDEX_REFRESH_ARGS,
+               "-c",
+               "diff.relative=false",
+@@ -10091,4 +10103,41 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function*
+       ...(input.ignoreWhitespace ? ["--ignore-all-space"] : []),
+     ];
++    // Without a refreshed index, Git counts a binary or `-diff` file as changed when only its
++    // times are new. Its content decides: a file whose hash cannot be read stays listed.
++    const parseWorktreeStats = Effect.fnUntraced(function* (
++      stdout: string,
++      env?: NodeJS.ProcessEnv,
++    ) {
++      const parsed = parseReviewNumstatWithMeta(stdout);
++      const suspects = parsed.files.flatMap(({ path: file }) => {
++        const meta = parsed.binaryPaths.has(file) ? parsed.rawByPath.get(file) : undefined;
++        return meta?.status === "M" &&
++          meta.oldMode === meta.newMode &&
++          meta.newMode.startsWith("100") &&
++          ZERO_GIT_OID_PATTERN.test(meta.newOid) &&
++          // Git reads one path a line and would take these names for another file's.
++          !/["\r\n\uFFFD]/.test(file)
++          ? [{ file, oid: meta.oldOid }]
++          : [];
++      });
++      if (suspects.length === 0) return parsed;
++      const hashes = yield* executeGit(
++        "GitVcsDriver.getReviewDiffPreview.touchedFiles",
++        cwd,
++        [...WORKSPACE_GIT_HARDENED_CONFIG_ARGS, "hash-object", "--stdin-paths"],
++        {
++          stdin: suspects.map(({ file }) => `${file}\n`).join(""),
++          env,
++          maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES,
++        },
++      ).pipe(
++        Effect.map((result) => result.stdout.split("\n")),
++        Effect.orElseSucceed((): string[] => []),
++      );
++      const touched = new Set(
++        suspects.filter(({ oid }, index) => hashes[index] === oid).map(({ file }) => file),
++      );
++      return { ...parsed, files: parsed.files.filter((file) => !touched.has(file.path)) };
++    });
+     const readStats = Effect.fn("GitVcsDriver.getReviewDiffPreview.stat")(function* (
+       ref: string,
+@@ -10098,5 +10147,5 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function*
+       const args = [
+         // The rewrite that reveals stale entries, which a user can turn off for their own index.
+-        ...(env ? ["-c", "diff.autoRefreshIndex=true"] : []),
++        ...(env ? ["-c", "diff.autoRefreshIndex=true"] : NO_INDEX_REFRESH_ARGS),
+         ...diffArgs,
+         "--raw",
+@@ -10112,5 +10161,5 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function*
+       );
+       if (result.exitCode === 0) {
+-        const parsed = parseReviewNumstatWithMeta(result.stdout);
++        const parsed = yield* parseWorktreeStats(result.stdout, env);
+         return {
+           ref,
+@@ -10131,5 +10180,5 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function*
+           { maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES, env },
+         );
+-        const parsed = parseReviewNumstatWithMeta(stdout);
++        const parsed = yield* parseWorktreeStats(stdout, env);
+         return {
+           ref: emptyTree,
+@@ -10172,5 +10221,5 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function*
+         "GitVcsDriver.getReviewDiffPreview.patch",
+         cwd,
+-        [...diffArgs, ...patchArgs, ref, "--", ...pathArgs],
++        [...(env ? [] : NO_INDEX_REFRESH_ARGS), ...diffArgs, ...patchArgs, ref, "--", ...pathArgs],
+         {
+           allowNonZeroExit,
+diff --git a/apps/server/src/vcs/reviewLeavesIndex.test.ts b/apps/server/src/vcs/reviewLeavesIndex.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..c35c7ef26787c7274a6abfa43c6d93487ea9052d
+--- /dev/null
++++ b/apps/server/src/vcs/reviewLeavesIndex.test.ts
+@@ -0,0 +1,86 @@
++import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
++import * as NodeServices from "@effect/platform-node/NodeServices";
++import { assert, it } from "@effect/vitest";
++import * as Effect from "effect/Effect";
++import * as FileSystem from "effect/FileSystem";
++import * as Layer from "effect/Layer";
++import * as Path from "effect/Path";
++
++import * as ServerConfig from "../config.ts";
++import * as GitVcsDriver from "./GitVcsDriver.ts";
++import * as VcsProcess from "./VcsProcess.ts";
++
++const layerTest = GitVcsDriver.layer.pipe(
++  Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "review-leaves-index-" })),
++  Layer.provideMerge(VcsProcess.layer),
++  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
++);
++
++it.effect.each(["working-tree", "branch-range"] as const)(
++  "a %s review takes no index lock for touched files, and does not list them",
++  (sourceKind) =>
++    Effect.gen(function* () {
++      const fs = yield* FileSystem.FileSystem;
++      const path = yield* Path.Path;
++      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "review-leaves-index-" });
++      const driver = yield* GitVcsDriver.GitVcsDriver;
++      const git = (...args: ReadonlyArray<string>) =>
++        driver.execute({ operation: "review-leaves-index-test", cwd, args });
++      yield* git("init", "-b", "main");
++      yield* git("config", "user.email", "test@example.test");
++      yield* git("config", "user.name", "Test");
++      yield* fs.writeFileString(path.join(cwd, "changed.txt"), "before\n");
++      yield* fs.writeFileString(path.join(cwd, "touched.txt"), "same\n");
++      yield* fs.writeFileString(path.join(cwd, ".gitattributes"), "*.dat -diff\n");
++      for (const file of [
++        "changed.bin",
++        "committed.bin",
++        "touched file.bin",
++        "touched file.bin\r",
++      ]) {
++        yield* fs.writeFileString(path.join(cwd, file), "same\0");
++      }
++      for (const file of ["changed.dat", "touched.dat"]) {
++        yield* fs.writeFileString(path.join(cwd, file), "same\n");
++      }
++      yield* git("add", ".");
++      yield* git("commit", "-m", "initial");
++      yield* git("checkout", "-b", "feature");
++      yield* fs.writeFileString(path.join(cwd, "committed.bin"), "new!\0");
++      yield* git("commit", "-am", "binary");
++      yield* fs.writeFileString(path.join(cwd, "changed.txt"), "after\n");
++      yield* fs.writeFileString(path.join(cwd, "changed.bin"), "new!\0");
++      yield* fs.writeFileString(path.join(cwd, "changed.dat"), "new!\n");
++      // Read as a line, this name is the touched file's.
++      yield* fs.writeFileString(path.join(cwd, "touched file.bin\r"), "new!\0");
++      for (const file of ["touched.txt", "touched file.bin", "touched.dat", "committed.bin"]) {
++        yield* fs.utimes(path.join(cwd, file), 1_000_000_000, 1_000_000_000);
++      }
++      const index = path.join(cwd, ".git", "index");
++      const before = yield* fs.readFile(index);
++
++      const preview = yield* driver.getReviewDiffPreview({
++        cwd,
++        baseRef: "main",
++        sourceKind,
++        includeFileFingerprints: true,
++      });
++
++      const source = preview.sources.find(({ kind }) => kind === sourceKind);
++      assert.deepEqual(
++        source?.files?.map((file) => file.path),
++        [
++          "changed.bin",
++          "changed.dat",
++          "changed.txt",
++          // Only touched since its commit, but the base branch has other content.
++          ...(sourceKind === "branch-range" ? ["committed.bin"] : []),
++          "touched file.bin\r",
++        ],
++      );
++      assert.include(source?.diff, "+after");
++      assert.notInclude(source?.diff, "touched.");
++      // Git writes the index only under index.lock, which a stopped Git can leave behind.
++      assert.deepEqual(yield* fs.readFile(index), before);
++    }).pipe(Effect.provide(layerTest)),
++);

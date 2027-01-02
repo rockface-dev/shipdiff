@@ -1,0 +1,1015 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 14:47:22 -0600
+Subject: [PATCH] "Revert files too" keeps ignored files made after the turn
+ that ignored them
+
+Intent: an agent adds an ignore rule, and after its turn a person makes a file that the rule hides, such as a log, a local database or a file with a password. "Revert files too" took the rule back, and the clean after it then saw a new file like any other and deleted it. No snapshot ever had it, since it was ignored, so it was gone for good. When anything that only the rules of the turns that go hide was made, last changed or moved there while no turn ran, is older than these turns and not in the snapshot from before them, or cannot be looked at, the .gitignore files these turns changed now stay as they are on disk, and with them all that they hide. So a rewind that is asked again, or one further back, finds the same, and the next checkpoint does not take the file into Git. A file that a turn took away and ignored, and that the person made anew, is left alone as well: the copy from before the turn does not take its place, and it is not put into Git. The times of the turns are in the database, also those that an earlier rewind discarded. When all that is hidden is the turns', everything goes back as before, the rule too. The question says it when a turn that goes changed a .gitignore.
+
+Limits: with the rule, what the agent made under it stays as well, such as a whole node_modules. A file that the person saves while a turn runs is not told from the agent's, nor is what they do between a crash of the server and its next start. The client gets the names of the first 200 files of a turn; for a longer list, and when it does not know every run that goes, the question says it without knowing.
+
+Kind: temporary. Goes with restore-before-message, or when upstream's restore leaves files alone that no checkpoint has.
+
+Upstream: none known.
+
+Check: apps/server/src/orchestration-v2/RestoreBeforeTurn.test.ts, apps/server/src/checkpointing/madeOutsideTurns.test.ts and packages/client-runtime/src/state/rewindEarlierEdits.test.ts
+
+Fork-Patch: revert-keeps-ignored.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/checkpointing/madeOutsideTurns.test.ts b/apps/server/src/checkpointing/madeOutsideTurns.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..116cf210c7d8742e8e219103a861bf65a4b90733
+--- /dev/null
++++ b/apps/server/src/checkpointing/madeOutsideTurns.test.ts
+@@ -0,0 +1,78 @@
++// oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect's FileSystem takes no name that is not UTF-8.
++import * as NodeFSP from "node:fs/promises";
++
++import * as NodeServices from "@effect/platform-node/NodeServices";
++import { assert, it } from "@effect/vitest";
++import * as HostProcess from "@t3tools/shared/HostProcess";
++import * as DateTime from "effect/DateTime";
++import * as Effect from "effect/Effect";
++import * as FileSystem from "effect/FileSystem";
++import * as Option from "effect/Option";
++
++import { isAnyMadeOutsideTurns } from "./madeOutsideTurns.ts";
++
++it.live(
++  "finds what the user made, changed or moved there after a turn, and nothing of the turn's",
++  () =>
++    Effect.gen(function* () {
++      const fs = yield* FileSystem.FileSystem;
++      const top = yield* fs.makeTempDirectoryScoped({ prefix: "t3-outside-turns-" });
++      const elsewhere = yield* fs.makeTempDirectoryScoped({ prefix: "t3-outside-turns-" });
++      const time = Effect.map(DateTime.now, DateTime.toEpochMillis);
++      // The time now, once the clock that files get their times from is past it.
++      const moment = Effect.gen(function* () {
++        // The next whole one: `now` is cut to milliseconds, and a file's time is not.
++        const now = (yield* time) + 1;
++        const isPast = Effect.gen(function* () {
++          yield* write(`${elsewhere}/clock`);
++          const { mtime } = yield* fs.stat(`${elsewhere}/clock`);
++          return Option.exists(mtime, (written) => written.getTime() > now);
++        });
++        yield* Effect.repeat(isPast, { until: (past) => past });
++        return now;
++      });
++      const folder = (name: string) => fs.makeDirectory(name, { recursive: true });
++      const write = (name: string) => fs.writeFileString(name, "text\n");
++
++      yield* folder(`${elsewhere}/data`);
++      yield* write(`${elsewhere}/data/old.txt`);
++      yield* write(`${elsewhere}/data/older.txt`);
++      const from = yield* moment;
++      for (const name of ["turn/deep", "made", "changed", "moved", "linked", "named", "empty"])
++        yield* folder(`${top}/${name}`);
++      for (const name of ["turn/deep/a", "made/a", "changed/a"]) yield* write(`${top}/${name}`);
++      const to = yield* moment;
++
++      yield* write(`${top}/made/mine`);
++      yield* write(`${top}/changed/a`);
++      // Its files are older than the turn, and a move leaves their times alone.
++      yield* fs.rename(`${elsewhere}/data`, `${top}/moved/data`);
++      const isAny = (paths: ReadonlyArray<string>) =>
++        isAnyMadeOutsideTurns(top, paths, from, [{ from, to }], moved);
++      const moved = new Set(["moved/data/old.txt", "moved/data/older.txt"]);
++      assert.isTrue(yield* isAny(["turn/", "made/"]));
++      assert.isTrue(yield* isAny(["changed/a"]));
++      assert.isTrue(yield* isAny(["moved/"]));
++      yield* fs.remove(`${top}/moved/data/older.txt`);
++      assert.isTrue(yield* isAny(["moved/data/"]));
++
++      assert.isFalse(yield* isAny(["turn/", "empty/", "gone/", "gone.txt"]));
++      yield* fs.symlink(elsewhere, `${top}/linked/there`);
++      assert.isTrue(yield* isAny(["linked/there"]));
++      const wasTurn = [{ from, to: yield* moment }];
++      const isOther = (path: string, inSnapshot: ReadonlySet<string>) =>
++        isAnyMadeOutsideTurns(top, [path], from, wasTurn, inSnapshot);
++      assert.isFalse(yield* isOther("linked/", moved));
++      assert.isFalse(yield* isOther("named/", moved));
++      // Older than the turn: in its snapshot, or from elsewhere.
++      assert.isFalse(yield* isOther("moved/", moved));
++      assert.isTrue(yield* isOther("moved/", new Set()));
++
++      // No such name can be made on a Mac.
++      if ((yield* HostProcess.Platform) !== "linux") return;
++      const name = Buffer.concat([Buffer.from(`${top}/named/`), Buffer.from([0xff, 0x61])]);
++      yield* Effect.promise(() => NodeFSP.writeFile(name, "text\n"));
++      const all = [{ from, to: yield* moment }];
++      assert.isTrue(yield* isAnyMadeOutsideTurns(top, ["named/"], from, all, moved));
++    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
++);
+diff --git a/apps/server/src/checkpointing/madeOutsideTurns.ts b/apps/server/src/checkpointing/madeOutsideTurns.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..a37724322fca52a146e6ad4b1bfd01bf5af35003
+--- /dev/null
++++ b/apps/server/src/checkpointing/madeOutsideTurns.ts
+@@ -0,0 +1,59 @@
++// oxlint-disable effecttsgo/node-builtin-import -- Effect's FileSystem has no time of the last change.
++import type * as NodeFS from "node:fs";
++import * as NodeFSP from "node:fs/promises";
++
++import * as Effect from "effect/Effect";
++
++/** When a turn ran, in epoch milliseconds. */
++export interface TurnTime {
++  readonly from: number;
++  readonly to: number;
++}
++
++/**
++ * Whether one of these files, or anything in these folders, was made, last changed or moved there
++ * while no turn ran: it is the user's, and when Git ignores it no snapshot has it. What cannot be
++ * looked at counts as theirs, and so does an older file that the snapshot from before the turns
++ * lacks: it came from elsewhere. A link is looked at, never followed.
++ */
++export const isAnyMadeOutsideTurns = Effect.fn("isAnyMadeOutsideTurns")(function* (
++  topLevel: string,
++  paths: ReadonlyArray<string>,
++  /** When the first turn that goes started. */
++  startedAt: number,
++  turns: ReadonlyArray<TurnTime>,
++  /** What the snapshot from before that turn has of these. */
++  inSnapshot: ReadonlySet<string>,
++) {
++  const outside = (time: number) =>
++    time >= startedAt && !turns.some(({ from, to }) => from <= time && time <= to);
++  const isTheirs = (path: string, info: NodeFS.Stats) => {
++    // The move of a folder changes this time of its own, and nothing in it.
++    if (info.isDirectory()) return outside(info.ctimeMs);
++    const changedAt = Math.max(info.mtimeMs, info.ctimeMs);
++    if (changedAt < startedAt) return !inSnapshot.has(path.slice(topLevel.length + 1));
++    return outside(info.birthtimeMs) || outside(changedAt);
++  };
++  let found = false;
++  const unlessGone = (cause: unknown) => {
++    if ((cause as NodeJS.ErrnoException | null)?.code !== "ENOENT") found = true;
++    return null;
++  };
++  // Untraced: it runs for each file of what can be a whole node_modules.
++  const lookAt: (path: string) => Effect.Effect<void> = Effect.fnUntraced(function* (path) {
++    if (found) return;
++    const info = yield* Effect.promise(() => NodeFSP.lstat(path).catch(unlessGone));
++    // A name that is no UTF-8 comes with this in it, and nothing is found under that.
++    if (path.includes("\uFFFD") || (info !== null && isTheirs(path, info))) found = true;
++    if (found || !info?.isDirectory()) return;
++    const names = yield* Effect.promise(() => NodeFSP.readdir(path).catch(unlessGone));
++    yield* Effect.forEach(names ?? [], (name) => lookAt(`${path}/${name}`), {
++      concurrency: 8,
++      discard: true,
++    });
++  });
++  yield* Effect.forEach(paths, (path) => lookAt(`${topLevel}/${path.replace(/\/$/, "")}`), {
++    discard: true,
++  });
++  return found;
++});
+diff --git a/apps/server/src/checkpointing/restoreBeforeTurn.ts b/apps/server/src/checkpointing/restoreBeforeTurn.ts
+index 56b3ea994b6855e3ec2662097c1e6821d3806a53..225f057f028bf60f43735147902792db317573f0 100644
+--- a/apps/server/src/checkpointing/restoreBeforeTurn.ts
++++ b/apps/server/src/checkpointing/restoreBeforeTurn.ts
+@@ -19,4 +19,5 @@ import * as VcsDriver from "../vcs/VcsDriver.ts";
+ import type { ProjectionStoreV2Error } from "../orchestration-v2/ProjectionStore.ts";
+ import { changedOnlyByCommits } from "./commitsSinceTurn.ts";
++import { isAnyMadeOutsideTurns, type TurnTime } from "./madeOutsideTurns.ts";
+ import { turnStartRef } from "./turnStart.ts";
+ 
+@@ -28,4 +29,6 @@ export interface BeforeTurn {
+   /** Every run that goes and started. */
+   readonly runOrdinals?: ReadonlyArray<number>;
++  /** When each turn ran, also one that an earlier rewind discarded. */
++  readonly turns?: ReadonlyArray<TurnTime>;
+   /** The folder as it is now. Without one, it is captured here. */
+   readonly currentCheckpointRef?: CheckpointRef;
+@@ -53,5 +56,7 @@ export const firstStart = Effect.fnUntraced(function* (
+   rewind: {
+     readonly runsToRollback: ReadonlyArray<Run>;
+-    readonly providerTurns: ReadonlyArray<Started & { readonly runAttemptId: string | null }>;
++    readonly providerTurns: ReadonlyArray<
++      Started & Pick<Run, "completedAt"> & { readonly runAttemptId: string | null }
++    >;
+     readonly rolledBackAttemptIds: ReadonlyArray<string>;
+   },
+@@ -106,5 +111,16 @@ export const firstStart = Effect.fnUntraced(function* (
+     .map((run) => run.ordinal);
+   const [runOrdinal] = runOrdinals;
+-  return { startedAt, runOrdinals, ...(runOrdinal === undefined ? {} : { runOrdinal }) };
++  const turnTimes = providerTurns.flatMap(({ startedAt: from, completedAt }): Array<TurnTime> => {
++    if (from === null) return [];
++    // One without an end is over as well, and nobody knows since when.
++    const [start, end] = [from, completedAt ?? from].map(DateTime.toEpochMillis);
++    return [{ from: start!, to: end! }];
++  });
++  return {
++    startedAt,
++    runOrdinals,
++    turns: turnTimes,
++    ...(runOrdinal === undefined ? {} : { runOrdinal }),
++  };
+ });
+ 
+@@ -173,5 +189,5 @@ const combine = Effect.fn("restoreBeforeTurn.combine")(function* (
+   driver: Driver,
+   { cwd, checkpointRef, excludePaths = [] }: Folder,
+-  { runOrdinals = [], ...beforeTurn }: BeforeTurn,
++  { runOrdinals = [], turns, ...beforeTurn }: BeforeTurn,
+   currentCheckpointRef: CheckpointRef,
+   withHidden: boolean,
+@@ -266,4 +282,19 @@ const combine = Effect.fn("restoreBeforeTurn.combine")(function* (
+   );
+   const isIgnoreFile = ({ path }: Pick<Entry, "path">) => /(?:^|\/)\.gitignore$/i.test(path);
++  // As they are now. One that is gone stays gone too, since its exceptions could show what another
++  // hides, but it comes back with its folder.
++  const turnsRules = entries.filter((entry) => {
++    const folder = foldersAbove(entry.path).at(-1);
++    const isInPlace = folder === undefined || stats.get(folder)?.isDirectory() === true;
++    return isIgnoreFile(entry) && !kept.includes(entry) && isInPlace;
++  });
++  // Also when what they hide cannot be listed.
++  let rulesStay = !withHidden;
++  const before = entries.filter(({ blobBefore }) => isListed(blobBefore));
++  const inSnapshot = new Set(before.map(({ path }) => path));
++  const isTheirs = (paths: ReadonlyArray<string>) =>
++    turns === undefined
++      ? Effect.succeed(false)
++      : isAnyMadeOutsideTurns(topLevel, paths, startedAt, turns, inSnapshot);
+   if (withHidden && entries.some((entry) => isIgnoreFile(entry) && !kept.includes(entry))) {
+     // Its rules go back, and clean then deletes what only the turn's rules hide.
+@@ -289,4 +320,6 @@ const combine = Effect.fn("restoreBeforeTurn.combine")(function* (
+     for (const [path, info] of own)
+       if (info?.isFile() && changedAt(info) < startedAt) older.push(path);
++    // The newer ones as well, to know whose they are.
++    const asked = turns === undefined ? older : Array.from(new Set([...older, ...hidden]));
+     const probed = (path: string) => (path.endsWith("/") ? `${path}t3-probe` : path);
+     const stillHidden = yield* scratch(
+@@ -313,5 +346,5 @@ const combine = Effect.fn("restoreBeforeTurn.combine")(function* (
+           );
+         }
+-        const stdin = older
++        const stdin = asked
+           .map((path) =>
+             line({ path: probed(path), mode: "100644", blob: blob.replace(/./g, "1") }),
+@@ -323,5 +356,7 @@ const combine = Effect.fn("restoreBeforeTurn.combine")(function* (
+       }),
+     ).pipe(Effect.map((paths) => new Set(paths.split("\0"))));
+-    const exposed = older.filter((path) => !stillHidden.has(probed(path)));
++    const isShown = (path: string) => !stillHidden.has(probed(path));
++    rulesStay = yield* isTheirs(hidden.filter(isShown));
++    const exposed = rulesStay ? [] : older.filter(isShown);
+     // Only these folders: the ignored files of a whole workspace can be too many for one answer.
+     // In portions, since Windows takes no command of more than 32,767 characters.
+@@ -349,5 +384,20 @@ const combine = Effect.fn("restoreBeforeTurn.combine")(function* (
+     kept = kept.concat(untouchedByTurn(unseen, unseenStats, readFrom, startedAt));
+   }
+-  if (kept.length === 0) return null;
++  if (rulesStay) kept = kept.concat(turnsRules);
++  // A file that Git does not list is ignored now, or has the name of a listed one but for case.
++  const inode = ({ path }: Entry) => `${stats.get(path)?.dev}:${stats.get(path)?.ino}`;
++  const listed = new Set(entries.filter(({ blob }) => isListed(blob)).map(inode));
++  // The turn took it away, and the user made it anew where Git ignores it. No snapshot has that one,
++  // so the restore leaves it alone, like what Git cannot read.
++  const madeAnew = yield* Effect.filter(
++    before.filter(
++      (entry) =>
++        !isListed(entry.blob) &&
++        stats.get(entry.path)?.isDirectory() === false &&
++        !listed.has(inode(entry)),
++    ),
++    ({ path }) => isTheirs([path]),
++  );
++  if (kept.length + madeAnew.length === 0) return null;
+   // The restore removes a link made since the checkpoint before it writes or deletes there. With the
+   // turn's start as the time it would go through this one, out of the folder.
+@@ -365,11 +415,12 @@ const combine = Effect.fn("restoreBeforeTurn.combine")(function* (
+   for (const { blob, blobBefore, path } of kept)
+     if (isListed(blob) || !isListed(blobBefore)) linkable.delete(path);
+-  for (const info of (yield* lookAt(linkable)).values()) {
+-    if (!info?.isSymbolicLink()) continue;
+-    if (info.birthtimeMs >= capturedAt && info.birthtimeMs < startedAt) return null;
++  const linked = Array.from((yield* lookAt(linkable)).values()).some(
++    (info) =>
++      info?.isSymbolicLink() && info.birthtimeMs >= capturedAt && info.birthtimeMs < startedAt,
++  );
++  if (linked) {
++    kept = rulesStay ? turnsRules : [];
++    if (kept.length + madeAnew.length === 0) return null;
+   }
+-  // A file that Git does not list is ignored now, or has the name of a listed one but for case.
+-  const inode = ({ path }: Entry) => `${stats.get(path)?.dev}:${stats.get(path)?.ino}`;
+-  const listed = new Set(entries.filter(({ blob }) => isListed(blob)).map(inode));
+   const fromDisk = (entry: Entry) =>
+     // A commit deleted it, or put a link where its folder was.
+@@ -401,6 +452,11 @@ const combine = Effect.fn("restoreBeforeTurn.combine")(function* (
+   // With the turn's start as its time, the restore does not even rewrite the files that stay.
+   // It takes the place of the checkpoint, so it says what either could not read.
+-  const skipped = skippedTrailers(readSkipped(`${checkpoint}\n${current}`));
+-  const message = `t3 checkpoint before turn\n\nT3-Captured-At: ${startedAt}${skipped}`;
++  const skipped = skippedTrailers([
++    ...readSkipped(`${checkpoint}\n${current}`),
++    ...madeAnew.map(({ path }) => path.slice(prefix.length)),
++  ]);
++  // A link is taken away first only when it is newer than that time.
++  const time = linked ? capturedAt : startedAt;
++  const message = `t3 checkpoint before turn\n\nT3-Captured-At: ${time}${skipped}`;
+   const commit = yield* git(
+     ["commit-tree", tree, ...parents.flatMap((parent) => ["-p", parent]), "-F", "-"],
+diff --git a/apps/server/src/orchestration-v2/RestoreBeforeTurn.test.ts b/apps/server/src/orchestration-v2/RestoreBeforeTurn.test.ts
+index 69f19f6df32667aced07b49ddd5df035915d72fb..f6ec2bd00c6f4fab65afbb8c836dd14fb23189f7 100644
+--- a/apps/server/src/orchestration-v2/RestoreBeforeTurn.test.ts
++++ b/apps/server/src/orchestration-v2/RestoreBeforeTurn.test.ts
+@@ -258,4 +258,145 @@ const send = Effect.fnUntraced(function* (
+ });
+ 
++/** What the server's database has of a thread whose runs come after the first checkpoint. */
++const recordThread = Effect.fnUntraced(function* (
++  worktree: {
++    readonly cwd: string;
++    readonly repoDir: string;
++    readonly scope: ReturnType<typeof makeCheckpointScope>;
++  },
++  checkpointId: CheckpointId,
++  createdAt: DateTime.Utc,
++  runs: ReadonlyArray<{
++    readonly startedAt: DateTime.Utc;
++    readonly endedAt: DateTime.Utc;
++    readonly turn: "started" | "none" | "unconfirmed";
++  }>,
++) {
++  const modelSelection = { instanceId, model: "test" };
++  yield* (yield* ProjectStore.ProjectStoreV2).apply({
++    sequence: 0,
++    eventId: EventId.make("before-turn:project"),
++    aggregateKind: "project",
++    aggregateId: ProjectId.make("before-turn-project"),
++    occurredAt: DateTime.formatIso(createdAt),
++    commandId: null,
++    causationEventId: null,
++    correlationId: null,
++    metadata: {},
++    type: "project.created",
++    payload: {
++      projectId: ProjectId.make("before-turn-project"),
++      title: "Project",
++      workspaceRoot: worktree.repoDir,
++      defaultModelSelection: null,
++      scripts: [],
++      createdAt: DateTime.formatIso(createdAt),
++      updatedAt: DateTime.formatIso(createdAt),
++    },
++  });
++  const events = yield* EventSink.EventSinkV2;
++  yield* events.write({
++    events: [
++      threadCreatedEvent(
++        "before-turn:thread",
++        makeThread(threadId, createdAt, {
++          projectId: ProjectId.make("before-turn-project"),
++          providerInstanceId: instanceId,
++          modelSelection,
++          worktreePath: worktree.cwd,
++          branch: "feature",
++          activeProviderThreadId: providerThreadId,
++        }),
++      ),
++      providerThreadUpdatedEvent(
++        "before-turn:provider-thread",
++        makeProviderThread(threadId, providerThreadId, createdAt, {
++          driver,
++          providerInstanceId: instanceId,
++          providerSessionId: ProviderSessionId.make("before-turn-session"),
++          nativeThreadRef: { driver, nativeId: "before-turn-native", strength: "strong" },
++        }),
++      ),
++      checkpointScopeCreatedEvent("before-turn:scope", worktree.scope),
++      checkpointCapturedEvent(
++        "before-turn:checkpoint",
++        makeCheckpoint(threadId, scopeId, 0, createdAt, {
++          id: checkpointId,
++          ref: yield* CheckpointService.checkpointRefForScopeOrdinal({
++            scopeId,
++            ordinalWithinScope: 0,
++          }),
++        }),
++      ),
++    ],
++  });
++  for (const [index, { startedAt, endedAt, turn }] of runs.entries()) {
++    const ordinal = index + 1;
++    const runId = RunId.make(`before-turn-run-${ordinal}`);
++    const attemptId = RunAttemptId.make(`before-turn-attempt-${ordinal}`);
++    const nodeId = NodeId.make(`before-turn-node-${ordinal}`);
++    yield* events.write({
++      events: [
++        runEvent(
++          `before-turn:run-${ordinal}`,
++          "run.created",
++          makeRun(threadId, runId, startedAt, {
++            ordinal,
++            providerInstanceId: instanceId,
++            modelSelection,
++            providerThreadId,
++            activeAttemptId: attemptId,
++            ...(turn === "started" ? {} : { status: "failed", startedAt: null }),
++          }),
++        ),
++        {
++          id: EventId.make(`before-turn:attempt-${ordinal}`),
++          type: "run-attempt.created",
++          threadId,
++          runId,
++          providerInstanceId: instanceId,
++          occurredAt: startedAt,
++          payload: {
++            id: attemptId,
++            runId,
++            attemptOrdinal: 1,
++            rootNodeId: nodeId,
++            providerInstanceId: instanceId,
++            providerThreadId,
++            providerTurnId: null,
++            reason: "initial",
++            status: "completed",
++            startedAt: null,
++            completedAt: null,
++          },
++        },
++      ],
++    });
++    if (turn === "none") continue;
++    yield* events.write({
++      events: [
++        {
++          id: EventId.make(`before-turn:provider-turn-${ordinal}`),
++          type: "provider-turn.updated",
++          threadId,
++          providerInstanceId: instanceId,
++          occurredAt: startedAt,
++          payload: {
++            id: ProviderTurnId.make(`before-turn-provider-turn-${ordinal}`),
++            providerThreadId,
++            nodeId,
++            runAttemptId: attemptId,
++            nativeTurnRef: null,
++            ordinal,
++            status: "completed",
++            startedAt,
++            completedAt: endedAt,
++          },
++        },
++      ],
++    });
++  }
++});
++
+ it.live.each([
+   { name: "asked twice", first: true, turn: "started" as const, found: false },
+@@ -290,118 +431,7 @@ it.live.each([
+       }
+ 
+-      const modelSelection = { instanceId, model: "test" };
+-      yield* (yield* ProjectStore.ProjectStoreV2).apply({
+-        sequence: 0,
+-        eventId: EventId.make("before-turn:project"),
+-        aggregateKind: "project",
+-        aggregateId: ProjectId.make("before-turn-project"),
+-        occurredAt: DateTime.formatIso(startedAt),
+-        commandId: null,
+-        causationEventId: null,
+-        correlationId: null,
+-        metadata: {},
+-        type: "project.created",
+-        payload: {
+-          projectId: ProjectId.make("before-turn-project"),
+-          title: "Project",
+-          workspaceRoot: repoDir,
+-          defaultModelSelection: null,
+-          scripts: [],
+-          createdAt: DateTime.formatIso(startedAt),
+-          updatedAt: DateTime.formatIso(startedAt),
+-        },
+-      });
+-      yield* (yield* EventSink.EventSinkV2).write({
+-        events: [
+-          threadCreatedEvent(
+-            "before-turn:thread",
+-            makeThread(threadId, startedAt, {
+-              projectId: ProjectId.make("before-turn-project"),
+-              providerInstanceId: instanceId,
+-              modelSelection,
+-              worktreePath: cwd,
+-              branch: "feature",
+-              activeProviderThreadId: providerThreadId,
+-            }),
+-          ),
+-          providerThreadUpdatedEvent(
+-            "before-turn:provider-thread",
+-            makeProviderThread(threadId, providerThreadId, startedAt, {
+-              driver,
+-              providerInstanceId: instanceId,
+-              providerSessionId: ProviderSessionId.make("before-turn-session"),
+-              nativeThreadRef: { driver, nativeId: "before-turn-native", strength: "strong" },
+-            }),
+-          ),
+-          checkpointScopeCreatedEvent("before-turn:scope", scope),
+-          checkpointCapturedEvent(
+-            "before-turn:checkpoint",
+-            makeCheckpoint(threadId, scopeId, 0, startedAt, {
+-              id: checkpointId,
+-              ref: yield* CheckpointService.checkpointRefForScopeOrdinal({
+-                scopeId,
+-                ordinalWithinScope: 0,
+-              }),
+-            }),
+-          ),
+-          runEvent(
+-            "before-turn:run",
+-            "run.created",
+-            makeRun(threadId, RunId.make("before-turn-run"), startedAt, {
+-              ordinal: 1,
+-              providerInstanceId: instanceId,
+-              modelSelection,
+-              providerThreadId,
+-              activeAttemptId: RunAttemptId.make("before-turn-attempt"),
+-              ...(turn === "started" ? {} : { status: "failed", startedAt: null }),
+-            }),
+-          ),
+-          {
+-            id: EventId.make("before-turn:attempt"),
+-            type: "run-attempt.created",
+-            threadId,
+-            runId: RunId.make("before-turn-run"),
+-            providerInstanceId: instanceId,
+-            occurredAt: startedAt,
+-            payload: {
+-              id: RunAttemptId.make("before-turn-attempt"),
+-              runId: RunId.make("before-turn-run"),
+-              attemptOrdinal: 1,
+-              rootNodeId: NodeId.make("before-turn-node"),
+-              providerInstanceId: instanceId,
+-              providerThreadId,
+-              providerTurnId: null,
+-              reason: "initial",
+-              status: "completed",
+-              startedAt: null,
+-              completedAt: null,
+-            },
+-          },
+-        ],
+-      });
+-      if (turn !== "none") {
+-        yield* (yield* EventSink.EventSinkV2).write({
+-          events: [
+-            {
+-              id: EventId.make("before-turn:provider-turn"),
+-              type: "provider-turn.updated",
+-              threadId,
+-              providerInstanceId: instanceId,
+-              occurredAt: startedAt,
+-              payload: {
+-                id: ProviderTurnId.make("before-turn-provider-turn"),
+-                providerThreadId,
+-                nodeId: NodeId.make("before-turn-node"),
+-                runAttemptId: RunAttemptId.make("before-turn-attempt"),
+-                nativeTurnRef: null,
+-                ordinal: 1,
+-                status: "completed",
+-                startedAt,
+-                completedAt: startedAt,
+-              },
+-            },
+-          ],
+-        });
+-      }
++      yield* recordThread({ cwd, repoDir, scope }, checkpointId, startedAt, [
++        { startedAt, endedAt: startedAt, turn },
++      ]);
+ 
+       const service = yield* CheckpointRollbackService.CheckpointRollbackServiceV2;
+@@ -737,12 +767,15 @@ it.live.each(["beside them", "among them"])(
+           beforeTurn: { startedAt: turnStartedAt },
+         });
+-        // Also when what is hidden cannot be listed, and goes as it did before.
+         assert.equal(yield* fs.readFileString(`${cwd}/app.py`), "mine\n");
+-        assert.equal(yield* fs.readFileString(`${cwd}/.gitignore`), "node_modules\n");
++        // When what is hidden cannot be listed, the rule stays, and with it all that it hides.
++        assert.equal(
++          yield* fs.readFileString(`${cwd}/.gitignore`),
++          `node_modules\n${where === "beside them" ? "" : "mine\n:o*\n"}`,
++        );
+         const all = yield* fs.readDirectory(cwd);
+         assert.notInclude(all, "two.txt");
+         assert.sameMembers(
+           all.filter((name) => name.startsWith(":")),
+-          where === "beside them" ? names : [],
++          names,
+         );
+       }),
+@@ -1028,4 +1061,267 @@ const withLibraries = <A, E, R>(
+   );
+ 
++it.live.each([
++  { name: "stay, with their rule", mine: true, found: true },
++  {
++    name: "stay, with their rule, also without a snapshot of the message",
++    mine: true,
++    found: false,
++  },
++  { name: "go, and the rule, when all are the turn's", mine: false, found: true },
++])("ignored files from after the turn that ignored them $name", ({ mine, found }) =>
++  withWorktree(({ cwd, repoDir, scope, git, write }) =>
++    Effect.gen(function* () {
++      const fs = yield* FileSystem.FileSystem;
++      const checkpointId = CheckpointId.make("before-turn-ignored");
++      const turnOf = Effect.fnUntraced(function* (work: Effect.Effect<void>) {
++        const startedAt = DateTime.makeUnsafe(yield* turnStart);
++        yield* work;
++        yield* pause;
++        const endedAt = yield* DateTime.now;
++        yield* pause;
++        return { startedAt, endedAt, turn: "started" as const };
++      });
++      const all = (contents: string, files: ReadonlyArray<string>) =>
++        Effect.forEach(files, (file) => write(file, contents), { discard: true });
++      const now = Effect.gen(function* () {
++        const found: Record<string, string> = {};
++        for (const name of yield* fs.readDirectory(cwd, { recursive: true })) {
++          if (/^(\.git|app\.py|both\.py)$/.test(name)) continue;
++          const { type } = yield* fs.stat(`${cwd}/${name}`);
++          if (type === "File") found[name] = yield* fs.readFileString(`${cwd}/${name}`);
++        }
++        return found;
++      });
++
++      if (found) {
++        const checkpoints = yield* CheckpointService.CheckpointServiceV2;
++        yield* checkpoints.captureBaseline({ scope, ordinalWithinScope: 0, runOrdinal: 1 });
++      }
++      const first = yield* turnOf(
++        Effect.gen(function* () {
++          yield* write(".gitignore", "*.log\nnode_modules/\n.secret\n");
++          yield* all("turn\n", ["turn.log", "node_modules/a/index.js", "src/turn.log", "one.txt"]);
++        }),
++      );
++      if (mine) {
++        yield* write(".secret", "a secret\n");
++        yield* fs.chmod(`${cwd}/.secret`, 0o600);
++        yield* all("mine\n", ["app.log", "own/deep/mine.log"]);
++        // The rule is the user's as well now: it stays as it is, and not one of its versions.
++        yield* write(".gitignore", "*.log\nnode_modules/\n.secret\nmine/\n");
++      }
++      yield* write("seen.txt", "mine\n");
++      const second = yield* turnOf(all("turn 2\n", ["second.log", "two.txt"]));
++      yield* recordThread({ cwd, repoDir, scope }, checkpointId, first.startedAt, [first, second]);
++
++      const before = yield* now;
++      const stays = Object.fromEntries(
++        Object.entries(before).filter(([file]) => !/^(one|two|seen)\.txt$/.test(file)),
++      );
++      const service = yield* CheckpointRollbackService.CheckpointRollbackServiceV2;
++      const rewind = { threadId, providerThreadId, checkpointId, scopeId, restoreFiles: true };
++      const secret = () => NodeFSP.stat(`${cwd}/.secret`).then(({ ino, mode }) => [ino, mode]);
++      const rights = mine ? yield* Effect.promise(secret) : [];
++      for (const time of ["once", "again"]) {
++        yield* service.execute(rewind);
++        assert.deepEqual(yield* now, mine ? stays : {}, time);
++      }
++      if (!mine) return;
++      assert.deepEqual(yield* Effect.promise(secret), rights);
++      // Nor does the next checkpoint take any of it into Git.
++      const next = yield* capture(scope, 3);
++      const kept = yield* git("ls-tree", "-r", "--name-only", next.ref);
++      assert.deepEqual(kept.trim().split("\n"), [".gitignore", "app.py", "both.py"]);
++      const objects = yield* git("cat-file", "--batch-all-objects", "--batch-check=%(objectname)");
++      assert.notInclude(objects, (yield* git("hash-object", ".secret")).trim());
++      assert.notInclude(yield* git("for-each-ref"), "pre-rewind");
++    }),
++  ),
++);
++
++it.live("ignored files stay when a second revert goes further back, and a committed rule", () =>
++  withWorktree(({ scope, git, write, files }) =>
++    Effect.gen(function* () {
++      yield* write(".gitignore", "build\n");
++      const one = yield* send(scope, 1);
++      yield* write("one.txt", "turn 1\n");
++      yield* capture(scope, 1);
++      const oneEnds = DateTime.toEpochMillis(yield* DateTime.now);
++      const two = yield* send(scope, 2);
++      yield* write(".gitignore", "build\n*.log\n");
++      yield* git("add", ".gitignore");
++      yield* git("commit", "-m", "turn 2");
++      yield* write(".gitignore", "build\n*.log\n*.db\n");
++      yield* write("two.txt", "turn 2\n");
++      yield* write("turn.db", "turn 2\n");
++      yield* pause;
++      const twoEnds = DateTime.toEpochMillis(yield* DateTime.now);
++      yield* pause;
++      yield* write("app.log", "mine\n");
++      const turns = [
++        { from: one.startedAt, to: oneEnds },
++        { from: two.startedAt, to: twoEnds },
++      ];
++      const back = [
++        { ordinal: 1, turn: two, has: { "one.txt": "turn 1" } },
++        { ordinal: 0, turn: one, has: {} },
++        { ordinal: 0, turn: one, has: {} },
++      ];
++      for (const { ordinal, turn, has } of back) {
++        yield* rewindTo(scope, ordinal, { ...turn, turns });
++        assert.deepEqual(yield* files, {
++          ".gitignore": "build\n*.log\n*.db",
++          "app.log": "mine",
++          // The turn's own, under the same rules.
++          "turn.db": "turn 2",
++          "app.py": "start",
++          "both.py": "start",
++          ...has,
++        });
++      }
++    }),
++  ),
++);
++
++it.live(
++  "a file stays that the user made anew where the turn had taken it away and ignored it",
++  () =>
++    withWorktree(({ cwd, scope, git, write, files }) =>
++      Effect.gen(function* () {
++        const fs = yield* FileSystem.FileSystem;
++        yield* write("config/own.txt", "an example\n");
++        yield* write("turn.txt", "start\n");
++        const turn = yield* send(scope, 1);
++        yield* fs.remove(`${cwd}/config`, { recursive: true });
++        yield* write(".gitignore", "config\nturn.txt\n");
++        yield* write("turn.txt", "turn\n");
++        yield* pause;
++        const to = DateTime.toEpochMillis(yield* DateTime.now);
++        yield* pause;
++        yield* write("config/own.txt", "a secret\n");
++        yield* fs.chmod(`${cwd}/config/own.txt`, 0o600);
++        const own = Effect.promise(() =>
++          NodeFSP.stat(`${cwd}/config/own.txt`).then(({ ino, mode }) => [ino, mode]),
++        );
++        const before = yield* own;
++        for (const time of ["once", "again"]) {
++          yield* rewindTo(scope, 0, { ...turn, turns: [{ from: turn.startedAt, to }] });
++          assert.deepEqual(
++            yield* files,
++            {
++              ".gitignore": "config\nturn.txt",
++              "app.py": "start",
++              "both.py": "start",
++              "config/own.txt": "a secret",
++              "turn.txt": "start",
++            },
++            time,
++          );
++        }
++        assert.deepEqual(yield* own, before);
++        const objects = yield* git(
++          "cat-file",
++          "--batch-all-objects",
++          "--batch-check=%(objectname)",
++        );
++        assert.notInclude(objects, (yield* git("hash-object", "config/own.txt")).trim());
++      }),
++    ),
++);
++
++it.live("an old folder stays that the user moved in, also when a later turn wrote into it", () =>
++  withWorktree(({ cwd, scope, write }) =>
++    Effect.gen(function* () {
++      const fs = yield* FileSystem.FileSystem;
++      yield* write("../elsewhere/old.txt", "mine\n");
++      const one = yield* send(scope, 1);
++      yield* write(".gitignore", "data/\n");
++      yield* write("data/one.txt", "turn 1\n");
++      yield* capture(scope, 1);
++      const oneEnds = DateTime.toEpochMillis(yield* DateTime.now);
++      yield* pause;
++      yield* fs.rename(`${cwd}/../elsewhere`, `${cwd}/data/own`);
++      const two = yield* send(scope, 2);
++      // Both folders then have the time of this turn.
++      for (const file of ["data/two.txt", "data/own/two.txt"]) yield* write(file, "turn 2\n");
++      yield* pause;
++      const twoEnds = DateTime.toEpochMillis(yield* DateTime.now);
++      const turns = [
++        { from: one.startedAt, to: oneEnds },
++        { from: two.startedAt, to: twoEnds },
++      ];
++      for (const time of ["once", "again"]) {
++        yield* rewindTo(scope, 0, { ...one, turns });
++        assert.isTrue(yield* fs.exists(`${cwd}/data/own/old.txt`), time);
++        assert.equal(yield* fs.readFileString(`${cwd}/.gitignore`), "data/\n");
++      }
++    }),
++  ),
++);
++
++it.live.each(["a submodule", "a folder with a new link"])(
++  "ignored files stay that the user made after the turn, in %s",
++  (where) =>
++    withLibraries(({ cwd, scope, git, write }) =>
++      Effect.gen(function* () {
++        const fs = yield* FileSystem.FileSystem;
++        const path = yield* Path.Path;
++        const folder = where === "a submodule" ? "lib/" : "";
++        yield* write("linked/a.txt", "turn 1\n");
++        yield* write(".gitignore", "build\n");
++        yield* capture(scope, 1);
++        if (folder === "") {
++          // Ignored, so that no snapshot has the link, and the restore has to take it away.
++          const exclude = yield* git("rev-parse", "--git-path", "info/exclude");
++          yield* fs.writeFileString(path.resolve(cwd, exclude.trim()), "linked\n");
++          yield* fs.remove(`${cwd}/linked`, { recursive: true });
++          yield* fs.symlink("lib", `${cwd}/linked`);
++        }
++        const turn = yield* sendWithoutSnapshot(git, scope, 2);
++        yield* write(".gitignore", "build\n*.log\n");
++        yield* write("lib/.gitignore", "*.log\n");
++        yield* write(`${folder}turn.txt`, "turn\n");
++        yield* pause;
++        const to = DateTime.toEpochMillis(yield* DateTime.now);
++        yield* pause;
++        yield* write(`${folder}app.log`, "mine\n");
++        const text = (file: string) => fs.readFileString(`${cwd}/${file}`);
++        for (const time of ["once", "again"]) {
++          yield* rewindTo(scope, 1, { ...turn, turns: [{ from: turn.startedAt, to }] });
++          assert.equal(yield* text(`${folder}app.log`), "mine\n", time);
++          assert.isFalse(yield* fs.exists(`${cwd}/${folder}turn.txt`));
++          assert.equal(yield* text("linked/a.txt"), "turn 1\n");
++          // Only where it hides something of the user's.
++          assert.equal(yield* text(".gitignore"), folder === "" ? "build\n*.log\n" : "build\n");
++          assert.equal(yield* fs.exists(`${cwd}/lib/.gitignore`), folder !== "");
++        }
++      }),
++    ),
++);
++
++it.live("an ignore file that the turn took away does not come back over what it would show", () =>
++  withWorktree(({ cwd, scope, write }) =>
++    Effect.gen(function* () {
++      const fs = yield* FileSystem.FileSystem;
++      yield* write("logs/.gitignore", "!keep.log\n");
++      yield* write("old/.gitignore", "*.tmp\n");
++      yield* write("old/a.txt", "a\n");
++      const turn = yield* send(scope, 1);
++      yield* fs.remove(`${cwd}/logs/.gitignore`);
++      yield* fs.remove(`${cwd}/old`, { recursive: true });
++      yield* write(".gitignore", "*.log\n");
++      yield* pause;
++      const to = DateTime.toEpochMillis(yield* DateTime.now);
++      yield* pause;
++      yield* write("logs/keep.log", "mine\n");
++      yield* rewindTo(scope, 0, { ...turn, turns: [{ from: turn.startedAt, to }] });
++      assert.equal(yield* fs.readFileString(`${cwd}/logs/keep.log`), "mine\n");
++      // With its folder it does.
++      assert.equal(yield* fs.readFileString(`${cwd}/old/a.txt`), "a\n");
++      assert.equal(yield* fs.readFileString(`${cwd}/old/.gitignore`), "*.tmp\n");
++    }),
++  ),
++);
++
+ it.live.each(["", "lib/"])(
+   "a clone that the turn added to Git in '%s' does not take the user's edits along",
+diff --git a/apps/web/src/components/chat/RevertSays.tsx b/apps/web/src/components/chat/RevertSays.tsx
+index fb2cc1675425a2bc1c99090b51851819a397809c..2f5ab6de1c85599f673db34c1c8e178691d20b06 100644
+--- a/apps/web/src/components/chat/RevertSays.tsx
++++ b/apps/web/src/components/chat/RevertSays.tsx
+@@ -1,5 +1,8 @@
+ import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
+ import type { TaskFolder } from "@t3tools/contracts/workspaceFolders";
+-import { mayLoseEarlierEdits } from "@t3tools/client-runtime/state/rewind-earlier-edits";
++import {
++  mayKeepIgnoreFiles,
++  mayLoseEarlierEdits,
++} from "@t3tools/client-runtime/state/rewind-earlier-edits";
+ import { T } from "gt-react";
+ 
+@@ -26,4 +29,9 @@ export function RevertSays(props: {
+         </span>
+       ) : null}
++      {mayKeepIgnoreFiles(projection, turnCount) ? (
++        <span className="mt-2 block">
++          <T>An ignore file (.gitignore) the agent changed stays if it hides files of yours.</T>
++        </span>
++      ) : null}
+     </>
+   );
+diff --git a/apps/web/src/components/chat/revertSays.browser.test.tsx b/apps/web/src/components/chat/revertSays.browser.test.tsx
+index c2fbd7946e4b4c5b2323a3d5f22deeb4c410ae94..1c80a19bc1cc3811c64a505ea3baece1daa060e1 100644
+--- a/apps/web/src/components/chat/revertSays.browser.test.tsx
++++ b/apps/web/src/components/chat/revertSays.browser.test.tsx
+@@ -36,5 +36,5 @@ vi.mock(
+ );
+ 
+-it("says before a revert that earlier edits can go when a folder was not kept", async () => {
++it("says before a revert what can go with it, and what can stay", async () => {
+   const history = threadWithHistory("revert-says", 1);
+   const run = history.runs[0]!;
+@@ -84,4 +84,5 @@ it("says before a revert that earlier edits can go when a folder was not kept",
+     ordinal: number,
+     note: { startSaved?: true; scopeId?: string; status?: "missing" } = {},
++    files: ReadonlyArray<string> = [],
+   ) =>
+     push(`checkpoint-${captures++}`, "checkpoint.captured", {
+@@ -93,5 +94,5 @@ it("says before a revert that earlier edits can go when a folder was not kept",
+       appRunOrdinal: ordinal || null,
+       status: "ready",
+-      files: [],
++      files: files.map((path) => ({ path, kind: "modified", additions: 1, deletions: 0 })),
+       ...note,
+       capturedAt: at,
+@@ -101,4 +102,5 @@ it("says before a revert that earlier edits can go when a folder was not kept",
+ 
+   const says = page.getByText(/This time earlier edits can be lost too/);
++  const saysIgnore = page.getByText(/An ignore file .* stays if it hides files of yours/);
+   const revert = page.getByRole("button", { name: "Revert files too" });
+   const ask = async () => {
+@@ -112,8 +114,10 @@ it("says before a revert that earlier edits can go when a folder was not kept",
+   await ask();
+   await expect.element(says).toBeVisible();
++  await expect.element(saysIgnore).not.toBeInTheDocument();
+   await cancel();
+ 
+-  capture(1, { startSaved: true });
++  capture(1, { startSaved: true }, [".gitignore"]);
+   await ask();
++  await expect.element(saysIgnore).toBeVisible();
+   await expect.element(says).not.toBeInTheDocument();
+   await cancel();
+diff --git a/packages/client-runtime/src/state/rewindEarlierEdits.test.ts b/packages/client-runtime/src/state/rewindEarlierEdits.test.ts
+index 52e3aec455553099917275d1d07a7936b65332d2..528d3d278423d4cdc179c4c03469f14bac33e8f3 100644
+--- a/packages/client-runtime/src/state/rewindEarlierEdits.test.ts
++++ b/packages/client-runtime/src/state/rewindEarlierEdits.test.ts
+@@ -4,5 +4,5 @@ import * as DateTime from "effect/DateTime";
+ import { describe, expect, it } from "vite-plus/test";
+ 
+-import { mayLoseEarlierEdits } from "./rewindEarlierEdits.ts";
++import { mayKeepIgnoreFiles, mayLoseEarlierEdits } from "./rewindEarlierEdits.ts";
+ 
+ const startedAt = DateTime.makeUnsafe("2026-12-31T10:00:00.000Z");
+@@ -113,2 +113,26 @@ describe("mayLoseEarlierEdits", () => {
+   });
+ });
++
++describe("mayKeepIgnoreFiles", () => {
++  const at = (ordinalWithinScope: number, path: string, count?: number) => ({
++    status: "ready" as const,
++    ordinalWithinScope,
++    files: [{ path, kind: "modified", additions: 1, deletions: 0 }],
++    ...(count === undefined ? {} : { filesTotal: { count, additions: 1, deletions: 0 } }),
++  });
++  it.each([
++    { name: "one that goes changed the folder's", checkpoints: [at(2, ".gitignore")], says: true },
++    { name: "or one further down", checkpoints: [at(3, "apps/web/.gitignore")], says: true },
++    { name: "only one that stays did", checkpoints: [at(1, ".gitignore")], says: false },
++    { name: "none did", checkpoints: [at(2, "my.gitignore")], says: false },
++    { name: "the list is cut short", checkpoints: [at(2, "a.txt", 300)], says: true },
++    {
++      name: "an earlier rewind discarded it",
++      checkpoints: [{ ...at(2, ".gitignore"), status: "stale" as const }],
++      says: false,
++    },
++    { name: "one that goes is not known", runs: [run(3)], checkpoints: [at(3, "a")], says: true },
++  ])("$name: $says", ({ runs = [run(1), run(2), run(3)], checkpoints, says }) => {
++    expect(mayKeepIgnoreFiles({ runs, checkpoints }, 1)).toBe(says);
++  });
++});
+diff --git a/packages/client-runtime/src/state/rewindEarlierEdits.ts b/packages/client-runtime/src/state/rewindEarlierEdits.ts
+index 8384727e7740ebd7f1f32731c734c3b962e801b1..00e1e90a8abd288af597c130f801a57f86427872 100644
+--- a/packages/client-runtime/src/state/rewindEarlierEdits.ts
++++ b/packages/client-runtime/src/state/rewindEarlierEdits.ts
+@@ -79,2 +79,30 @@ export function mayLoseEarlierEdits(
+   );
+ }
++
++/**
++ * Whether a turn that goes changed a `.gitignore`: it stays when it hides something of the user's,
++ * which nothing else would then keep. Also when not all that the turns changed is known.
++ */
++export function mayKeepIgnoreFiles(
++  projection: {
++    readonly runs: ReadonlyArray<Pick<Run, "ordinal">>;
++    readonly checkpoints: ReadonlyArray<
++      Pick<OrchestrationV2Checkpoint, "status" | "ordinalWithinScope" | "files" | "filesTotal">
++    >;
++  },
++  /** The last run that stays. */
++  turnCount: number,
++): boolean {
++  const { runs, checkpoints } = projection;
++  const last = Math.max(turnCount + 1, ...runs.map(({ ordinal }) => ordinal));
++  return (
++    lacksRunBefore(runs, turnCount, last) ||
++    checkpoints.some(
++      ({ status, ordinalWithinScope, files, filesTotal }) =>
++        status !== "stale" &&
++        ordinalWithinScope > turnCount &&
++        (files.length < (filesTotal?.count ?? 0) ||
++          files.some(({ path }) => /(?:^|\/)\.gitignore$/i.test(path))),
++    )
++  );
++}

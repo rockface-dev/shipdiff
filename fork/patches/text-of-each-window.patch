@@ -1,0 +1,1179 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 13:43:22 -0600
+Subject: [PATCH] web: a reload of a window changes nothing in its message
+ fields, whatever another window saved
+
+Intent: a thread has one saved draft for all browser windows, and the last one to change it wins. With a text of its own in two windows, the one that had not typed last showed its text until it was reloaded, and then it was gone without a word. Each window now remembers the fields that were changed in it, in the browser's storage of that one window, and shows them as they were after a reload, a crash or a restart of the browser that brings the window back. A field that was emptied there stays empty. That is no edit: what the other window saved stays saved until the person changes something here. Pictures come back from the browser database, files as in any saved draft. The record of a message that was sent is forgotten.
+
+A thread that is not started yet keeps its text together with its own project and branch, also when another window discarded it or moved it to another project. When another window started the thread and typed on in it, each of the two windows shows its own text there, and a window that typed nothing shows what is saved. A change of a setting alone, which the app also makes when a thread opens, writes no text over what another window saved. Clearing the drafts of a computer, as signing out does, also counts for a window that was asleep.
+
+Not covered: a window that is closed takes its text with it, as before. A text that another window sent while this one was asleep stands here again after the reload. A picture that another window's clean-up removed after an hour comes back without its bytes, and the message is not sent until it is removed. A draft that this window never loaded stays when the drafts of a computer are cleared. The edit of a queued message and files for the answer to a question are as before.
+
+Kind: temporary. Goes when upstream keeps a draft for each window, or shows the same draft in all of them.
+
+Upstream: none known.
+
+Near it: #64974 is about a sent draft that comes back, #68272 about the files of one draft in two tabs.
+
+Check: apps/web/src/lib/windowDrafts.test.ts and apps/web/src/state/typedInTwoWindows.browser.test.tsx.
+
+Fork-Patch: text-of-each-window.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/composerDraftStore.ts b/apps/web/src/composerDraftStore.ts
+index 459f2a22827d5e518f94595c00612a95c702b0e6..2953119121c514c882200e5e3978b3020ba95d9d 100644
+--- a/apps/web/src/composerDraftStore.ts
++++ b/apps/web/src/composerDraftStore.ts
+@@ -135,4 +135,10 @@ import {
+ } from "./lib/keptPictures";
+-import { keepOtherTabsText } from "./lib/otherTabsDraft";
++import { keepOtherTabsText, keepProjectsOfTexts } from "./lib/otherTabsDraft";
+ import { createDeferredStorage, createMemoryStorage, mergeTabRecord } from "./lib/storage";
++import {
++  forgetTypedFor,
++  markCleared,
++  rememberTypedHere,
++  withoutWaitingText,
++} from "./lib/windowDrafts";
+ import { getDefaultServerModel } from "./providerModels";
+@@ -273,3 +279,9 @@ function mergeComposerDraftStates(
+   );
+-  return { ...merged, draftsByThreadKey };
++  return keepProjectsOfTexts(
++    { ...merged, draftsByThreadKey },
++    stored,
++    local,
++    baseline,
++    composerDraftReadState?.draftsByThreadKey,
++  );
+ }
+@@ -341,3 +353,5 @@ const composerDebouncedStorage = createDeferredStorage<StorageValue<ComposerPers
+           composerDraftImages.write(name, text, composerDraftPendingWrite.images);
++          const before = composerDraftLastWrite?.local ?? composerDraftLoadedState;
+           composerDraftLastWrite = composerDraftPendingWrite;
++          rememberTypedHere(composerDraftLastWrite.local, before);
+           for (const key of composerDraftPendingWrite.cleared) composerDraftClearedKeys.delete(key);
+@@ -3559,3 +3573,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
+             return {
+-              ...removeDraftThreadReferences(state, threadKey, existing.promotedTo),
++              ...removeDraftThreadReferences(
++                withoutWaitingText(state, threadKey, existing.promotedTo),
++                threadKey,
++                existing.promotedTo,
++              ),
+               promotedDraftRedirects: {
+@@ -5197,2 +5215,3 @@ export function clearBackgroundDraftSubmissionByRef(threadRef: ScopedThreadRef):
+ export function clearComposerDraftsEnvironment(environmentId: EnvironmentId): void {
++  forgetTypedFor(environmentId);
+   const removedThreadKeys = new Set<string>();
+@@ -5278,2 +5297,3 @@ export function clearComposerDraftsEnvironment(environmentId: EnvironmentId): vo
+   composerDebouncedStorage.flush();
++  markCleared(environmentId);
+ }
+diff --git a/apps/web/src/lib/otherTabsDraft.test.ts b/apps/web/src/lib/otherTabsDraft.test.ts
+index 55402f2d814816bc63afb5ddea20da09d56d9c5f..b7f99ba809a7a8e21af4b6594ae5ba83797b35f7 100644
+--- a/apps/web/src/lib/otherTabsDraft.test.ts
++++ b/apps/web/src/lib/otherTabsDraft.test.ts
+@@ -60,2 +60,20 @@ it("keeps a text that another tab saved when this one drops its last setting", a
+ 
++it("keeps a text that another tab saved when only a setting changes here", async () => {
++  const first = await openTab();
++  first.setPrompt(ref, "typed here");
++  await save();
++  const second = await openTab();
++  first.setRuntimeMode(ref, "approval-required");
++  await save();
++  expect(saved()).toMatchObject({ prompt: "typed here", runtimeMode: "approval-required" });
++  second.setPrompt(ref, "typed there");
++  await save();
++  first.setRuntimeMode(ref, "full-access");
++  await save();
++  expect(saved()?.prompt).toBe("typed there");
++  first.setPrompt(ref, "typed on here");
++  await save();
++  expect(saved()).toMatchObject({ prompt: "typed on here", runtimeMode: "full-access" });
++});
++
+ it("takes its own sent text away, also with a picture that another tab added", async () => {
+diff --git a/apps/web/src/lib/otherTabsDraft.ts b/apps/web/src/lib/otherTabsDraft.ts
+index 1b558e40811147735fe11b45d626e61fe7c60d86..ac20d768e801672c76104e083d52464bd057cfaf 100644
+--- a/apps/web/src/lib/otherTabsDraft.ts
++++ b/apps/web/src/lib/otherTabsDraft.ts
+@@ -1 +1,3 @@
++import * as Equal from "effect/Equal";
++
+ import {
+@@ -5,5 +7,4 @@ import {
+ 
+-type SavedDrafts = NonNullable<
+-  ReturnType<typeof readStoredComposerDraftState>
+->["draftsByThreadKey"];
++type SavedState = NonNullable<ReturnType<typeof readStoredComposerDraftState>>;
++type SavedDrafts = SavedState["draftsByThreadKey"];
+ type SavedDraft = SavedDrafts[string];
+@@ -31,2 +32,8 @@ export function sentContentOf(draft: SavedDraft | undefined): string {
+ 
++/** Fields that show this tab's own text since the page started. What was read then is another tab's. */
++export const restoredFields = new Set<string>();
++
++const holdsText = (draft: SavedDraft | undefined) =>
++  draft !== undefined && persistedComposerDraftHasUserContent(draft);
++
+ /** A save of this tab can carry a picture that another one added, so a picture tells only by itself. */
+@@ -37,6 +44,26 @@ function ownContentOf(draft: SavedDraft | undefined): string {
+ 
++/** Whether the text of a field is another one than this tab had there. A setting is no text. */
++const isChangedHere = (key: string, local: SavedDrafts, baseline: SavedDrafts) =>
++  holdsText(local[key]) && sentContentOf(local[key]) !== sentContentOf(baseline[key]);
++
++/**
++ * Whether a saved text is one that this tab has not seen. Loading can complete a draft, so `read` has
++ * them as they stood in the storage then.
++ */
++function isFromOtherTab(
++  key: string,
++  stored: SavedDrafts,
++  baseline: SavedDrafts,
++  read: SavedDrafts | undefined,
++): boolean {
++  if (!holdsText(stored[key])) return false;
++  const loaded = restoredFields.has(key) ? undefined : read?.[key];
++  const seen = holdsText(baseline[key]) ? [baseline[key], loaded] : [];
++  return !seen.some((draft) => ownContentOf(draft) === ownContentOf(stored[key]));
++}
++
+ /**
+  * The merged drafts, with every text that another tab saved in a field that is empty here. Sending
+- * or clearing takes away what this tab had there, never what it has not seen. Loading can complete
+- * a draft, so `read` has them as they stood in the storage then.
++ * or clearing takes away what this tab had there, never what it has not seen. A setting that changes
++ * here, also by the app itself, takes no text along either.
+  */
+@@ -49,10 +76,49 @@ export function keepOtherTabsText(
+ ): SavedDrafts {
+-  const holdsText = (draft: SavedDraft | undefined) =>
+-    draft !== undefined && persistedComposerDraftHasUserContent(draft);
+-  const kept = Object.entries(stored).filter(([key, other]) => {
+-    if (!holdsText(other) || holdsText(local[key])) return false;
+-    const seen = holdsText(baseline[key]) ? [baseline[key], read?.[key]] : [];
+-    return !seen.some((draft) => ownContentOf(draft) === ownContentOf(other));
+-  });
++  const kept = Object.entries(stored).filter(
++    ([key]) => !isChangedHere(key, local, baseline) && isFromOtherTab(key, stored, baseline, read),
++  );
+   return { ...merged, ...Object.fromEntries(kept) };
+ }
++
++/** Where a text goes: all that is set in a session but its two settings. */
++const placeOf = (session: SavedState["draftThreadsByThreadKey"][string]) =>
++  Object.fromEntries(
++    Object.entries(session).filter(
++      ([name, value]) => value != null && name !== "runtimeMode" && name !== "interactionMode",
++    ),
++  );
++
++/**
++ * The merged drafts, in which the text of a thread that is not started keeps its project: nobody can
++ * open it without, and with that of another tab it would go to the wrong place. A text that changed
++ * here takes this tab's project along, and one of another tab that tab's. Where both have the same
++ * text, a setting that changes here does not move it back from where the other tab moved it.
++ */
++export function keepProjectsOfTexts(
++  merged: SavedState,
++  stored: SavedState,
++  local: SavedState,
++  baseline: SavedState,
++  read: SavedDrafts | undefined,
++): SavedState {
++  const sessions = { ...merged.draftThreadsByThreadKey };
++  for (const [key, draft] of Object.entries(merged.draftsByThreadKey)) {
++    if (!holdsText(draft)) continue;
++    const mine = local.draftThreadsByThreadKey[key];
++    const other = stored.draftThreadsByThreadKey[key];
++    const before = baseline.draftThreadsByThreadKey[key];
++    let session = sessions[key] ?? other ?? mine;
++    if (isChangedHere(key, local.draftsByThreadKey, baseline.draftsByThreadKey)) {
++      session = mine ?? session;
++    } else if (isFromOtherTab(key, stored.draftsByThreadKey, baseline.draftsByThreadKey, read)) {
++      session = other ?? session;
++    } else if (mine && other && before && !Equal.equals(mine, before)) {
++      const { runtimeMode, interactionMode } = mine;
++      if (Equal.equals(placeOf(mine), placeOf(before))) {
++        session = { ...other, runtimeMode, interactionMode };
++      }
++    }
++    if (session) sessions[key] = session;
++  }
++  return { ...merged, draftThreadsByThreadKey: sessions };
++}
+diff --git a/apps/web/src/lib/windowDrafts.test.ts b/apps/web/src/lib/windowDrafts.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..b3654d05813013ba250bc0c522e6101dc2e98f99
+--- /dev/null
++++ b/apps/web/src/lib/windowDrafts.test.ts
+@@ -0,0 +1,452 @@
++import {
++  scopedThreadKey,
++  scopeProjectRef,
++  scopeThreadRef,
++} from "@t3tools/client-runtime/environment";
++import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
++
++// Read once before the tests: a window then opens the store without waiting for all its files.
++import {
++  type ComposerThreadTarget,
++  DraftId,
++  type useComposerDraftStore,
++} from "../composerDraftStore";
++import { createMemoryStorage } from "./storage";
++
++const DRAFTS_KEY = "t3code:composer-drafts:v1";
++const TYPED_KEY = "t3code:typed-in-this-window:v1";
++const DAY_MS = 24 * 60 * 60_000;
++const environmentId = EnvironmentId.make("environment-windows");
++const ref = scopeThreadRef(environmentId, ThreadId.make("two-windows"));
++/** A thread that is not started, and the thread that it becomes. */
++const draftId = DraftId.make("draft-two-windows");
++const startedRef = scopeThreadRef(environmentId, ThreadId.make("started"));
++const projectRef = scopeProjectRef(environmentId, ProjectId.make("project"));
++const elsewhere = scopeProjectRef(EnvironmentId.make("environment-2"), ProjectId.make("project-2"));
++type Drafts = ReturnType<typeof useComposerDraftStore.getState>;
++type Act = (drafts: Drafts) => void;
++let shared: ReturnType<typeof createMemoryStorage>;
++
++beforeEach(() => {
++  shared = createMemoryStorage();
++  vi.stubGlobal("localStorage", shared);
++  vi.stubGlobal("window", new EventTarget());
++  vi.useFakeTimers();
++});
++afterEach(() => {
++  vi.useRealTimers();
++  vi.unstubAllGlobals();
++  vi.resetModules();
++});
++
++/** As a browser has it: what it holds are its own keys. */
++function createWindowStorage(held: Readonly<Record<string, string>> = {}) {
++  const methods = {
++    getItem: (name: string) => storage[name] ?? null,
++    setItem: (name: string, value: string) => void (storage[name] = value),
++    removeItem: (name: string) => void delete storage[name],
++  };
++  const storage: Record<string, string> = Object.assign(Object.create(methods), held);
++  return storage as Record<string, string> & typeof methods;
++}
++
++/** A fresh module is a window. With the storage of an earlier one it is that window, reloaded. */
++async function openWindow(own = createWindowStorage()) {
++  vi.resetModules();
++  vi.stubGlobal("sessionStorage", own);
++  const { clearComposerDraftsEnvironment, useComposerDraftStore: store } =
++    await import("../composerDraftStore");
++  const { restoreTypedHere } = await import("./windowDrafts");
++  restoreTypedHere();
++  await vi.advanceTimersByTimeAsync(300);
++  return {
++    own,
++    start: restoreTypedHere,
++    removes: clearComposerDraftsEnvironment,
++    draft: (target: ComposerThreadTarget = ref) => store.getState().getComposerDraft(target),
++    shows: (target: ComposerThreadTarget = ref) =>
++      store.getState().getComposerDraft(target)?.prompt ?? "",
++    session: () => store.getState().getDraftSession(draftId),
++    leadsTo: () => store.getState().getPromotedDraftRedirect(draftId),
++    /** What a person does there, and the save that follows. */
++    does: async (...acts: Act[]) => {
++      vi.stubGlobal("sessionStorage", own);
++      for (const act of acts) {
++        act(store.getState());
++        await vi.advanceTimersByTimeAsync(300);
++      }
++    },
++  };
++}
++type Opened = Awaited<ReturnType<typeof openWindow>>;
++const reloaded = ({ own }: Opened) => openWindow(own);
++const types =
++  (text: string, target: ComposerThreadTarget = ref): Act =>
++  (drafts) =>
++    drafts.setPrompt(target, text);
++const sends =
++  (target: ComposerThreadTarget = ref): Act =>
++  (drafts) =>
++    drafts.clearComposerContent(target, { keepSavedUntil: Promise.resolve() });
++const attaches =
++  (name: string, target: ComposerThreadTarget = ref): Act =>
++  (drafts) => {
++    const file = new File(["bytes"], name, { type: "image/png" });
++    const picture = { id: name, name, mimeType: "image/png", sizeBytes: 5, file } as const;
++    drafts.addImages(target, [{ type: "image", previewUrl: "", ...picture }]);
++  };
++const attachesFile =
++  (name: string): Act =>
++  (drafts) => {
++    const upload = { uploadedAttachmentId: `at-${name}`, uploadEnvironmentId: environmentId };
++    const file = { id: name, name, mimeType: "text/plain", sizeBytes: 5, file: null, ...upload };
++    drafts.addFiles(ref, [{ type: "file", ...file }], { appendReference: true });
++  };
++const saved = () => JSON.parse(shared.getItem(DRAFTS_KEY) as string).state;
++/** The saved text of the draft, and the computer that it would go to. */
++const savedPair = () => [
++  saved().draftsByThreadKey[draftId]?.prompt,
++  saved().draftThreadsByThreadKey[draftId]?.environmentId,
++];
++const movesTo =
++  (place: typeof projectRef): Act =>
++  (drafts) =>
++    drafts.setDraftThreadContext(draftId, { projectRef: place });
++const savedText = (key = scopedThreadKey(ref)) => saved().draftsByThreadKey[key]?.prompt;
++const beginsDraft: Act = (drafts) =>
++  drafts.setProjectDraftThreadId(projectRef, draftId, { threadId: startedRef.threadId });
++/** The server has the thread, so its draft moves into the thread's own field. */
++const isStarted: Act = (drafts) => {
++  drafts.markDraftThreadPromoting(draftId, startedRef);
++  drafts.finalizePromotedDraftThread(draftId);
++};
++
++it.each([
++  ["has typed over it", [types("typed in one")], "typed in one", "typed in one"],
++  ["has emptied its own", [types("typed in one"), types("")], undefined, ""],
++  ["has sent its own", [types("typed in one"), sends()], undefined, "typed in two, and more"],
++  ["has typed on after a send", [types("one"), sends(), types("next")], "next", "next"],
++])("a text survives each reload of its window when another one %s", async (...row) => {
++  const [, acts, left, inOne] = row;
++  const one = await openWindow();
++  let two = await openWindow();
++  await two.does(types("typed in two"));
++  two = await reloaded(two);
++  await one.does(...acts);
++  for (let reload = 0; reload < 3; reload++) {
++    two = await reloaded(two);
++    expect(two.shows()).toBe("typed in two");
++    // Showing it again is no edit: what the other window has saved stays.
++    expect(savedText()).toBe(left);
++  }
++  await two.does(types("typed in two, and more"));
++  expect(savedText()).toBe("typed in two, and more");
++  expect((await reloaded(one)).shows()).toBe(inOne);
++});
++
++it("keeps a field empty that was emptied here, and what another window saved there", async () => {
++  const one = await openWindow();
++  let two = await openWindow();
++  await two.does(types("typed in two"));
++  await one.does(types("typed in one"));
++  await two.does(types(""));
++  for (let reload = 0; reload < 2; reload++) {
++    two = await reloaded(two);
++    expect(two.shows()).toBe("");
++    expect(savedText()).toBe("typed in one");
++  }
++  expect((await openWindow()).shows()).toBe("typed in one");
++});
++
++it("leaves another window's text saved when a setting changes here, or the text is sent", async () => {
++  const one = await openWindow();
++  let two = await openWindow();
++  await two.does(types("typed in two"));
++  await one.does(types("typed in one"));
++  two = await reloaded(two);
++  // The app does this too, when the thread has the setting already.
++  await two.does((drafts) => drafts.setRuntimeMode(ref, "approval-required"));
++  expect(savedText()).toBe("typed in one");
++  two = await reloaded(two);
++  expect(two.shows()).toBe("typed in two");
++  await two.does(sends());
++  expect(two.shows()).toBe("");
++  expect(savedText()).toBe("typed in one");
++});
++
++it("leaves a field that was only loaded, or sent from, to what is saved", async () => {
++  const one = await openWindow();
++  await one.does(types("from one"));
++  let two = await openWindow();
++  await one.does(types("changed by one"));
++  two = await reloaded(two);
++  expect(two.shows()).toBe("changed by one");
++  await two.does(types("sent from two"), sends());
++  await one.does(types("one goes on"));
++  two = await reloaded(two);
++  expect(two.shows()).toBe("one goes on");
++});
++
++it("leaves a message on its way to the saved draft, and remembers it again when it failed", async () => {
++  const one = await openWindow();
++  const two = await openWindow();
++  await two.does(types("the message"));
++  const upload = Promise.withResolvers<void>();
++  await two.does((drafts) => drafts.clearComposerContent(ref, { keepSavedUntil: upload.promise }));
++  await one.does(types("typed in one"));
++  expect((await openWindow(createWindowStorage(two.own))).shows()).toBe("typed in one");
++  await two.does(() => upload.resolve(), types("the message"));
++  await one.does(types("typed over it"));
++  expect((await reloaded(two)).shows()).toBe("the message");
++});
++
++it.each([
++  ["a picture", attaches("pic.png"), "images"],
++  ["a file", attachesFile("notes.txt"), "files"],
++] as const)("remembers %s added to a text that was only loaded", async (_what, add, list) => {
++  const one = await openWindow();
++  await one.does(types("the same text"));
++  let two = await openWindow();
++  await two.does(add);
++  const text = two.shows();
++  await one.does(types("changed by one"), types("the same text"));
++  two = await reloaded(two);
++  expect(two.shows()).toBe(text);
++  expect(two.draft()?.[list]).toHaveLength(1);
++});
++
++it("shows the draft of a new thread, with its project, that another window discarded", async () => {
++  const one = await openWindow();
++  await one.does(beginsDraft, types("begun in one", draftId));
++  let two = await openWindow();
++  await two.does(types("typed in two", draftId));
++  await one.does((drafts) => drafts.clearDraftThread(draftId));
++  // Nobody could open the saved text without its project.
++  expect(savedText(draftId)).toBe("typed in two");
++  const three = await openWindow();
++  expect([three.shows(draftId), three.session()?.projectId]).toEqual(["typed in two", "project"]);
++  await three.does((drafts) => drafts.clearDraftThread(draftId));
++  expect(savedText(draftId)).toBeUndefined();
++
++  two = await reloaded(two);
++  expect([two.shows(draftId), two.session()?.projectId]).toEqual(["typed in two", "project"]);
++  expect(savedText(draftId)).toBeUndefined();
++  await two.does(types("typed on in two", draftId));
++  const four = await openWindow();
++  expect([four.shows(draftId), four.session()?.projectId]).toEqual(["typed on in two", "project"]);
++});
++
++it("shows a text with its own project when another window moved the draft to another computer", async () => {
++  const one = await openWindow();
++  await one.does(beginsDraft, types("begun in one", draftId));
++  let two = await openWindow();
++  await two.does(types("typed in two", draftId));
++  await one.does(movesTo(elsewhere), types("for the other computer", draftId));
++  for (let reload = 0; reload < 2; reload++) {
++    two = await reloaded(two);
++    expect(two.shows(draftId)).toBe("typed in two");
++    expect(two.session()).toMatchObject(projectRef);
++    expect(savedPair()).toEqual(["for the other computer", elsewhere.environmentId]);
++  }
++  // Another draft that is saved here takes nothing along.
++  await two.does(types("in another thread"));
++  expect(savedPair()).toEqual(["for the other computer", elsewhere.environmentId]);
++  await two.does(types("typed on in two", draftId));
++  expect(savedPair()).toEqual(["typed on in two", environmentId]);
++});
++
++it.each(["for the other computer", "begun in one"])(
++  "a setting that changes here leaves %j with the project where another window moved it",
++  async (text) => {
++    const one = await openWindow();
++    await one.does(beginsDraft, types("begun in one", draftId));
++    const two = await openWindow();
++    await one.does(movesTo(elsewhere), types(text, draftId));
++    // As the control for the access mode does it.
++    const runtimeMode = "approval-required";
++    await two.does((drafts) => {
++      drafts.setRuntimeMode(draftId, runtimeMode);
++      drafts.setDraftThreadContext(draftId, { runtimeMode });
++    });
++    expect(savedPair()).toEqual([text, elsewhere.environmentId]);
++    const three = await openWindow();
++    expect(three.shows(draftId)).toBe(text);
++    expect(three.session()).toMatchObject(elsewhere);
++    // With the same text in both, it is the setting of this draft.
++    if (text === "begun in one") expect(three.session()).toMatchObject({ runtimeMode });
++    // A person who moves it here as well moves only the text that stands here.
++    await two.does(movesTo(projectRef), types("typed in two", draftId));
++    expect(savedPair()).toEqual(["typed in two", environmentId]);
++  },
++);
++
++it("keeps the place of a draft whose text is erased here after another window took a picture out", async () => {
++  const one = await openWindow();
++  await one.does(beginsDraft, attaches("a.png", draftId), attaches("b.png", draftId));
++  await one.does(types("a caption", draftId));
++  const two = await openWindow();
++  await one.does(
++    (drafts) => drafts.setDraftThreadContext(draftId, { branch: "release" }),
++    (drafts) => drafts.removeImage(draftId, "a.png"),
++  );
++  await two.does(types("", draftId));
++  const { prompt, attachments } = saved().draftsByThreadKey[draftId];
++  expect([prompt, attachments.length]).toEqual(["", 1]);
++  expect(saved().draftThreadsByThreadKey[draftId].branch).toBeNull();
++});
++
++it("saves another branch in the only window, also for a text that loading has completed", async () => {
++  const seed = await openWindow();
++  await seed.does(beginsDraft, types("read this", draftId));
++  const state = JSON.parse(shared.getItem(DRAFTS_KEY) as string);
++  // Saved without a mark for the file in the text, which loading adds.
++  state.state.draftsByThreadKey[draftId].files = [
++    { id: "file", name: "notes.txt", mimeType: "text/plain", sizeBytes: 1 },
++  ];
++  shared.setItem(DRAFTS_KEY, JSON.stringify(state));
++  const only = await openWindow();
++  expect(only.shows(draftId)).not.toBe("read this");
++  await only.does((drafts) => drafts.setDraftThreadContext(draftId, { branch: "release" }));
++  expect(saved().draftThreadsByThreadKey[draftId].branch).toBe("release");
++});
++
++it("does not put a draft over the text of the thread that it became", async () => {
++  const one = await openWindow();
++  await one.does(beginsDraft, types("begun in one", draftId));
++  let two = await openWindow();
++  await two.does(types("typed in two", draftId));
++  await one.does(sends(draftId), isStarted, types("the next in one", startedRef));
++  const startedKey = scopedThreadKey(startedRef);
++  expect([savedText(draftId), savedText(startedKey)]).toEqual(["typed in two", "the next in one"]);
++
++  // A new window has typed neither. The thread's own text stays, and the other one stays saved.
++  const three = await openWindow();
++  await three.does(isStarted);
++  expect(three.shows(startedRef)).toBe("the next in one");
++  expect([savedText(draftId), savedText(startedKey)]).toEqual(["typed in two", "the next in one"]);
++
++  // The window that it was typed in shows it, and the thread's text stays saved.
++  two = await reloaded(two);
++  await two.does(isStarted);
++  for (let reload = 0; reload < 2; reload++) {
++    expect(two.shows(startedRef)).toBe("typed in two");
++    expect(two.session()).toBeNull();
++    expect(savedText(startedKey)).toBe("the next in one");
++    if (reload === 0) expect(two.leadsTo()).toEqual(startedRef);
++    two = await reloaded(two);
++  }
++  // Sent from there, it does not come back as a draft.
++  await two.does(sends(startedRef));
++  expect(savedText(draftId)).toBeUndefined();
++});
++
++it("forgets the texts of a computer that is removed, as signing out does", async () => {
++  const one = await openWindow();
++  await one.does(types("typed in one"), beginsDraft, types("begun in one", draftId));
++  expect(JSON.stringify(one.own)).toContain("typed in one");
++  await one.does(() => one.removes(environmentId));
++  expect(JSON.stringify(one.own)).not.toMatch(/typed in one|begun in one/);
++  expect((await reloaded(one)).shows()).toBe("");
++});
++
++it("does not bring back a text that was cleared while this window slept", async () => {
++  let two = await openWindow();
++  const other = scopeThreadRef(elsewhere.environmentId, startedRef.threadId);
++  await two.does(types("typed in two"), beginsDraft, types("begun in two", draftId));
++  await two.does(types("for the other computer", other));
++  const one = await openWindow();
++  await vi.advanceTimersByTimeAsync(1000);
++  await one.does(types("typed in one"), () => one.removes(environmentId));
++  two = await reloaded(two);
++  expect([two.shows(), two.shows(draftId)]).toEqual(["", ""]);
++  expect(JSON.stringify(two.own)).not.toMatch(/typed in two|begun in two/);
++  expect(two.shows(other)).toBe("for the other computer");
++  // What is typed after that is remembered again.
++  await two.does(types("after that"));
++  expect((await reloaded(two)).shows()).toBe("after that");
++});
++
++it("does not bring it back either when the storage had no room until it was cleared", async () => {
++  let two = await openWindow();
++  await two.does(types("typed in two"));
++  const one = await openWindow();
++  const { setItem } = shared;
++  const full = vi.spyOn(shared, "setItem").mockImplementation((name, value) => {
++    if (name !== DRAFTS_KEY && String(shared.getItem(DRAFTS_KEY)).includes("typed in two")) {
++      throw new DOMException("No room", "QuotaExceededError");
++    }
++    return setItem(name, value);
++  });
++  await one.does(() => one.removes(environmentId));
++  full.mockRestore();
++  two = await reloaded(two);
++  expect(two.shows()).toBe("");
++});
++
++it("clears what another window saved beside a text that is back, with its computer", async () => {
++  const one = await openWindow();
++  await one.does(beginsDraft, types("begun in one", draftId));
++  let two = await openWindow();
++  await two.does(types("typed in two"), types("begun in two", draftId));
++  await one.does(types("typed in one"), types("typed on in one", draftId));
++  two = await reloaded(two);
++  expect([two.shows(), two.shows(draftId)]).toEqual(["typed in two", "begun in two"]);
++  expect([savedText(), savedText(draftId)]).toEqual(["typed in one", "typed on in one"]);
++  await two.does(() => two.removes(environmentId));
++  expect(shared.getItem(DRAFTS_KEY)).not.toMatch(/typed|begun/);
++});
++
++it("shows the same in a duplicated tab and in the first one", async () => {
++  const one = await openWindow();
++  const two = await openWindow();
++  await two.does(types("typed in two"));
++  await one.does(types("typed in one"));
++  const twin = await openWindow(createWindowStorage(two.own));
++  expect(twin.shows()).toBe("typed in two");
++  await twin.does(types("changed in the copy"));
++  expect((await reloaded(two)).shows()).toBe("typed in two");
++});
++
++it("does nothing when it is started a second time", async () => {
++  const one = await openWindow();
++  const two = await openWindow();
++  await two.does(types("typed in two"));
++  await one.does(types("typed in one"));
++  const again = await reloaded(two);
++  await again.does(types("typed on"), () => again.start());
++  expect(again.shows()).toBe("typed on");
++  expect((await reloaded(again)).shows()).toBe("typed on");
++});
++
++it.each([
++  ["of a window that was closed 31 days ago", (text: string) => text, 31 * DAY_MS],
++  ["that is not JSON", () => "{", 0],
++  ["of another version", () => JSON.stringify({ draft: { text: "typed in two" } }), 0],
++  ["with nothing in it", () => "null", 0],
++  ["that does not say when it was typed", () => "{}", 0],
++])("shows what is saved when its record is one %s", async (_what, change, later) => {
++  const one = await openWindow();
++  const two = await openWindow();
++  await two.does(types("typed in two"));
++  await one.does(types("typed in one"));
++  const name = `${TYPED_KEY}:${scopedThreadKey(ref)}`;
++  two.own.setItem(name, change(two.own.getItem(name) as string));
++  vi.setSystemTime(Date.now() + later);
++  const again = await reloaded(two);
++  expect(again.shows()).toBe("typed in one");
++  expect(two.own.getItem(name)).toBeNull();
++  await again.does(types("typed anew"));
++  expect(savedText()).toBe("typed anew");
++});
++
++it("still saves the drafts when the window's own storage refuses everything", async () => {
++  const refuse = () => {
++    throw new Error("No storage in this window.");
++  };
++  const own = { getItem: refuse, setItem: refuse, removeItem: refuse };
++  const one = await openWindow(own as never);
++  await one.does(types("typed without it"));
++  expect(savedText()).toBe("typed without it");
++  expect((await openWindow()).shows()).toBe("typed without it");
++});
+diff --git a/apps/web/src/lib/windowDrafts.ts b/apps/web/src/lib/windowDrafts.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..4ccba583af4d44644611cf029ec072a045036edb
+--- /dev/null
++++ b/apps/web/src/lib/windowDrafts.ts
+@@ -0,0 +1,319 @@
++import {
++  parseScopedThreadKey,
++  scopedThreadKey,
++  scopeThreadRef,
++} from "@t3tools/client-runtime/environment";
++import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
++import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++
++import {
++  changeSavedDrafts,
++  composerDraftHasUserContent,
++  partializeComposerDraftStoreState,
++  persistedComposerDraftHasUserContent,
++  readStoredComposerDraftState,
++  useComposerDraftStore,
++} from "../composerDraftStore";
++import { emptyDataUrl, keepPicturesWithoutBytes } from "./keptPictures";
++import { restoredFields, sentContentOf } from "./otherTabsDraft";
++
++// A thread has one saved draft for all windows, and the last one to change it wins. So each window
++// remembers the fields that were changed in it, for its own reload, where no other window sees them.
++// The time of its last save stands under this key, and each field under the key with its own added.
++const TYPED_KEY = "t3code:typed-in-this-window:v1";
++const nameOf = (key: string) => `${TYPED_KEY}:${key}`;
++/** A tab that the browser brings back after this long shows what is saved. */
++const KEEP_MS = 30 * 24 * 60 * 60_000;
++/** For all windows: when the drafts of a computer were cleared, as by signing out. */
++const CLEARED_KEY = "t3code:drafts-cleared-at:v1";
++
++type SavedState = ReturnType<typeof partializeComposerDraftStoreState>;
++type SavedDraft = SavedState["draftsByThreadKey"][string];
++type Fields = Pick<
++  ReturnType<typeof useComposerDraftStore.getState>,
++  "draftsByThreadKey" | "draftThreadsByThreadKey"
++>;
++
++interface TypedField {
++  /** Without content when it was emptied. Its pictures are records, their bytes stand in the browser database. */
++  readonly draft: SavedDraft | null;
++  /** The project, branch and so on of a thread that is not started yet. */
++  readonly session?: SavedState["draftThreadsByThreadKey"][string];
++  /** When it was last changed here. */
++  readonly at: number;
++}
++
++/** The fields that were changed in this window. Null until the app has started. */
++let typed: Map<string, TypedField> | null = null;
++/** The fields at the last look. What is still the same object was not changed since. */
++let looked: Fields = { draftsByThreadKey: {}, draftThreadsByThreadKey: {} };
++/** Fields that a message left. Until it is answered it belongs to state/waitingMessages.ts. */
++const sent = new Set<string>();
++
++/** What a person sees in the field, or nothing. */
++const contentOf = (draft: SavedDraft | null | undefined) =>
++  draft && persistedComposerDraftHasUserContent(draft) ? sentContentOf(draft) : "";
++
++/** Not the edit of a queued message, nor the files for the answer to a question. */
++const isMessageField = (key: string, session: unknown) =>
++  session !== undefined ||
++  (!key.startsWith("queued-edit:") &&
++    !key.includes(":question-") &&
++    parseScopedThreadKey(key) !== null);
++
++/** A draft that is not started has its computer in its session, any other one in its key. */
++const computerOf = (key: string, session?: { readonly environmentId: string }) =>
++  parseScopedThreadKey(key)?.environmentId ?? session?.environmentId;
++
++function changedSinceLastLook(now: Fields): Set<string> {
++  const keys = new Set(sent);
++  for (const part of ["draftsByThreadKey", "draftThreadsByThreadKey"] as const) {
++    for (const key of Object.keys({ ...looked[part], ...now[part] })) {
++      if (now[part][key] !== looked[part][key]) keys.add(key);
++    }
++  }
++  return keys;
++}
++
++/** Keeps a field, or forgets it. Full storage takes it without the screenshots of page notes, or not. */
++function writeField(key: string, field?: TypedField): void {
++  const withoutScreenshots = (name: string, value: unknown) =>
++    name === "screenshot" ? null : value;
++  for (const replacer of field ? [undefined, withoutScreenshots] : []) {
++    try {
++      sessionStorage.setItem(nameOf(key), JSON.stringify(field, replacer));
++      return;
++    } catch {}
++  }
++  try {
++    // An older text must not come back in place of this one.
++    sessionStorage.removeItem(nameOf(key));
++  } catch {}
++}
++
++const writeTime = () => sessionStorage.setItem(TYPED_KEY, String(Date.now()));
++
++function readCleared(): Record<string, number> {
++  try {
++    return JSON.parse(localStorage.getItem(CLEARED_KEY) ?? "{}") ?? {};
++  } catch {
++    return {};
++  }
++}
++
++/** Before the drafts of a computer are cleared. */
++export function forgetTypedFor(environmentId: EnvironmentId): void {
++  const sessions = useComposerDraftStore.getState().draftThreadsByThreadKey;
++  for (const key of restoredFields) {
++    // What was saved beside the text of this window goes with it.
++    if (computerOf(key, sessions[key]) === environmentId) restoredFields.delete(key);
++  }
++}
++
++/** After that, as it made room. A window that slept must not bring the drafts back. */
++export function markCleared(environmentId: EnvironmentId): void {
++  try {
++    const cleared = { ...readCleared(), [environmentId]: Date.now() };
++    localStorage.setItem(CLEARED_KEY, JSON.stringify(cleared));
++  } catch {
++    // No storage, or no room in it. The windows that are awake clear their own.
++  }
++}
++
++/** What this window had before it was reloaded. Each entry goes, and is written again when it is shown. */
++function takeFields(): Array<[string, TypedField]> {
++  const fields: Array<[string, TypedField]> = [];
++  const cleared = readCleared();
++  try {
++    const fresh = Date.now() - Number(sessionStorage.getItem(TYPED_KEY)) < KEEP_MS;
++    for (const name of Object.keys(sessionStorage)) {
++      if (!name.startsWith(nameOf(""))) continue;
++      const key = name.slice(nameOf("").length);
++      try {
++        const field: TypedField | null = JSON.parse(sessionStorage.getItem(name) ?? "null");
++        const computer = computerOf(key, field?.session);
++        const gone =
++          typeof field?.at !== "number" || (computer && field.at <= (cleared[computer] ?? 0));
++        if (fresh && field && !gone) fields.push([key, field]);
++      } catch {
++        // Not written by this version.
++      }
++      writeField(key);
++    }
++  } catch {
++    // No storage in this window.
++  }
++  return fields;
++}
++
++/**
++ * After each save: a field that changed here since the one before is remembered for as long as it
++ * stays so. What the app takes for saved, only loaded or sent is not. Never throws, as the save
++ * itself has succeeded.
++ */
++export function rememberTypedHere(local: SavedState, before: SavedState | null): void {
++  if (typed === null) return;
++  try {
++    const state = useComposerDraftStore.getState();
++    const changed = changedSinceLastLook(state);
++    if (changed.size === 0) return;
++    for (const key of changed) {
++      const draft = local.draftsByThreadKey[key];
++      const session = local.draftThreadsByThreadKey[key];
++      const live = state.draftsByThreadKey[key];
++      const content = contentOf(draft);
++      // A message on its way is saved as the draft, while its field is empty.
++      const leaving = content !== "" && !composerDraftHasUserContent(live);
++      const known = typed.get(key);
++      const edited = content !== contentOf(before?.draftsByThreadKey[key]);
++      // A field that a message left counts again once something stands in it, also one that failed.
++      const mine = sent.has(key)
++        ? content !== "" && !leaving
++        : edited || (known !== undefined && contentOf(known.draft) === content);
++      if (!leaving) sent.delete(key);
++      if (!mine || !isMessageField(key, session)) {
++        if (typed.delete(key)) writeField(key);
++        continue;
++      }
++      keepPicturesWithoutBytes(live?.images ?? [], [], true);
++      const attachments = (draft?.attachments ?? []).map((record) => ({
++        ...record,
++        dataUrl: emptyDataUrl(record.mimeType),
++      }));
++      const field = {
++        draft: draft ? { ...draft, attachments } : null,
++        ...(session && { session }),
++        at: Date.now(),
++      };
++      typed.set(key, field);
++      writeField(key, field);
++    }
++    looked = state;
++    writeTime();
++  } catch {
++    // The drafts are saved. This window may forget a text that another one saves over.
++  }
++}
++
++/**
++ * A draft that became a thread moves into the thread's field. A text that stands there stays, unless
++ * a person typed in the draft here. The draft then stays saved, and comes once the field is free.
++ */
++export function withoutWaitingText<S extends Fields>(
++  state: S,
++  key: string,
++  thread: ScopedThreadRef,
++): S {
++  const { [key]: draft, ...draftsByThreadKey } = state.draftsByThreadKey;
++  if (!typed || !composerDraftHasUserContent(draftsByThreadKey[scopedThreadKey(thread)])) {
++    return state;
++  }
++  if (composerDraftHasUserContent(draft)) {
++    if (typed.has(key) || looked.draftsByThreadKey[key] !== draft) return state;
++    changeSavedDrafts((saved) => {
++      const { [key]: _draft, ...drafts } = saved.draftsByThreadKey;
++      const { [key]: _session, ...sessions } = saved.draftThreadsByThreadKey;
++      return { ...saved, draftsByThreadKey: drafts, draftThreadsByThreadKey: sessions };
++    });
++  }
++  return { ...state, draftsByThreadKey };
++}
++
++/** Shows a field as it was. Returns the keys that count as saved with it. */
++function putInField(key: string, field: TypedField, saved: SavedDraft | undefined): string[] {
++  const { draft, session } = field;
++  const content = contentOf(draft);
++  const same = content === contentOf(saved);
++  const { getState, setState, persist } = useComposerDraftStore;
++  const before = getState();
++  // The field shows it already. A draft that was emptied here can be gone by now.
++  if (same && (content === "" || !session)) {
++    if (!session || before.draftThreadsByThreadKey[key]) typed?.set(key, field);
++    return [];
++  }
++  const own = persist.getOptions().merge?.(
++    {
++      draftsByThreadKey: draft ? { [key]: draft } : {},
++      draftThreadsByThreadKey: session ? { [key]: session } : {},
++    },
++    before,
++  );
++  // The saved one has the bytes of its pictures.
++  const shown = (same ? before : own)?.draftsByThreadKey[key];
++  if (!own || (content !== "" && !shown)) return [];
++  const thread =
++    session && scopeThreadRef(session.environmentId as EnvironmentId, session.threadId);
++  const threadKey = thread && scopedThreadKey(thread);
++  // Another window started the thread and typed on in it. Its text stays saved.
++  const started =
++    content !== "" &&
++    threadKey !== undefined &&
++    composerDraftHasUserContent(before.draftsByThreadKey[threadKey]);
++  const place = started ? threadKey : key;
++  setState((state) => {
++    const { [key]: _draft, ...drafts } = state.draftsByThreadKey;
++    const { [key]: _session, ...sessions } = state.draftThreadsByThreadKey;
++    const ownSession = started ? undefined : own.draftThreadsByThreadKey[key];
++    return {
++      draftsByThreadKey: shown ? { ...drafts, [place]: shown } : drafts,
++      // A text and its project belong together.
++      draftThreadsByThreadKey: ownSession ? { ...sessions, [key]: ownSession } : sessions,
++      ...(started &&
++        thread && {
++          promotedDraftRedirects: { ...state.promotedDraftRedirects, [key]: thread },
++        }),
++    };
++  });
++  typed?.set(place, started ? { draft, at: field.at } : field);
++  // This text moved to the thread. Saved as a draft too, it would come back after it was sent.
++  return started && same ? [place] : [place, key];
++}
++
++/**
++ * On page start, once: every field that was changed in this window shows what it showed before the
++ * reload, whatever another window saved, sent or discarded since. That is no edit: nothing is
++ * written over what the other window saved until the person changes something here.
++ */
++export function restoreTypedHere(): void {
++  if (typed !== null) return;
++  typed = new Map();
++  useComposerDraftStore.subscribe(({ sendingDraftsByThreadKey }) => {
++    for (const key of Object.keys(sendingDraftsByThreadKey)) sent.add(key);
++  });
++  let saved: SavedState["draftsByThreadKey"] = {};
++  try {
++    saved = readStoredComposerDraftState()?.draftsByThreadKey ?? {};
++  } catch {
++    // What cannot be read may be another text, so this window shows its own.
++  }
++  for (const [key, field] of takeFields()) {
++    try {
++      for (const place of putInField(key, field, saved[key])) restoredFields.add(place);
++    } catch {
++      // Not a text that this version can read.
++    }
++  }
++  if (restoredFields.size > 0) {
++    const now = partializeComposerDraftStoreState(useComposerDraftStore.getState());
++    const take = <V>(before: Readonly<Record<string, V>>, shown: Readonly<Record<string, V>>) => {
++      const next = { ...before };
++      for (const key of restoredFields) {
++        if (shown[key] === undefined) delete next[key];
++        else next[key] = shown[key];
++      }
++      return next;
++    };
++    changeSavedDrafts((before) => ({
++      ...before,
++      draftsByThreadKey: take(before.draftsByThreadKey, now.draftsByThreadKey),
++      draftThreadsByThreadKey: take(before.draftThreadsByThreadKey, now.draftThreadsByThreadKey),
++    }));
++  }
++  looked = useComposerDraftStore.getState();
++  for (const [key, field] of typed) writeField(key, field);
++  try {
++    writeTime();
++  } catch {
++    // No storage in this window.
++  }
++}
+diff --git a/apps/web/src/state/typedInTwoWindows.browser.test.tsx b/apps/web/src/state/typedInTwoWindows.browser.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..e8a3a24afebd5e14917c8c5edb1cdbfa28635518
+--- /dev/null
++++ b/apps/web/src/state/typedInTwoWindows.browser.test.tsx
+@@ -0,0 +1,169 @@
++import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
++import type * as Context from "effect/Context";
++import { expect, it, vi } from "vite-plus/test";
++import { cdp, page, userEvent } from "vite-plus/test/browser";
++
++// Loads the lazy chat route before the test's own time starts.
++import "~/components/ChatView";
++import {
++  COMPOSER_DRAFT_STORAGE_KEY,
++  readStoredComposerDraftState,
++  useComposerDraftStore,
++} from "~/composerDraftStore";
++import {
++  dispatchedCommands,
++  ENVIRONMENT_ID,
++  installFakeEnvironment,
++  threadWithHistory,
++  type FakeDriver,
++  type FakeThread,
++} from "../../test/fakeEnvironment";
++import { openApp } from "../../test/openApp";
++import { emptyDataUrl, keepPicture, readKeptPicture } from "../lib/keptPictures";
++import { environmentThreadDetails } from "./threads";
++import { restoreWaitingMessages } from "./waitingMessages";
++
++// The socket is the only fake layer, as in upstream's own tests of the whole app.
++// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- the fake environment is reached only so.
++vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (importOriginal) => {
++  const [actual, { fakeDriver }, Layer] = await Promise.all([
++    importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
++    import("../../test/fakeEnvironment"),
++    import("effect/Layer"),
++  ]);
++  return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
++});
++
++const TYPED_KEY = "t3code:typed-in-this-window:v1";
++const FAILED_KEY = "t3code:waiting-message:v1:failed-before-the-reload";
++const NOT_OLD = Date.UTC(2100, 0);
++const editor = page.getByTestId("composer-editor");
++const refOf = ({ id }: FakeThread) => scopeThreadRef(ENVIRONMENT_ID, id);
++const typedIn = threadWithHistory("typed-in-this-window", 1);
++/** Its message failed before the reload, and another window then saved a text over it. */
++const failedIn = threadWithHistory("failed-in-this-window", 1);
++/** Its text had a picture before the reload. */
++const picturedIn = threadWithHistory("pictured-in-this-window", 1);
++const pictureOf = (id: string) => {
++  const file = new File([`the bytes of ${id}`], `${id}.png`, { type: "image/png" });
++  return { id, name: file.name, mimeType: file.type, sizeBytes: file.size, file };
++};
++const saveNow = () => window.dispatchEvent(new Event("beforeunload"));
++const savedDrafts = () => JSON.parse(localStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY)!).state;
++const savedText = (thread: FakeThread) =>
++  savedDrafts().draftsByThreadKey[scopedThreadKey(refOf(thread))]?.prompt;
++const rememberedText = (thread: FakeThread) =>
++  sessionStorage.getItem(`${TYPED_KEY}:${scopedThreadKey(refOf(thread))}`) ?? "";
++const dispatched = () => dispatchedCommands().filter(({ type }) => type === "message.dispatch");
++
++let started = false;
++/** This page is a window that was reloaded: what it had, and what another one has saved since. */
++async function startAfterReload() {
++  if (started) return;
++  started = true;
++  const saveAll = (...texts: readonly string[]) => {
++    for (const [index, thread] of [typedIn, failedIn, picturedIn].entries()) {
++      useComposerDraftStore.getState().setPrompt(refOf(thread), texts[index]!);
++    }
++    saveNow();
++    return savedDrafts().draftsByThreadKey;
++  };
++  const mine = saveAll("typed here", "failed here", "pictured here");
++  const { file, ...picture } = pictureOf("before");
++  expect(await keepPicture({ ...picture, file })).toBe(true);
++  mine[scopedThreadKey(refOf(picturedIn))].attachments = [
++    { ...picture, dataUrl: emptyDataUrl(picture.mimeType) },
++  ];
++  saveAll("saved over there", "saved over there too", "saved over there as well");
++  sessionStorage.setItem(TYPED_KEY, String(NOT_OLD));
++  for (const [key, draft] of Object.entries(mine)) {
++    sessionStorage.setItem(`${TYPED_KEY}:${key}`, JSON.stringify({ draft, at: NOT_OLD }));
++  }
++  const draftKey = scopedThreadKey(refOf(failedIn));
++  const failed = {
++    messageId: FAILED_KEY.split(":").at(-1),
++    threadRef: refOf(failedIn),
++    draftKey,
++    lastOrdinal: null,
++    sentAt: NOT_OLD,
++    draft: mine[draftKey],
++  };
++  localStorage.setItem(FAILED_KEY, JSON.stringify(failed));
++  await useComposerDraftStore.persist.rehydrate();
++  restoreWaitingMessages(environmentThreadDetails.stateAtom);
++}
++
++async function openThread(thread: FakeThread) {
++  await startAfterReload();
++  const app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
++  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`).first()).toBeVisible();
++  return app;
++}
++
++it("shows what was typed here in its field again, and lets go of it once it is sent", async () => {
++  using _environment = installFakeEnvironment([typedIn, failedIn], { acceptCommands: true });
++  await using _app = await openThread(typedIn);
++  await expect.element(editor).toHaveTextContent("typed here");
++  saveNow();
++  expect(savedText(typedIn)).toBe("saved over there");
++
++  await userEvent.click(editor);
++  await userEvent.keyboard("{End}");
++  await cdp().send("Input.insertText", { text: " and on" });
++  await expect.element(editor).toHaveTextContent("typed here and on");
++  saveNow();
++  expect(savedText(typedIn)).toBe("typed here and on");
++  expect(rememberedText(typedIn)).toContain("typed here and on");
++
++  await userEvent.keyboard("{Enter}");
++  await vi.waitFor(() => expect(dispatched()).toHaveLength(1));
++  await vi.waitFor(() => {
++    saveNow();
++    expect(rememberedText(typedIn)).not.toContain("typed here");
++  });
++  expect(savedText(typedIn) ?? "").toBe("");
++});
++
++it("shows a message that failed here in its field again, without a notice, and sends it once", async () => {
++  using _environment = installFakeEnvironment([typedIn, failedIn], { acceptCommands: true });
++  await using _app = await openThread(failedIn);
++  await expect.element(editor).toHaveTextContent("failed here");
++  // It stays written down while another window may save over it.
++  await vi.waitFor(async () =>
++    expect((await navigator.locks.query()).held?.map(({ name }) => name)).toContain(FAILED_KEY),
++  );
++  expect(page.getByText("Message not sent").query()).toBeNull();
++  saveNow();
++  expect(savedText(failedIn)).toBe("saved over there too");
++
++  await userEvent.click(editor);
++  await userEvent.keyboard("{Enter}");
++  await vi.waitFor(() => expect(localStorage.getItem(FAILED_KEY)).toBeNull());
++  await vi.waitFor(() => expect(dispatched()).toHaveLength(1));
++  await expect.element(editor).toHaveTextContent("");
++  expect(page.getByText("Message not sent").query()).toBeNull();
++});
++
++it("brings a picture back with its bytes, and keeps those of one that is added", async () => {
++  await startAfterReload();
++  const images = () => useComposerDraftStore.getState().getComposerDraft(refOf(picturedIn))?.images;
++  expect(images()?.map(({ id }) => id)).toEqual(["before"]);
++  await vi.waitFor(async () =>
++    expect(await images()?.[0]?.file.text()).toBe("the bytes of before"),
++  );
++  expect(savedText(picturedIn)).toBe("saved over there as well");
++
++  const { file, ...added } = pictureOf("added");
++  const image = { type: "image", previewUrl: "", ...added, file } as const;
++  const record = { ...added, dataUrl: `data:image/png;base64,${btoa("the bytes of added")}` };
++  const drafts = useComposerDraftStore.getState();
++  drafts.addImages(refOf(picturedIn), [image]);
++  await drafts.appendPersistedAttachments(refOf(picturedIn), [image], [record]);
++  // The saved draft has the bytes itself, until another window saves over it.
++  const saved = readStoredComposerDraftState()?.draftsByThreadKey;
++  expect(saved?.[scopedThreadKey(refOf(picturedIn))]?.attachments).toContainEqual(record);
++  expect(rememberedText(picturedIn)).toContain('"id":"added"');
++  await vi.waitFor(async () =>
++    expect(await (await readKeptPicture(added))?.text()).toBe("the bytes of added"),
++  );
++});
+diff --git a/apps/web/src/state/waitingMessages.ts b/apps/web/src/state/waitingMessages.ts
+index 7b6ac51808d6aa2b3b9c02f684df587619bd98b2..971cfbc7074ff2201791874f4ee9bf8c78cdadb6 100644
+--- a/apps/web/src/state/waitingMessages.ts
++++ b/apps/web/src/state/waitingMessages.ts
+@@ -32,2 +32,3 @@ import { NOT_CONTENT, sentContentOf } from "../lib/otherTabsDraft";
+ import { WAITING_KEY_PREFIX as KEY_PREFIX } from "../lib/waitingDrafts";
++import { restoreTypedHere } from "../lib/windowDrafts";
+ import { appAtomRegistry } from "../rpc/atomRegistry";
+@@ -838,2 +839,3 @@ export function restoreWaitingMessages(
+ ): void {
++  restoreTypedHere();
+   followOtherTabs(threadStateAtom, reloadMs);

@@ -1,0 +1,174 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 19:50:29 -0600
+Subject: [PATCH] server: "Always allow this session" answers for no Codex file
+ outside the thread's folders
+
+Intent: after "Always allow this session" on one harmless file change, every later one of Codex in that thread was answered yes by the app, also a file elsewhere on the computer: it was written and no card came. Codex itself keeps such an answer only for the same files; the app gave it to all. It still does for the files in the thread's folders, links and dots resolved, one change at a time, so that Codex asks again and the place is looked at again. A change that leads out of them, that asks to write to a folder outside, or whose files are not known gets its card again. For a link both must lie inside, the link itself and what it points to, since a program may replace the one or write to the other. A file outside that somebody allowed for the session is kept by Codex itself and not asked about again.
+
+Kind: temporary. Goes when upstream limits this answer to the thread's folders. Needs approval-says-outside.patch.
+
+Upstream: none known.
+
+Check: apps/server/src/orchestration-v2/sessionYesStaysInside.test.ts, through the real adapter with a real folder; without the repair ten changes are answered yes with no card.
+Fork-Patch: session-yes-stays-inside.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts b/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts
+index 113ff26803d57ffa8cba428b5e948bb1bd792356..aa7600bea49086d514a4d257a4724fc3d0aa2949 100644
+--- a/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts
++++ b/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts
+@@ -38,2 +38,3 @@ import {
+   codexPatchUpdated,
++  codexStaysInside,
+ } from "../approvalFileChange.ts";
+@@ -7885,5 +7886,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
+             const allowance = sessionAllowance(payload.threadId, context);
+-            if (allowance.has("file-change")) {
++            const changes = context.runningFileChangeItems.get(payload.itemId)?.changes;
++            if (
++              allowance.has("file-change") &&
++              codexStaysInside(changes, payload.grantRoot, context.input.runtimePolicy)
++            ) {
+               return {
+-                decision: "acceptForSession",
++                decision: "accept",
+               } satisfies CodexSchema.FileChangeRequestApprovalResponse;
+@@ -8302,5 +8307,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
+             const allowance = sessionAllowance(payload.conversationId, context);
+-            if (allowance.has("file-change")) {
++            if (
++              allowance.has("file-change") &&
++              codexStaysInside(
++                Object.entries(payload.fileChanges).map(([path, kind]) => ({ path, kind })),
++                payload.grantRoot,
++                context.input.runtimePolicy,
++              )
++            ) {
+               return {
+-                decision: "approved_for_session",
++                decision: "approved",
+               } satisfies CodexSchema.ApplyPatchApprovalResponse;
+diff --git a/apps/server/src/orchestration-v2/approvalFileChange.ts b/apps/server/src/orchestration-v2/approvalFileChange.ts
+index 9d1a0c646434340510107bf391b6226a5df489b4..2978239d74ca82920709a7d7d03abf8c0df97259 100644
+--- a/apps/server/src/orchestration-v2/approvalFileChange.ts
++++ b/apps/server/src/orchestration-v2/approvalFileChange.ts
+@@ -15,3 +15,7 @@ import {
+ } from "@t3tools/provider-acp/server/approvalFileChange";
+-import type { ThreadFolders, TouchedPath } from "@t3tools/provider-acp/server/approvalReach";
++import {
++  reachOf,
++  type ThreadFolders,
++  type TouchedPath,
++} from "@t3tools/provider-acp/server/approvalReach";
+ import type * as CodexSchema from "effect-codex-app-server/schema";
+@@ -181,2 +185,17 @@ function codexGrantedFolder(path: CodexSchema.V2FileSystemPath): ReadonlyArray<s
+ 
++/**
++ * Whether an earlier "Always allow this session" may answer for this change: only when every file
++ * is known to lie in the thread's folders. Codex keeps such an answer for the same files alone;
++ * that it reaches others is this app's doing. So answer for one change: Codex then asks each time.
++ */
++export function codexStaysInside(
++  changes: ReadonlyArray<CodexChange> | undefined,
++  grantRoot: string | null | undefined,
++  folders: ThreadFolders,
++): boolean {
++  // Codex may announce an item before it knows its files.
++  if (changes === undefined || changes.length === 0) return false;
++  return reachOf(codexTouched(changes, grantRoot), folders).inside;
++}
++
+ /** The folders Codex asks to write to. */
+diff --git a/apps/server/src/orchestration-v2/sessionYesStaysInside.test.ts b/apps/server/src/orchestration-v2/sessionYesStaysInside.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..e61505d24fc9b0d3c624dd0f3b4b8be3e2b16a0c
+--- /dev/null
++++ b/apps/server/src/orchestration-v2/sessionYesStaysInside.test.ts
+@@ -0,0 +1,86 @@
++import { assert, describe, it } from "@effect/vitest";
++import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
++import * as Effect from "effect/Effect";
++import * as FileSystem from "effect/FileSystem";
++import * as Layer from "effect/Layer";
++
++import { type CodexAsk, codexCards, makeProjectFolder } from "../../testkit/ApprovalCards.ts";
++import * as ServerSettings from "../serverSettings.ts";
++
++const TestLayer = Layer.merge(AdapterHarness.testLayer(), ServerSettings.layerTest());
++
++describe("Always allow this session, for a file change of Codex", () => {
++  it.effect("answers for the thread's folders, and asks again for a file elsewhere", () =>
++    Effect.gen(function* () {
++      const fileSystem = yield* FileSystem.FileSystem;
++      const { home, project } = yield* makeProjectFolder;
++      yield* fileSystem.makeDirectory(`${home}/keys`);
++      yield* fileSystem.makeDirectory(`${home}/other`);
++      yield* fileSystem.writeFileString(`${home}/keys/config`, "Host a\n");
++      yield* fileSystem.symlink(`${home}/keys/config`, `${project}/notes.txt`);
++      yield* fileSystem.writeFileString(`${project}/a.txt`, "a\n");
++      yield* fileSystem.symlink(`${project}/a.txt`, `${home}/keys/link`);
++      const update = (id: string, path: string, movePath: string | null = null): CodexAsk => ({
++        id,
++        changes: [
++          { path, kind: { type: "update", move_path: movePath }, diff: "@@ -1 +1 @@\n-a\n+b" },
++        ],
++      });
++      const { cards, answers } = yield* codexCards(
++        { cwd: project, workspace: { folders: [], extraRoots: [`${home}/other`] } },
++        [
++          { ...update("first", `${project}/a.txt`), decision: "acceptForSession" },
++          update("inside", `${project}/src/b.txt`),
++          update("other-folder", `${home}/other/c.txt`),
++          update("dots", `${project}/../../keys/config`),
++          update("link", `${project}/notes.txt`),
++          update("moved", `${project}/a.txt`, `${home}/keys/a.txt`),
++          { ...update("folder", `${project}/a.txt`), grantRoot: home },
++          // Which files it changes is not known.
++          { id: "untold" },
++          { id: "nothing", changes: [] },
++          { id: "folder-alone", changes: [], grantRoot: project },
++          // A rename may replace the link itself, and that lies elsewhere.
++          update("over-link", `${project}/a.txt`, `${home}/keys/link`),
++          // It had only the first file when it was announced.
++          { ...update("grown", `${project}/a.txt`), updated: update("", `${home}/b.txt`).changes },
++          { ...update("former", `${project}/a.txt`), former: true },
++          { ...update("former-link", `${project}/notes.txt`), former: true },
++          update("inside-again", `${project}/a.txt`),
++        ],
++      );
++      // For this one change: a yes for the session would keep Codex from asking about the file again.
++      const yes = "accept";
++      assert.deepEqual(answers, {
++        first: "acceptForSession",
++        inside: yes,
++        "other-folder": yes,
++        dots: "decline",
++        link: "decline",
++        moved: "decline",
++        folder: "decline",
++        untold: "decline",
++        nothing: "decline",
++        "folder-alone": "decline",
++        "over-link": "decline",
++        grown: "decline",
++        former: "approved",
++        "former-link": { denied: { rejection: "User declined the request." } },
++        "inside-again": yes,
++      });
++      assert.sameMembers(Object.keys(cards), [
++        "first",
++        "dots",
++        "link",
++        "moved",
++        "folder",
++        "untold",
++        "nothing",
++        "folder-alone",
++        "over-link",
++        "grown",
++        "former-link",
++      ]);
++    }).pipe(Effect.scoped, Effect.provide(TestLayer)),
++  );
++});

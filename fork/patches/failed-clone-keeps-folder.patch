@@ -1,0 +1,219 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 02:20:58 +0000
+Subject: [PATCH] server: a failed clone never deletes what a person puts in
+ its folder later
+
+Intent: when a clone in the app failed or was cancelled and the user cloned by hand into the same folder, "Retry" or "Remove project" deleted that whole folder, with commits that were never pushed. The app now clears what its own clone left at the moment that clone fails or is cancelled, before it says so, and never later. It clears nothing in a folder that was not empty when the clone began: a retry there fails with "Destination path already exists and is not empty."
+
+Kind: temporary. Goes when upstream no longer removes the folder on a retry or with the project.
+
+Upstream: #64761 (closed).
+
+Check: apps/server/src/project/clearHalfClone.test.ts, on real repositories.
+Fork-Patch: failed-clone-keeps-folder.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/project/ProjectCloneTracker.ts b/apps/server/src/project/ProjectCloneTracker.ts
+index e7aa664eacc094c9e6a982d91d90e124ac81885d..5f2476165a157151cb08e5391dc0d80c87a17e31 100644
+--- a/apps/server/src/project/ProjectCloneTracker.ts
++++ b/apps/server/src/project/ProjectCloneTracker.ts
+@@ -33,2 +33,3 @@ import * as Stream from "effect/Stream";
+ import * as SourceControlRepositoryService from "../sourceControl/SourceControlRepositoryService.ts";
++import { clearHalfClone } from "./clearHalfClone.ts";
+ import type { ProjectConflictError } from "./ProjectService.ts";
+@@ -247,3 +248,5 @@ export const make = Effect.gen(function* () {
+     Effect.uninterruptibleMask((restore) =>
+-      restore(cloneWatchingForStall(projectId, tracked)).pipe(
++      restore(
++        clearHalfClone(repositories, tracked.input, cloneWatchingForStall(projectId, tracked)),
++      ).pipe(
+         Effect.onExit((exit) =>
+@@ -400,3 +403,2 @@ export const make = Effect.gen(function* () {
+           if (after?.phase === "running") yield* finish(projectId, "cancelled", null);
+-          yield* repositories.discardClone(tracked.input.destinationPath).pipe(Effect.ignore);
+         }),
+@@ -417,3 +419,2 @@ export const make = Effect.gen(function* () {
+       }
+-      yield* repositories.discardClone(tracked.input.destinationPath);
+       const startedAt = yield* nowIso;
+@@ -445,8 +446,2 @@ export const make = Effect.gen(function* () {
+     if (tracked.fiber) yield* Fiber.interrupt(tracked.fiber);
+-    // Git may have finished while the interrupt was landing; the project
+-    // is going away either way, but a complete checkout is the user's.
+-    const after = yield* get(projectId);
+-    if (after?.phase !== "done") {
+-      yield* repositories.discardClone(tracked.input.destinationPath).pipe(Effect.ignore);
+-    }
+     yield* clearRetention(projectId);
+diff --git a/apps/server/src/project/clearHalfClone.test.ts b/apps/server/src/project/clearHalfClone.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..d895dcbdc256628f365c8eea71a38e1af4f67296
+--- /dev/null
++++ b/apps/server/src/project/clearHalfClone.test.ts
+@@ -0,0 +1,134 @@
++import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
++import * as NodeServices from "@effect/platform-node/NodeServices";
++import { assert, it } from "@effect/vitest";
++import { ProjectId } from "@t3tools/contracts/baseSchemas";
++import type { ProjectCloneSnapshot } from "@t3tools/contracts/projectClone";
++import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
++import * as Effect from "effect/Effect";
++import * as FileSystem from "effect/FileSystem";
++import * as Layer from "effect/Layer";
++import * as Option from "effect/Option";
++import * as Path from "effect/Path";
++import * as Stream from "effect/Stream";
++
++import * as ServerConfig from "../config.ts";
++import * as ServerSettings from "../serverSettings.ts";
++import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
++import * as SourceControlRepositoryService from "../sourceControl/SourceControlRepositoryService.ts";
++import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
++import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
++import * as VcsProcess from "../vcs/VcsProcess.ts";
++import * as ProjectCloneTracker from "./ProjectCloneTracker.ts";
++
++const layerTest = ProjectCloneTracker.layer.pipe(
++  Layer.provide(SourceControlRepositoryService.layer),
++  Layer.provide(
++    Layer.effect(
++      SourceControlProviderRegistry.SourceControlProviderRegistry,
++      SourceControlProviderRegistry.makeWithProviders([]),
++    ),
++  ),
++  Layer.provide(VcsDriverRegistry.layer),
++  Layer.provide(TestSourceControlHost.layer()),
++  Layer.provide(ServerSettings.layerTest()),
++  Layer.provideMerge(GitVcsDriver.layer),
++  Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "clear-half-clone-" })),
++  Layer.provideMerge(VcsProcess.layer),
++  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
++);
++
++const projectId = ProjectId.make("project-1");
++const hooks: ProjectCloneTracker.ProjectCloneHooks = {
++  createProject: () => Effect.void,
++  onCloned: () => Effect.void,
++};
++
++/** Starts a clone that git gives up on after writing `.git`: "Clone succeeded, but checkout failed." */
++const failedClone = Effect.gen(function* () {
++  const fs = yield* FileSystem.FileSystem;
++  const path = yield* Path.Path;
++  const driver = yield* GitVcsDriver.GitVcsDriver;
++  const tracker = yield* ProjectCloneTracker.ProjectCloneTracker;
++  const root = yield* fs.makeTempDirectoryScoped({ prefix: "clear-half-clone-" });
++  const origin = path.join(root, "origin");
++  const folder = path.join(root, "folder");
++  const git = (cwd: string, args: ReadonlyArray<string>, stdin?: string) =>
++    driver
++      .execute({
++        operation: "clear-half-clone-test",
++        cwd,
++        args: ["-c", "user.name=Test", "-c", "user.email=test@example.test", ...args],
++        ...(stdin === undefined ? {} : { stdin }),
++      })
++      .pipe(Effect.map((result) => result.stdout.trim()));
++  yield* fs.makeDirectory(origin);
++  yield* git(origin, ["init", "-b", "main"]);
++  yield* fs.writeFileString(path.join(origin, "file.txt"), "theirs\n");
++  yield* git(origin, ["add", "."]);
++  yield* git(origin, ["commit", "-m", "good"]);
++  const good = yield* git(origin, ["rev-parse", "HEAD"]);
++  // No checkout writes a path inside `.git`.
++  const blob = yield* git(origin, ["rev-parse", "HEAD:file.txt"]);
++  const inner = yield* git(origin, ["mktree"], `100644 blob ${blob}\tx\n`);
++  const tree = yield* git(origin, ["mktree"], `040000 tree ${inner}\t.git\n`);
++  const bad = yield* git(origin, ["commit-tree", tree, "-m", "bad"]);
++  yield* git(origin, ["update-ref", "refs/heads/main", bad]);
++
++  const awaitPhase = (phase: ProjectCloneSnapshot["phase"]) =>
++    tracker.stream.pipe(
++      Stream.map((clones) => clones.find((clone) => clone.projectId === projectId)),
++      Stream.filter((clone): clone is ProjectCloneSnapshot => clone?.phase === phase),
++      Stream.runHead,
++      Effect.map(Option.getOrThrow),
++    );
++  yield* tracker.start(
++    {
++      projectId,
++      title: "folder",
++      createdAt: "2026-01-01T00:00:00.000Z",
++      remoteUrl: origin,
++      destinationPath: folder,
++    },
++    hooks,
++  );
++  assert.include((yield* awaitPhase("failed")).error, "checkout failed");
++  yield* git(origin, ["update-ref", "refs/heads/main", good]);
++  return { awaitPhase, folder, fs, git, origin, path, root, tracker };
++});
++
++it.effect("retrying and removing a failed clone keep what a person cloned there by hand", () =>
++  Effect.gen(function* () {
++    const { awaitPhase, folder, fs, git, origin, path, root, tracker } = yield* failedClone;
++    yield* git(root, ["clone", origin, "folder"]);
++    yield* fs.writeFileString(path.join(folder, "note.txt"), "mine\n");
++    yield* git(folder, ["add", "note.txt"]);
++    yield* git(folder, ["commit", "-m", "mine"]);
++    const mine = yield* git(folder, ["rev-parse", "HEAD"]);
++    const assertKept = Effect.gen(function* () {
++      assert.equal(yield* fs.readFileString(path.join(folder, "note.txt")), "mine\n");
++      assert.equal(yield* git(folder, ["rev-parse", "HEAD"]), mine);
++    });
++
++    for (let attempt = 0; attempt < 2; attempt++) {
++      assert.isTrue(yield* tracker.retry(projectId));
++      assert.equal(
++        (yield* awaitPhase("failed")).error,
++        "Destination path already exists and is not empty.",
++      );
++      yield* assertKept;
++    }
++    yield* tracker.discard(projectId);
++    assert.isNull(yield* tracker.get(projectId));
++    yield* assertKept;
++  }).pipe(Effect.scoped, Effect.provide(layerTest)),
++);
++
++it.effect("a failed clone has left nothing behind, so a retry can succeed", () =>
++  Effect.gen(function* () {
++    const { awaitPhase, folder, fs, path, tracker } = yield* failedClone;
++    assert.deepEqual(yield* fs.readDirectory(folder), []);
++    assert.isTrue(yield* tracker.retry(projectId));
++    yield* awaitPhase("done");
++    assert.equal(yield* fs.readFileString(path.join(folder, "file.txt")), "theirs\n");
++  }).pipe(Effect.scoped, Effect.provide(layerTest)),
++);
+diff --git a/apps/server/src/project/clearHalfClone.ts b/apps/server/src/project/clearHalfClone.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..db916fea1a2afbe026b13d22186617da57feb967
+--- /dev/null
++++ b/apps/server/src/project/clearHalfClone.ts
+@@ -0,0 +1,25 @@
++import * as Effect from "effect/Effect";
++
++import type { SourceControlRepositoryService } from "../sourceControl/SourceControlRepositoryService.ts";
++
++/**
++ * Clears what a clone left behind as soon as it fails or is cancelled, before anyone is told.
++ * Later the folder may hold a person's own clone. One that is not empty when the clone begins
++ * is refused by `prepareClone` and never cleared.
++ */
++export const clearHalfClone = <A, E, R>(
++  repositories: SourceControlRepositoryService["Service"],
++  input: { readonly cloneUrl: string; readonly destinationPath: string },
++  clone: Effect.Effect<A, E, R>,
++) =>
++  repositories
++    .prepareClone({ remoteUrl: input.cloneUrl, destinationPath: input.destinationPath })
++    .pipe(
++      Effect.andThen(
++        clone.pipe(
++          Effect.onError(() =>
++            repositories.discardClone(input.destinationPath).pipe(Effect.ignore({ log: true })),
++          ),
++        ),
++      ),
++    );

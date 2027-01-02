@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 23:58:26 -0600
+Subject: [PATCH] relay: the address for the app's reports takes no traces
+
+Intent: the mobile app sends the relay crash reports and measurements, and no traces: its library makes them only when that is switched on, and it is not. The relay took traces on that address all the same and put them beside the records of its own requests, which its alarms read. Now it answers 403, so that those records are the relay's own. The app's library drops what is answered that way and does not send it again.
+
+Kind: temporary. Goes when upstream's relay takes no traces there, or keeps them apart from its own.
+
+Upstream: none known.
+
+Check: infra/relay/stories/AccountDeletionAndTelemetry.story.ts
+
+Fork-Patch: relay-no-app-traces.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/infra/relay/src/mobileTelemetry/MobileTelemetry.ts b/infra/relay/src/mobileTelemetry/MobileTelemetry.ts
+index 88a6ba1e4dec0ed67ff4a2db65b2e0fcd2e294ae..a71af4f35368cd70fd2cfedd674e1823e0ee71d3 100644
+--- a/infra/relay/src/mobileTelemetry/MobileTelemetry.ts
++++ b/infra/relay/src/mobileTelemetry/MobileTelemetry.ts
+@@ -264,2 +264,7 @@ const make = Effect.gen(function* () {
+     });
++    // The app sends no spans. Observe drops a batch answered with 403 and does not repeat it.
++    if (signal === "traces") {
++      yield* outcome("traces_not_accepted");
++      return errorResponse(403, "traces_not_accepted");
++    }
+ 
+diff --git a/infra/relay/stories/AccountDeletionAndTelemetry.story.ts b/infra/relay/stories/AccountDeletionAndTelemetry.story.ts
+index 1515f22ad18315b035b1044220506a43156d69fc..740b40136b47eebed59d6aac4006c768e7c2d2e3 100644
+--- a/infra/relay/stories/AccountDeletionAndTelemetry.story.ts
++++ b/infra/relay/stories/AccountDeletionAndTelemetry.story.ts
+@@ -287,3 +287,3 @@ describe("Spec: Account Deletion and Mobile Telemetry", () => {
+ 
+-        // 1. Routes metrics, traces, and logs to their respective Axiom datasets.
++        // 1. Routes metrics and logs to their respective Axiom datasets, and takes no traces.
+         Story.Telemetry.send(PROJECT_ID, "metrics", { resourceMetrics: [] }),
+@@ -291,6 +291,6 @@ describe("Spec: Account Deletion and Mobile Telemetry", () => {
+         Story.Telemetry.send(PROJECT_ID, "traces", { resourceMetrics: [] }),
+-        Story.ok(),
++        Story.status(403),
+         Story.Telemetry.send(PROJECT_ID, "logs", { resourceMetrics: [] }),
+         Story.ok(),
+-        Story.expect("forwarded all 3 OTLP signals to Axiom datasets", ({ ctx }) => {
++        Story.expect("forwarded metrics and logs to Axiom datasets", ({ ctx }) => {
+           expect(
+@@ -307,7 +307,2 @@ describe("Spec: Account Deletion and Mobile Telemetry", () => {
+             },
+-            {
+-              url: "https://axiom.example.test/v1/traces",
+-              authorization: "Bearer axiom-story-token",
+-              dataset: "mobile-traces",
+-            },
+             {

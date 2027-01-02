@@ -1,0 +1,154 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 09:36:49 +0000
+Subject: [PATCH] desktop: an AppImage comes back after its own restart
+
+Intent: "Restart and turn on" (local environment), the switch for network access and the restart of a copy opened during a quit close the app, and it never comes back. Two things in Electron's own relaunch stop an AppImage: process.execPath lies in a mount that is gone once the app ends, and its helper runs with no_new_privs, where the setuid fusermount3 can mount nothing, so the AppImage's own path alone does not help either. ElectronApp.relaunch, which every restart of ours goes through, now leaves an AppImage to bash, which waits for the app's end and starts the file, as upstream's DesktopWaylandOutputWorker.ts does. Only a program that lies in the AppImage's own mount does so: what is started from the app's terminal inherits its variables. The updater restarts an AppImage by itself and is not touched.
+
+Kind: temporary. Drop it when an AppImage of upstream comes back after its own restart.
+
+Upstream: #68131, in part: every restart on Linux.
+
+Check: apps/desktop/src/electron/restartAppImage.test.ts, a file of our own. By hand: Settings, Environments, Local environment, "Restart and turn off" in the AppImage on a desktop; the window is back within seconds, and /proc/mounts has one mount of it.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Fork-Patch: appimage-restart.patch
+
+diff --git a/apps/desktop/src/electron/ElectronApp.ts b/apps/desktop/src/electron/ElectronApp.ts
+index 89fb68623a1e9fa96b212a76b7acb99e42ec73e1..fe2b5156bb64e216d72821a1684eb581d8e76c4c 100644
+--- a/apps/desktop/src/electron/ElectronApp.ts
++++ b/apps/desktop/src/electron/ElectronApp.ts
+@@ -9,2 +9,4 @@ import * as Electron from "electron";
+ 
++import { restartAppImage } from "./restartAppImage.ts";
++
+ export interface ElectronAppMetadata {
+@@ -173,6 +175,4 @@ export const make = ElectronApp.of({
+   }),
+-  relaunch: Effect.fn("ElectronApp.relaunch")(function (options) {
+-    return Effect.sync(() => {
+-      Electron.app.relaunch(options);
+-    });
++  relaunch: Effect.fn("ElectronApp.relaunch")(function* (options) {
++    if (!(yield* restartAppImage(options))) Electron.app.relaunch(options);
+   }),
+diff --git a/apps/desktop/src/electron/restartAppImage.test.ts b/apps/desktop/src/electron/restartAppImage.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..4bab0651a105b0f6737989c6d1fae14b5b6a4d41
+--- /dev/null
++++ b/apps/desktop/src/electron/restartAppImage.test.ts
+@@ -0,0 +1,67 @@
++// oxlint-disable effecttsgo/node-builtin-import -- Lets a real process end and reads what it started.
++import * as NodeChildProcess from "node:child_process";
++import * as NodeFS from "node:fs";
++import * as NodeOS from "node:os";
++import * as NodePath from "node:path";
++import { afterAll, describe, expect, it } from "vite-plus/test";
++
++const folder = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "restart-appimage-"));
++afterAll(() => NodeFS.rmSync(folder, { recursive: true, force: true }));
++
++// Says its name and each argument on a line of its own.
++const standIn = (name: string) => {
++  const path = NodePath.join(folder, name);
++  NodeFS.writeFileSync(path, `#!/bin/sh\nprintf '%s\\n' "\${0##*/}" "$@"\n`, { mode: 0o755 });
++  return path;
++};
++
++/** What a program and all it starts print, when it asks for a restart, goes on a while and ends. */
++const endAfterRestart = (options: string, env: { APPIMAGE?: string; APPDIR?: string }) => {
++  const module = JSON.stringify(new URL("./restartAppImage.ts", import.meta.url).href);
++  const script = `
++    import * as Effect from "effect/Effect";
++    import { writeSync } from "node:fs";
++    const { restartAppImage } = await import(${module});
++    const restarts = await Effect.runPromise(restartAppImage(${options}));
++    process.on("exit", () => writeSync(1, "ended, " + restarts + "\\n"));
++    setTimeout(() => {}, 300);`;
++  const { APPIMAGE: _image, APPDIR: _mount, ...inherited } = process.env;
++  const { stdout } = NodeChildProcess.spawnSync(
++    process.execPath,
++    ["--input-type=module", "-e", script],
++    {
++      cwd: import.meta.dirname,
++      env: { ...inherited, ...env },
++      encoding: "utf8",
++      stdio: ["ignore", "pipe", "inherit"],
++      timeout: 10_000,
++    },
++  );
++  return stdout.trim().split("\n");
++};
++
++describe.runIf(NodeFS.existsSync("/proc/self/fd"))("restartAppImage", () => {
++  const APPIMAGE = standIn("ours.AppImage");
++  const other = standIn("other.AppImage");
++  const APPDIR = NodePath.dirname(process.execPath);
++
++  it("starts the AppImage's file, with its arguments, once this process has ended", () => {
++    const options = `{ execPath: process.execPath, args: ["--one", "two words"] }`;
++    expect(endAfterRestart(options, { APPIMAGE, APPDIR })).toEqual([
++      "ended, true",
++      "ours.AppImage",
++      "--one",
++      "two words",
++    ]);
++  });
++
++  it("starts another copy when asked for it, also in an app that a link opened", () => {
++    const options = JSON.stringify({ execPath: other });
++    const env = { APPIMAGE, APPDIR: `/proc/self/root${APPDIR}` };
++    expect(endAfterRestart(options, env)).toEqual(["ended, true", "other.AppImage"]);
++  });
++
++  it("leaves a program that is started from an AppImage and is none to Electron", () => {
++    expect(endAfterRestart("{}", { APPIMAGE, APPDIR: folder })).toEqual(["ended, false"]);
++  });
++});
+diff --git a/apps/desktop/src/electron/restartAppImage.ts b/apps/desktop/src/electron/restartAppImage.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..92030c8cf22651d6a28443787fe902d2d5769cc6
+--- /dev/null
++++ b/apps/desktop/src/electron/restartAppImage.ts
+@@ -0,0 +1,41 @@
++// oxlint-disable effecttsgo/node-builtin-import -- The child must outlive this process, so no Effect scope can own it.
++import * as NodeChildProcess from "node:child_process";
++
++import * as HostProcess from "@t3tools/shared/HostProcess";
++import * as Effect from "effect/Effect";
++import type * as Electron from "electron";
++
++import { CLOSE_INHERITED_FDS_THEN_EXEC } from "./appImageRelaunch.ts";
++
++/**
++ * Electron's own relaunch cannot start an AppImage: its helper runs with no_new_privs, where the
++ * setuid fusermount3 mounts nothing, and the program lies in a mount that goes with this process.
++ * So bash waits until this process has ended (its stdin closes) and starts the file, as
++ * DesktopWaylandOutputWorker does. Returns false when this program does not run from an AppImage.
++ */
++export const restartAppImage = Effect.fn("restartAppImage")(function* ({
++  execPath,
++  args = [],
++}: Electron.RelaunchOptions) {
++  if ((yield* HostProcess.Platform) !== "linux") return false;
++  const { APPIMAGE: appImage, APPDIR: mount } = yield* HostProcess.Environment;
++  const program = yield* HostProcess.ExecutablePath;
++  // Both variables also reach whatever is started from the app, such as another copy in its terminal.
++  // Only the mount's own name is compared: a link opens the app through /proc/<pid>/root.
++  if (!appImage || !mount || !program.includes(`/${mount.split("/").at(-1)}/`)) return false;
++  // Another copy of the app, asked for by its path, is started as asked.
++  const target = execPath && execPath !== program ? execPath : appImage;
++  NodeChildProcess.spawn(
++    "bash",
++    [
++      "-p",
++      "-c",
++      `read -r; exec </dev/null; ${CLOSE_INHERITED_FDS_THEN_EXEC}`,
++      "restart",
++      target,
++      ...args,
++    ],
++    { detached: true, stdio: ["pipe", "inherit", "inherit"] },
++  ).unref();
++  return true;
++});

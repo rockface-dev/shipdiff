@@ -1,0 +1,4 @@
+# Settings of GitHub's code scanner (CodeQL, default setup) for this repository.
+# .repos/ holds other projects' code that upstream keeps for its agents to read. Nothing builds or ships it.
+paths-ignore:
+  - .repos

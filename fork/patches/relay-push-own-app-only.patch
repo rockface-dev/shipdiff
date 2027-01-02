@@ -1,0 +1,357 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 18:22:22 -0600
+Subject: [PATCH] relay: notifications go only to phones of our own app
+
+Intent: a phone tells the relay its app's bundle ID and its Apple token, and the relay believed both: any text went into the address of the request to Apple, and the bundle ID chose the app the notification was for. So somebody signed in could make the relay use its Apple key for another app that the key covers. Now the app is always the relay's own (APNS_BUNDLE_ID, and that with ".push-type.liveactivity" for cards), a phone that names another app is not sent to, and a token must be hexadecimal, 16 to 256 bytes (Apple: of variable length). Such a phone still registers, without its token: signing in and everything else work, and the device list says that its notifications are off. A phone that changes to another app keeps its old token in the list, and the filter stands where a job is sent as well, so a job that waited is not sent to it either. That is also the answer a development or preview build gets, which has a bundle ID of its own. A relay without push checks nothing, as before. The stories' tokens are hexadecimal now; the fake Apple shows their names.
+
+Kind: temporary. Goes when upstream's relay sends only to its own app's bundle IDs.
+
+Upstream: none known.
+
+Check: infra/relay/stories/PushTargets.story.ts
+
+Fork-Patch: relay-push-own-app-only.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/infra/relay/src/agentActivity/ApnsDeliveries.ts b/infra/relay/src/agentActivity/ApnsDeliveries.ts
+index 1dd2346527179290c786a2c1118a5aea8128f5a2..58e26c4b9a0bc9f3e61f94d7558e8b3623658308 100644
+--- a/infra/relay/src/agentActivity/ApnsDeliveries.ts
++++ b/infra/relay/src/agentActivity/ApnsDeliveries.ts
+@@ -31,2 +31,3 @@ import { makeAggregateState, statusForPhase } from "./agentActivityAggregate.ts"
+ import * as Apns from "./ApnsClient.ts";
++import { servedTarget } from "./apnsTargets.ts";
+ import {
+@@ -416,3 +417,3 @@ interface LiveActivityDeliveryTarget {
+ 
+-// Bundle ids and APS environments vary by build; route per device to avoid DeviceTokenNotForTopic/BadDeviceToken.
++// APS environments vary by build; route per device to avoid BadDeviceToken. The topic stays the relay's own.
+ function credentialsForTarget(
+@@ -423,3 +424,2 @@ function credentialsForTarget(
+     ...credentials,
+-    ...(target.bundle_id ? { bundleId: target.bundle_id } : {}),
+     ...(target.aps_environment ? { environment: target.aps_environment } : {}),
+@@ -642,3 +642,4 @@ const make = Effect.gen(function* () {
+       Effect.map((targets) => {
+-        const currentTarget = targets.find((row) => row.device_id === input.target.device_id);
++        const row = targets.find((target) => target.device_id === input.target.device_id);
++        const currentTarget = row && servedTarget(config.apns, row);
+         return currentTarget &&
+@@ -1082,4 +1083,6 @@ const make = Effect.gen(function* () {
+     processBatch,
+-    sendForTarget: Effect.fnUntraced(function* (input) {
+-      if (!config.apns) return null;
++    sendForTarget: Effect.fnUntraced(function* ({ target: row, ...rest }) {
++      const target = servedTarget(config.apns, row);
++      if (!target) return null;
++      const input = { ...rest, target };
+       const delivery = chooseDelivery(input);
+diff --git a/infra/relay/src/agentActivity/MobileRegistrations.ts b/infra/relay/src/agentActivity/MobileRegistrations.ts
+index b515f45711b94bdafba1c511cfebda3666c73d32..a686be110ba29412771ec68a0ce11bd0aff75313 100644
+--- a/infra/relay/src/agentActivity/MobileRegistrations.ts
++++ b/infra/relay/src/agentActivity/MobileRegistrations.ts
+@@ -12,2 +12,4 @@ import * as Layer from "effect/Layer";
+ 
++import * as RelayConfiguration from "../Config.ts";
++import { servedRegistration } from "./apnsTargets.ts";
+ import * as AgentActivityRows from "./AgentActivityRows.ts";
+@@ -50,2 +52,3 @@ export class MobileRegistrations extends Context.Service<
+ const make = Effect.gen(function* () {
++  const config = yield* RelayConfiguration.RelayConfiguration;
+   const rows = yield* AgentActivityRows.AgentActivityRows;
+@@ -61,3 +64,4 @@ const make = Effect.gen(function* () {
+       });
+-      yield* devices.register({ userId: input.userId, registration: input.payload });
++      const registration = yield* servedRegistration(config.apns, input.payload);
++      yield* devices.register({ userId: input.userId, registration });
+       yield* publisher
+diff --git a/infra/relay/src/agentActivity/apnsTargets.ts b/infra/relay/src/agentActivity/apnsTargets.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..f150fafec0779b36dd7e93f9f85a798b3b12df00
+--- /dev/null
++++ b/infra/relay/src/agentActivity/apnsTargets.ts
+@@ -0,0 +1,55 @@
++import type { RelayDeviceRegistrationRequest } from "@t3tools/contracts/relay";
++import * as Effect from "effect/Effect";
++
++import type { ApnsCredentials } from "../Config.ts";
++import type { TargetRow } from "./LiveActivities.ts";
++
++// Apple: the token is "hexadecimal bytes" of variable length, "do not hard-code their size". It ends
++// up in the URL of the request, so nothing else may pass.
++const APNS_TOKEN = /^(?:[0-9a-f]{2}){16,256}$/i;
++
++const apnsToken = (token: string | null | undefined): string | null =>
++  token && APNS_TOKEN.test(token) ? token : null;
++
++// Builds from before the app sent its bundle ID name none.
++const isOurApp = (apns: ApnsCredentials, bundleId: string | null | undefined): boolean =>
++  !bundleId || bundleId === apns.bundleId;
++
++/**
++ * The phone as the relay may send to it, or null for a phone of another app. The relay's Apple key
++ * can cover other apps too, so what a phone says about itself must not choose the app.
++ */
++export function servedTarget(apns: ApnsCredentials | null, target: TargetRow): TargetRow | null {
++  if (apns === null || !isOurApp(apns, target.bundle_id)) return null;
++  return {
++    ...target,
++    push_token: apnsToken(target.push_token),
++    activity_push_token: apnsToken(target.activity_push_token),
++  };
++}
++
++/**
++ * Keeps the registration and leaves out tokens the relay will not use. An error would make the app
++ * call the whole registration failed. A phone that had a token before keeps the stored one, and the
++ * device list may still say "on", but `servedTarget` sends it nothing while it names another app.
++ */
++export const servedRegistration = Effect.fnUntraced(function* (
++  apns: ApnsCredentials | null,
++  registration: RelayDeviceRegistrationRequest,
++) {
++  if (apns === null || registration.platform !== "ios") return registration;
++  const { pushToken, pushToStartToken, ...rest } = registration;
++  const ours = isOurApp(apns, registration.bundleId);
++  const push = ours ? apnsToken(pushToken) : null;
++  const pushToStart = ours ? apnsToken(pushToStartToken) : null;
++  if ((pushToken && !push) || (pushToStartToken && !pushToStart)) {
++    yield* Effect.annotateCurrentSpan({
++      "relay.mobile.push_token_ignored": ours ? "not an APNs token" : "another app",
++    });
++  }
++  return {
++    ...rest,
++    ...(push ? { pushToken: push } : {}),
++    ...(pushToStart ? { pushToStartToken: pushToStart } : {}),
++  };
++});
+diff --git a/infra/relay/stories/AgentActivityAndPush.story.ts b/infra/relay/stories/AgentActivityAndPush.story.ts
+index ef83684432a360dd5f6e0a3fdfa88b377f6733c7..0b99afc12c4755e620c15cfb84c5a77b3a25f4f2 100644
+--- a/infra/relay/stories/AgentActivityAndPush.story.ts
++++ b/infra/relay/stories/AgentActivityAndPush.story.ts
+@@ -177,3 +177,3 @@ describe("Spec: Agent Activity, Mobile Devices, APNs, FCM, and Pruning", () => {
+         label: "Push-only iPad",
+-        bundleId: "com.t3tools.t3code.dev",
++        bundleId: "com.t3tools.t3code",
+         apsEnvironment: "sandbox",
+diff --git a/infra/relay/stories/PushTargets.story.ts b/infra/relay/stories/PushTargets.story.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..e2d8f0cbee411be7a7be9422e8c89b2cb9740c10
+--- /dev/null
++++ b/infra/relay/stories/PushTargets.story.ts
+@@ -0,0 +1,148 @@
++import { describe, expect, it } from "@effect/vitest";
++import * as Effect from "effect/Effect";
++
++import * as RelaySchema from "../src/persistence/schema.ts";
++import { apnsToken } from "../testkit/story/apnsTokens.ts";
++import * as Story from "../testkit/story/Story.ts";
++
++// The story relay's own app is com.t3tools.t3code.
++const ANOTHER_APP = "com.example.another-app";
++const SILENT_CARD = { liveActivitiesEnabled: false };
++
++const listed = (body: unknown) =>
++  (
++    body as {
++      readonly devices: ReadonlyArray<{
++        readonly deviceId: string;
++        readonly notifications: { readonly enabled: boolean };
++      }>;
++    }
++  ).devices
++    .map((device) => `${device.deviceId}:${device.notifications.enabled ? "on" : "off"}`)
++    .toSorted();
++
++describe("Spec: which phones the relay sends to", () => {
++  it.effect("another app's phone and a false token register, and Apple never hears of them", () => {
++    const alice = Story.User.ref("user_targets");
++    const box = Story.Host.ref("env-targets");
++    const own = Story.Device.ios("own", {
++      bundleId: "com.t3tools.t3code",
++      preferences: SILENT_CARD,
++    });
++    const nameless = Story.Device.ios("older-build", { preferences: SILENT_CARD });
++    const variant = Story.Device.ios("variant", {
++      bundleId: "com.t3tools.t3code.dev",
++      preferences: SILENT_CARD,
++    });
++    const foreign = Story.Device.ios("foreign", { bundleId: ANOTHER_APP });
++    const bent = {
++      ...Story.Device.ios("bent", { preferences: SILENT_CARD }),
++      pushToken: `../../4/broadcasts?x=${"a".repeat(64)}`,
++    };
++
++    return Story.make({ name: "push-targets", recordSpans: true })(
++      Story.User.link(alice, box, { managedTunnelsEnabled: false }),
++      ...[own, nameless, variant, foreign, bent].flatMap((phone) => [
++        Story.User.registerDevice(alice, phone),
++        Story.ok(),
++      ]),
++      Story.User.registerLiveActivity(alice, foreign, "foreign-card"),
++      Story.ok(),
++      Story.User.listDevices(alice),
++      Story.response("the list says where notifications are off", (res) => {
++        expect(listed(res.body)).toEqual([
++          "bent:off",
++          "foreign:off",
++          "older-build:on",
++          "own:on",
++          "variant:off",
++        ]);
++      }),
++      Story.expect("the request's span says why", ({ ctx }) => {
++        const reasons = ctx.spans.flatMap(
++          (span) => span.attributes.get("relay.mobile.push_token_ignored") ?? [],
++        );
++        expect(reasons.toSorted()).toEqual(["another app", "another app", "not an APNs token"]);
++      }),
++      Story.drainApns(),
++      Story.External.clearRecorded("apns"),
++      Story.Host.publishActivity(box, "thread-1", { phase: "waiting_for_input" }),
++      Story.ok(),
++      Story.drainApns(),
++      Story.expect("only our own app's phones are sent to, under our own topic", ({ ctx }) => {
++        expect(
++          ctx.http.apnsRequests
++            .map((request) => `${request.url.split("/").at(-1)} ${request.headers["apns-topic"]}`)
++            .toSorted(),
++        ).toEqual(["apns-older-build com.t3tools.t3code", "apns-own com.t3tools.t3code"]);
++      }),
++    );
++  });
++
++  it.effect("rows stored before the relay checked them are not sent to either", () => {
++    const alice = Story.User.ref("user_stored");
++    const box = Story.Host.ref("env-stored");
++    const row = (deviceId: string, bundleId: string | null, pushToken: string) => ({
++      userId: alice.userId,
++      deviceId,
++      platform: "ios" as const,
++      iosMajorVersion: 18,
++      bundleId,
++      pushToken,
++      preferencesJson: Story.ALL_ENABLED_PREFERENCES,
++      createdAt: "2026-01-01T00:00:00.000Z",
++      updatedAt: "2026-01-01T00:00:00.000Z",
++    });
++    return Story.make({ name: "push-targets-stored" })(
++      Story.User.link(alice, box, { managedTunnelsEnabled: false }),
++      Story.do("store phones as the relay did while push was off", ({ ctx }) =>
++        Effect.promise(() =>
++          ctx.db
++            .insert(RelaySchema.relayMobileDevices)
++            .values([
++              row("good", null, apnsToken("good")),
++              row("foreign", ANOTHER_APP, apnsToken("foreign")),
++              row("short", null, "abcdef"),
++              row("text", null, "x".repeat(64)),
++            ]),
++        ),
++      ),
++      Story.Host.publishActivity(box, "thread-1", { phase: "waiting_for_approval" }),
++      Story.ok(),
++      Story.drainApns(),
++      Story.expect("one request, for the good one", ({ ctx }) => {
++        expect(ctx.http.apnsRequests.map((request) => request.url.split("/").at(-1))).toEqual([
++          "good",
++        ]);
++      }),
++      Story.External.clearRecorded("apns"),
++      Story.Host.publishActivity(box, "thread-2", { phase: "waiting_for_approval" }),
++      Story.ok(),
++      // Its old token stays stored, so only the app's name tells that it is another one now.
++      Story.User.registerDevice(alice, Story.Device.ios("good", { bundleId: ANOTHER_APP })),
++      Story.ok(),
++      Story.drainApns(),
++      Story.expect("the job that waited is not sent either", ({ ctx }) => {
++        expect(ctx.http.apnsRequests).toEqual([]);
++      }),
++    );
++  });
++
++  it.effect("a relay without push keeps what a phone says, as before", () => {
++    const alice = Story.User.ref("user_no_push");
++    const phone = { ...Story.Device.ios("any", { bundleId: ANOTHER_APP }), pushToken: "any text" };
++    return Story.make({ name: "push-targets-off", config: { apns: null } })(
++      Story.User.registerDevice(alice, phone),
++      Story.ok(),
++      Story.expect("the row is unchanged", ({ ctx }) =>
++        Effect.promise(() => ctx.db.select().from(RelaySchema.relayMobileDevices)).pipe(
++          Effect.map((rows) => {
++            expect(rows.map((stored) => [stored.bundleId, stored.pushToken])).toEqual([
++              [ANOTHER_APP, "any text"],
++            ]);
++          }),
++        ),
++      ),
++    );
++  });
++});
+diff --git a/infra/relay/testkit/story/Actors.ts b/infra/relay/testkit/story/Actors.ts
+index 4bc43c2103500171fd6ee19aa9f503a6b1adfc74..0c3403b3f9dd9e0a3fe3aaf11a17353cc2eda962 100644
+--- a/infra/relay/testkit/story/Actors.ts
++++ b/infra/relay/testkit/story/Actors.ts
+@@ -27,2 +27,3 @@ import * as ManagedEndpointReaper from "../../src/environments/ManagedEndpointRe
+ import * as RelaySchema from "../../src/persistence/schema.ts";
++import { apnsToken } from "./apnsTokens.ts";
+ import type * as Boundaries from "./Boundaries.ts";
+@@ -619,3 +620,3 @@ export const User = {
+         .dpopHttp(user, options?.dpop ?? DEFAULT_DPOP, "POST", "/v1/mobile/live-activities", {
+-          body: { deviceId, activityPushToken },
++          body: { deviceId, activityPushToken: apnsToken(activityPushToken) },
+         })
+@@ -1103,6 +1104,5 @@ export const Device = {
+     ...(options?.apsEnvironment === undefined ? {} : { apsEnvironment: options.apsEnvironment }),
+-    pushToken: options?.pushToken === undefined ? `apns-${deviceId}` : options.pushToken,
+-    ...(options?.pushToStartToken === undefined
+-      ? {}
+-      : { pushToStartToken: options.pushToStartToken }),
++    pushToken:
++      options?.pushToken === null ? null : apnsToken(options?.pushToken ?? `apns-${deviceId}`),
++    ...(options?.pushToStartToken ? { pushToStartToken: apnsToken(options.pushToStartToken) } : {}),
+     preferences: { ...Runner.ALL_ENABLED_PREFERENCES, ...options?.preferences },
+diff --git a/infra/relay/testkit/story/Boundaries.ts b/infra/relay/testkit/story/Boundaries.ts
+index c836213aa5cc0e5cd2b54a9d8f8b217f730a3865..c093dd67d573c84cccc96b51dcd9ccf80ef2e062 100644
+--- a/infra/relay/testkit/story/Boundaries.ts
++++ b/infra/relay/testkit/story/Boundaries.ts
+@@ -63,2 +63,3 @@ import * as SharedCache from "../../src/SharedCache.ts";
+ import * as PGliteRelayDb from "../PGliteRelayDb.ts";
++import { withReadableToken } from "./apnsTokens.ts";
+ import * as Crypto from "./Crypto.ts";
+@@ -727,4 +728,5 @@ const makeFakeExternalHttp = (
+         logBoundaryCall(`apns ${request.method} ${parsed.hostname}${parsed.pathname}`);
+-        apnsRequests.push(recorded);
+-        const reply = apnsResponder?.(recorded);
++        const sent = { ...recorded, url: withReadableToken(recorded.url) };
++        apnsRequests.push(sent);
++        const reply = apnsResponder?.(sent);
+         const res =
+@@ -912,3 +914,3 @@ export const makeRelayTestContext = Effect.fn("RelayStory.makeContext")(function
+       privateKey: Redacted.make(keys.apnsPrivateKey),
+-      bundleId: "com.t3tools.t3code.dev",
++      bundleId: "com.t3tools.t3code",
+       environment: "sandbox",
+diff --git a/infra/relay/testkit/story/apnsTokens.ts b/infra/relay/testkit/story/apnsTokens.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..5f67f25e5e5b73585581896d11b29ca1c0ea2229
+--- /dev/null
++++ b/infra/relay/testkit/story/apnsTokens.ts
+@@ -0,0 +1,16 @@
++// Stories name their tokens; the relay takes only hexadecimal ones. The fake Apple reads them back.
++const HEX_LENGTH = 64;
++
++export const apnsToken = (name: string): string =>
++  Array.from(new TextEncoder().encode(name), (byte) => byte.toString(16).padStart(2, "0"))
++    .join("")
++    .padStart(HEX_LENGTH, "0");
++
++export const withReadableToken = (url: string): string =>
++  url.replace(/[0-9a-f]{64,}$/, (hex) =>
++    new TextDecoder().decode(
++      Uint8Array.from(hex.replace(/^(?:00)+/, "").match(/../g) ?? [], (byte) =>
++        Number.parseInt(byte, 16),
++      ),
++    ),
++  );

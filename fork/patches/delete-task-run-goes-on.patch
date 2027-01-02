@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 14:45:45 +0000
+Subject: [PATCH] web: the question before a task is deleted says that its run
+ goes on
+
+Intent: deleting a scheduled task while it runs leaves the agent at work to its end, with the access the task had, and the question only said "This cannot be undone." It now adds "The run that is working now goes on." when one is working, and "The run that is waiting still starts." when its message waits in the thread's queue, which is sent without asking for the task again.
+
+Kind: temporary. Goes when upstream says so or stops the run.
+
+Upstream: none known.
+
+Check: 'says before a task is deleted that its run goes on' in ScheduledTasksSettings.browser.test.tsx (apps/web/src/components/settings).
+
+Fork-Patch: delete-task-run-goes-on.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/components/settings/ScheduledTasksSettings.browser.test.tsx b/apps/web/src/components/settings/ScheduledTasksSettings.browser.test.tsx
+index fdb3341184f7f7ed739c4979d5e89531e99442d4..a4c071190799028e542ebdd60f9b3152ef4722e7 100644
+--- a/apps/web/src/components/settings/ScheduledTasksSettings.browser.test.tsx
++++ b/apps/web/src/components/settings/ScheduledTasksSettings.browser.test.tsx
+@@ -439,2 +439,35 @@ describe("ScheduledTasksSettings", () => {
+ 
++  it("says before a task is deleted that its run goes on", async () => {
++    setup();
++    const deleteTask = async () => {
++      await userEvent.click(page.getByRole("button", { name: "Actions for Review issues" }));
++      await userEvent.click(page.getByRole("menuitem", { name: "Delete", exact: true }));
++      await expect.element(page.getByRole("alertdialog")).toBeVisible();
++    };
++    const goesOn = page.getByText(/The run that is working now goes on\./);
++    const waits = page.getByText(/The run that is waiting still starts\./);
++    await using _screen = await render(
++      <>
++        <ScheduledTasksSettings />
++        <ConfirmDialogHost />
++      </>,
++    );
++    await deleteTask();
++    expect(goesOn.query()).toBeNull();
++    await userEvent.click(page.getByRole("button", { name: "Cancel", exact: true }));
++    await expect.element(page.getByRole("alertdialog")).not.toBeInTheDocument();
++    await act(() => {
++      state.tasks = [{ ...task, lastRunStatus: "running" }];
++    });
++    await deleteTask();
++    await expect.element(goesOn).toBeVisible();
++    await userEvent.click(page.getByRole("button", { name: "Cancel", exact: true }));
++    await expect.element(page.getByRole("alertdialog")).not.toBeInTheDocument();
++    await act(() => {
++      state.tasks = [{ ...task, lastRunStatus: "succeeded", lastRunQueued: true }];
++    });
++    await deleteTask();
++    await expect.element(waits).toBeVisible();
++  });
++
+   it("saves a changed effort and drops options when switching models", async () => {
+diff --git a/apps/web/src/components/settings/ScheduledTasksSettings.tsx b/apps/web/src/components/settings/ScheduledTasksSettings.tsx
+index d2e95bc302cf573ed0d22c6d3e2957be12efc9d7..00d718643b6c6fa56e541bea87fecdc0c29adeb7 100644
+--- a/apps/web/src/components/settings/ScheduledTasksSettings.tsx
++++ b/apps/web/src/components/settings/ScheduledTasksSettings.tsx
+@@ -1008,3 +1008,9 @@ function ScheduledTaskRow({
+     if (action === "delete") {
+-      const message = `${gt`Delete "${{ title: task.title }}"?`}\n${gt`This cannot be undone.`}`;
++      const goesOn =
++        runStatus === "running"
++          ? ` ${gt`The run that is working now goes on.`}`
++          : runStatus === "queued"
++            ? ` ${gt`The run that is waiting still starts.`}`
++            : "";
++      const message = `${gt`Delete "${{ title: task.title }}"?`}\n${gt`This cannot be undone.`}${goesOn}`;
+       const confirmed =

@@ -1,0 +1,110 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 16:58:29 -0600
+Subject: [PATCH] web: a draft keeps a picture whose bytes another tab has
+ moved
+
+Intent: every picture of a saved draft has a storage entry of its own, and the draft names it by a key. When two tabs show the same unsent message, each saves the draft with keys of its own, and large pictures do not all fit. A tab that read a draft whose entry was not there dropped that picture from the list, and its next save wrote the shorter list for good: after a reload the text was there, the pictures were gone without a word, and the message went out without them. The picture now keeps its record, without bytes, as one does that never fitted. Its bytes come back from the browser database, where they stand for a message that was written down without them and for a draft that made room for its text. If they are nowhere, the picture stays in the field without them and the message is not sent until the person removes it, as before for such a picture. That now holds on the way without uploads too, which is taken while a server's settings are not known yet: it sent an empty picture there.
+
+Kind: temporary. Goes together with pictures-stay.patch.
+
+Upstream: none known. The file is upstream's, and the drop is there too.
+
+Check: 'whose entry another tab has replaced' and 'to a server that takes no uploads' in apps/web/src/lib/keptPictures.browser.test.tsx.
+Fork-Patch: picture-record-stays.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/components/chat/chatViewSend.ts b/apps/web/src/components/chat/chatViewSend.ts
+index 8a008fb399667569ff6d6a94e04dcedd0e6d3a05..61c4dce333e1c7250235a47c64f6130095d25085 100644
+--- a/apps/web/src/components/chat/chatViewSend.ts
++++ b/apps/web/src/components/chat/chatViewSend.ts
+@@ -567,2 +567,3 @@ export function prepareTurnAttachments(input: {
+       const m = await getMessages();
++      const failure = m(msg`Attachment '${{ name: attachment.name }}' failed to upload.`);
+       if (usesAttachmentUploads) {
+@@ -575,3 +576,2 @@ export function prepareTurnAttachments(input: {
+         if (!uploaded) {
+-          const failure = m(msg`Attachment '${{ name: attachment.name }}' failed to upload.`);
+           const upload = readAttachmentUpload(attachment.id);
+@@ -588,2 +588,6 @@ export function prepareTurnAttachments(input: {
+       }
++      // Stands in for a picture whose bytes were not found.
++      if (attachment.file.size === 0) {
++        throw new Error(`${failure} ${m(msg("Original file is no longer available"))}`);
++      }
+       return {
+diff --git a/apps/web/src/lib/composerDraftImageStorage.ts b/apps/web/src/lib/composerDraftImageStorage.ts
+index 3d9db33e4dd405f85a2e49ab6b165bfe368969e5..7233c9ea28cdb278575e9d067663c648c6835d46 100644
+--- a/apps/web/src/lib/composerDraftImageStorage.ts
++++ b/apps/web/src/lib/composerDraftImageStorage.ts
+@@ -1 +1,2 @@
++import { emptyDataUrl } from "./keptPictures";
+ import type { StateStorage } from "./storage";
+@@ -33,3 +34,5 @@ export function createComposerDraftImageStorage(storage: StateStorage) {
+         if (!Array.isArray(draft?.attachments)) continue;
+-        const mutable = draft as { attachments: Array<{ dataUrl?: unknown } | null> };
++        const mutable = draft as {
++          attachments: Array<{ dataUrl?: unknown; mimeType?: unknown } | null>;
++        };
+         mutable.attachments = mutable.attachments.filter((attachment) => {
+@@ -40,3 +43,9 @@ export function createComposerDraftImageStorage(storage: StateStorage) {
+           const dataUrl = images.get(key) ?? saved.get(key) ?? storage.getItem(key);
+-          if (typeof dataUrl !== "string") return false;
++          if (typeof dataUrl !== "string") {
++            // Another tab replaced the entry, or had no room for it. Dropped here, the next save would
++            // drop the picture for good; its record finds the bytes that stand in the database.
++            if (typeof attachment.mimeType !== "string") return false;
++            attachment.dataUrl = emptyDataUrl(attachment.mimeType);
++            return true;
++          }
+           images.set(key, dataUrl);
+diff --git a/apps/web/src/lib/keptPictures.browser.test.tsx b/apps/web/src/lib/keptPictures.browser.test.tsx
+index 5df2c8aeeef7415cb89b380ceb40bd8cd6a33606..95ad6ba3780cc5a6fa6067258c7e2c0957c8b1d8 100644
+--- a/apps/web/src/lib/keptPictures.browser.test.tsx
++++ b/apps/web/src/lib/keptPictures.browser.test.tsx
+@@ -24,3 +24,3 @@ import {
+ import { snapshotComposerSend } from "~/components/ChatView.logic";
+-import { restoreComposerDraft } from "~/components/chat/chatViewSend";
++import { prepareTurnAttachments, restoreComposerDraft } from "~/components/chat/chatViewSend";
+ import { usePromptStashStore } from "~/promptStashStore";
+@@ -39,3 +39,3 @@ import { restoreWaitingMessages } from "../state/waitingMessages";
+ import { readFileAsDataUrl } from "./imageCompression";
+-import { keepPicture, pictureKey, readKeptPicture } from "./keptPictures";
++import { emptyDataUrl, keepPicture, pictureKey, readKeptPicture } from "./keptPictures";
+ import { forgetVoiceRecording, saveVoiceRecording } from "./voiceRecordingStore";
+@@ -190,2 +190,15 @@ it("brings pictures that do not fit into the saved draft back after a reload, an
+ 
++it("does not send a picture without its bytes to a server that takes no uploads", async () => {
++  const mimeType = "image/png";
++  const record = { id: "picture-no-bytes", name: "shot.png", mimeType, sizeBytes: 30_000 };
++  await expect(
++    prepareTurnAttachments({
++      environmentId: ENVIRONMENT_ID,
++      attachments: hydrateImagesFromPersisted([{ ...record, dataUrl: emptyDataUrl(mimeType) }]),
++      usesAttachmentUploads: false,
++      draftTarget: scopeThreadRef(ENVIRONMENT_ID, ThreadId.make("picture-no-bytes")),
++    }),
++  ).rejects.toThrow("'shot.png' failed to upload. Original file is no longer available");
++});
++
+ it("sends nothing without a picture whose bytes are gone, until the person removes it", async () => {
+@@ -329,2 +342,19 @@ it("brings an edited picture back that does not fit either", async () => {
+ 
++it("keeps a picture whose entry another tab has replaced, and finds its bytes again", async () => {
++  const { ref, store, draft, reload } = await savedPicture("picture-entry-gone", true);
++  const [image] = draft().images;
++  const before = await digest(image!.file);
++  // As a message does that is written down without the bytes of its pictures.
++  expect(await keepPicture(image!)).toBe(true);
++  const saved = localStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY)!;
++  const elsewhere = saved.replace(/draft-image:v1:[\w-]+/, "draft-image:v1:gone");
++  expect(elsewhere).not.toBe(saved);
++  localStorage.setItem(COMPOSER_DRAFT_STORAGE_KEY, elsewhere);
++  await useComposerDraftStore.persist.rehydrate();
++  store.setPrompt(ref, "first text and more");
++  await reload();
++  expect(draft().prompt).toBe("first text and more");
++  await eventually(async () => expect(await digest(draft().images[0]!.file)).toBe(before));
++});
++
+ it("leaves a newer text of another tab alone when it only reads a picture back", async () => {

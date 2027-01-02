@@ -1,0 +1,261 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 11:47:46 +0000
+Subject: [PATCH] mobile: a message sent late follows its thread's settings
+
+Intent: a message the phone sends late (or right after reconnecting) carries a model and a permission only when the person picked them on the phone for it. Without a pick the phone names no model and changes no permission, so the thread keeps the account and the permission another device gave it meanwhile. A permission pick goes out with its message and is then taken off the draft.
+
+Kind: temporary. Goes when upstream's phone stops storing the thread's last known model and permission with every queued message.
+
+Upstream: none known.
+
+Check: the tests in picked-for-message.test.ts, 'stores a message's model and permission only when the person picked them' in thread-task-permissions.test.ts, and 'settings of a message sent late' in threadOutboxDelivery.permissions.test.ts (apps/mobile/src/state).
+Fork-Patch: late-message-follows-thread.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/mobile/src/state/picked-for-message.test.ts b/apps/mobile/src/state/picked-for-message.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..5b9bd41f496bc2baa7867ee48b66916de98fcc37
+--- /dev/null
++++ b/apps/mobile/src/state/picked-for-message.test.ts
+@@ -0,0 +1,25 @@
++import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
++import { describe, expect, it } from "vite-plus/test";
++
++import { namedModel, pickedForMessage } from "./picked-for-message";
++
++const own = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
++const other = { instanceId: ProviderInstanceId.make("claude_work"), model: "claude-opus-5-5" };
++
++describe("what a queued message says about its thread's settings", () => {
++  it("carries a pick, a stand-in for an unusable model, and otherwise nothing", () => {
++    expect(pickedForMessage({}, { modelSelection: own }, own)).toEqual({});
++    expect(pickedForMessage({ modelSelection: other }, { modelSelection: own }, other)).toEqual({
++      modelSelection: other,
++    });
++    expect(pickedForMessage({ runtimeMode: "auto" }, { modelSelection: own }, own)).toEqual({
++      runtimeMode: "auto",
++    });
++    expect(pickedForMessage({}, { modelSelection: own }, other)).toEqual({ modelSelection: other });
++  });
++
++  it("names a model to the server only when the message carries one", () => {
++    expect(namedModel({}, own)).toEqual({});
++    expect(namedModel({ modelSelection: own }, other)).toEqual({ modelSelection: other });
++  });
++});
+diff --git a/apps/mobile/src/state/picked-for-message.ts b/apps/mobile/src/state/picked-for-message.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..60583b2860601207c42052cf6fc7bfb921ccc323
+--- /dev/null
++++ b/apps/mobile/src/state/picked-for-message.ts
+@@ -0,0 +1,30 @@
++import type { ModelSelection } from "@t3tools/contracts/modelSelection";
++import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
++
++interface Picks {
++  readonly modelSelection?: ModelSelection;
++  readonly runtimeMode?: RuntimeMode;
++}
++
++/**
++ * The settings a queued message carries: only what the person picked on this phone, or a stand-in
++ * for a thread whose own model cannot run. The phone's copy of the thread may be hours old by the
++ * time the message leaves, and would undo what another device chose since.
++ */
++export function pickedForMessage(
++  picks: Picks,
++  thread: { readonly modelSelection: ModelSelection },
++  modelSelection: ModelSelection,
++): Picks {
++  return {
++    ...(picks.modelSelection !== undefined || modelSelection !== thread.modelSelection
++      ? { modelSelection }
++      : {}),
++    ...(picks.runtimeMode !== undefined ? { runtimeMode: picks.runtimeMode } : {}),
++  };
++}
++
++/** Names a model to the server only for a pick; without one the server keeps the thread's own. */
++export function namedModel(message: Picks, modelSelection: ModelSelection): Picks {
++  return message.modelSelection === undefined ? {} : { modelSelection };
++}
+diff --git a/apps/mobile/src/state/spent-permission-pick.ts b/apps/mobile/src/state/spent-permission-pick.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..09cf35a849c236639850af02d34090598a5c9ecd
+--- /dev/null
++++ b/apps/mobile/src/state/spent-permission-pick.ts
+@@ -0,0 +1,21 @@
++import { scopedThreadKey } from "../lib/scopedEntities";
++import type { QueuedThreadMessage } from "./thread-outbox-model";
++import {
++  getComposerDraftSnapshot,
++  updateComposerDraftSettings,
++  waitForComposerDraftsLoaded,
++} from "./use-composer-drafts";
++
++/** A permission picked for one message goes out with it; later ones follow the thread again. */
++export async function releaseSpentPermissionPick(message: QueuedThreadMessage): Promise<void> {
++  if (message.runtimeMode === undefined) return;
++  try {
++    await waitForComposerDraftsLoaded();
++  } catch {
++    // The server has the message; drafts that cannot be read must not send it a second time.
++    return;
++  }
++  const draftKey = scopedThreadKey(message.environmentId, message.threadId);
++  if (getComposerDraftSnapshot(draftKey).runtimeMode !== message.runtimeMode) return;
++  updateComposerDraftSettings(draftKey, { runtimeMode: undefined });
++}
+diff --git a/apps/mobile/src/state/thread-task-permissions.test.ts b/apps/mobile/src/state/thread-task-permissions.test.ts
+index 72461cd846636c74c041f02f75a0f1167b8c09ec..7304569cf0f572f6eb7dcc9202b290cc5dc920c4 100644
+--- a/apps/mobile/src/state/thread-task-permissions.test.ts
++++ b/apps/mobile/src/state/thread-task-permissions.test.ts
+@@ -43,3 +43,3 @@ const state = vi.hoisted(() => ({
+   pendingRequests: { approvals: [], userInputs: [] } as PendingThreadRequests,
+-  enqueue: vi.fn(async () => undefined),
++  enqueue: vi.fn(async (_message: object) => undefined),
+   editQueuedRun: vi.fn(),
+@@ -628,2 +628,18 @@ describe("mobile task permissions", () => {
+ 
++  it("stores a message's model and permission only when the person picked them", async () => {
++    state.grantedEnvironments.add("secondary");
++    expect(await useThreadComposerState(NO_SIDE_CHATS).onSendMessage()).toBe("message");
++    const unpicked = state.enqueue.mock.lastCall?.[0];
++    expect(unpicked).not.toHaveProperty("modelSelection");
++    expect(unpicked).not.toHaveProperty("runtimeMode");
++
++    const picks = {
++      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.6-sol" },
++      runtimeMode: "approval-required" as const,
++    };
++    Object.assign(state.draft, { text: "With picks", ...picks });
++    expect(await useThreadComposerState(NO_SIDE_CHATS).onSendMessage()).toBe("message");
++    expect(state.enqueue.mock.lastCall?.[0]).toMatchObject(picks);
++  });
++
+   it("queues a goal command with the thread's settings and leaves the draft alone", async () => {
+@@ -644,6 +660,7 @@ describe("mobile task permissions", () => {
+         attachments: [],
+-        modelSelection: state.thread.modelSelection,
+-        runtimeMode: state.thread.runtimeMode,
+       }),
+     );
++    const queued = state.enqueue.mock.lastCall?.[0];
++    expect(queued).not.toHaveProperty("modelSelection");
++    expect(queued).not.toHaveProperty("runtimeMode");
+     expect(state.clearDraft).not.toHaveBeenCalled();
+diff --git a/apps/mobile/src/state/threadOutboxDelivery.permissions.test.ts b/apps/mobile/src/state/threadOutboxDelivery.permissions.test.ts
+index e3a033ad3237e7d6461a081625bd4ca4e7f2c8b8..fd7bf213833e8278e5a321f2cd97e6c1b4eb502c 100644
+--- a/apps/mobile/src/state/threadOutboxDelivery.permissions.test.ts
++++ b/apps/mobile/src/state/threadOutboxDelivery.permissions.test.ts
+@@ -20,2 +20,3 @@ const state = vi.hoisted(() => ({
+   draftText: "Keep this draft separate",
++  draftSettings: {} as Record<string, unknown>,
+   cleanups: [] as Array<() => void>,
+@@ -181,3 +182,7 @@ vi.mock("./use-composer-drafts", async () => {
+     flushComposerDrafts: vi.fn(async () => {}),
+-    getComposerDraftSnapshot: vi.fn(() => ({ text: state.draftText, attachments: [] })),
++    getComposerDraftSnapshot: vi.fn(() => ({
++      text: state.draftText,
++      attachments: [],
++      ...state.draftSettings,
++    })),
+     mergeComposerDraftContent: vi.fn(async (_key: string, input: { text: string }) => {
+@@ -189,3 +194,5 @@ vi.mock("./use-composer-drafts", async () => {
+     undoComposerDraftMerge: vi.fn(),
+-    updateComposerDraftSettings: vi.fn(),
++    updateComposerDraftSettings: vi.fn((_key: string, settings: object) => {
++      Object.assign(state.draftSettings, settings);
++    }),
+     waitForComposerDraftsLoaded: vi.fn(),
+@@ -283,2 +290,3 @@ beforeEach(() => {
+   state.draftText = "Keep this draft separate";
++  state.draftSettings = {};
+   state.config.shellThreadFamilies = false;
+@@ -575,2 +583,42 @@ describe("queued task launches", () => {
+ 
++describe("settings of a message sent late", () => {
++  const picked = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.6-sol" };
++
++  it("names no model and changes no permission when the person picked none", async () => {
++    setOperateGrant("secondary", true);
++    await state.manager.enqueue(message({ compactBeforeSend: true }));
++    await runDrain();
++    expect(state.start).toHaveBeenCalledTimes(2);
++    for (const [call] of state.start.mock.calls) {
++      expect(call.input).not.toHaveProperty("modelSelection");
++    }
++    expect(state.runtime).not.toHaveBeenCalled();
++    expect(remaining()).toEqual([]);
++  });
++
++  it("delivers the model and permission picked for the message, then lets the permission go", async () => {
++    setOperateGrant("secondary", true);
++    state.draftSettings = { runtimeMode: "approval-required" };
++    await state.manager.enqueue(
++      message({ modelSelection: picked, runtimeMode: "approval-required" }),
++    );
++    await runDrain();
++    expect(state.runtime).toHaveBeenCalledExactlyOnceWith(
++      expect.objectContaining({
++        input: expect.objectContaining({ runtimeMode: "approval-required" }),
++      }),
++    );
++    expect(state.start.mock.calls[0]?.[0].input.modelSelection).toMatchObject(picked);
++    expect(state.draftSettings.runtimeMode).toBeUndefined();
++  });
++
++  it("keeps a permission picked for the next message while this one was on its way", async () => {
++    setOperateGrant("secondary", true);
++    state.draftSettings = { runtimeMode: "auto" };
++    await state.manager.enqueue(message({ runtimeMode: "approval-required" }));
++    await runDrain();
++    expect(state.draftSettings.runtimeMode).toBe("auto");
++  });
++});
++
+ describe("compaction before a queued send", () => {
+diff --git a/apps/mobile/src/state/threadOutboxDelivery.ts b/apps/mobile/src/state/threadOutboxDelivery.ts
+index 0b0d2ec98d0232b239ba0867a3cb42594739c1c8..c4b81da9138963318a42cf935202b4eae4bd7e68 100644
+--- a/apps/mobile/src/state/threadOutboxDelivery.ts
++++ b/apps/mobile/src/state/threadOutboxDelivery.ts
+@@ -55,2 +55,4 @@ import { appAtomRegistry } from "./atom-registry";
+ import { restoredNewTaskDraftKey } from "./new-task-draft-key";
++import { namedModel } from "./picked-for-message";
++import { releaseSpentPermissionPick } from "./spent-permission-pick";
+ import {
+@@ -1045,3 +1047,3 @@ export function createThreadOutboxDelivery(): {
+           },
+-          modelSelection: sendSettings.modelSelection,
++          ...namedModel(queuedMessage, sendSettings.modelSelection),
+           runtimeMode: sendSettings.runtimeMode,
+@@ -1090,3 +1092,3 @@ export function createThreadOutboxDelivery(): {
+         },
+-        modelSelection: sendSettings.modelSelection,
++        ...namedModel(queuedMessage, sendSettings.modelSelection),
+         titleSeed: deriveThreadTitleSeed(
+@@ -1115,2 +1117,3 @@ export function createThreadOutboxDelivery(): {
+     }
++    yield* Effect.promise(() => releaseSpentPermissionPick(queuedMessage));
+     acknowledgedExistingThreadMessageIds.add(persistedMessage.messageId);
+diff --git a/apps/mobile/src/state/use-thread-composer-state.ts b/apps/mobile/src/state/use-thread-composer-state.ts
+index 37bb9b7879592bb243d2260d6ec5a2a7fb599ed5..193f02e86fb026379f12b49d620e66bf3832a6db 100644
+--- a/apps/mobile/src/state/use-thread-composer-state.ts
++++ b/apps/mobile/src/state/use-thread-composer-state.ts
+@@ -88,2 +88,3 @@ import { selectPendingAcknowledgedMessages } from "../features/threads/pending-t
+ import { threadAllowsProviderSwitch } from "./thread-provider-switching";
++import { pickedForMessage } from "./picked-for-message";
+ import { appAtomRegistry } from "./atom-registry";
+@@ -1006,4 +1007,3 @@ export function useThreadComposerState(input: {
+       context: draft.context,
+-      modelSelection,
+-      runtimeMode: draft.runtimeMode ?? thread.runtimeMode,
++      ...pickedForMessage(draft, thread, modelSelection),
+       interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+@@ -1115,4 +1115,3 @@ export function useThreadComposerState(input: {
+       attachments: [],
+-      modelSelection,
+-      runtimeMode: thread.runtimeMode,
++      ...pickedForMessage({}, thread, modelSelection),
+       interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,

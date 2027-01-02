@@ -1,0 +1,260 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 14:42:36 +0000
+Subject: [PATCH] web: an edit in a file with mixed line endings changes only
+ the edited lines
+
+Intent: in a file that mixes line endings, one typed letter gave every line the ending of the first one: half a second later 40 of 50 lines were changed, nothing said so, and Git showed the whole file as rewritten. The editor can keep only one kind of ending. Now each line gets its own ending back before the text is saved: an unchanged line keeps the one it had, a changed line that of the line it replaces, and a new or pasted line that of the line before it. An empty line after a lone CR stays a line of its own. Undo and redo give the same bytes for the same text. A file with one kind of ending is saved as before.
+
+Not covered: a workflow's definition in the workflow editor, which has a Save button of its own; and a change of more than 2,000 lines at once that also adds or removes lines, where the lines in between can get their neighbour's ending.
+
+Kind: temporary. Goes when upstream's editor keeps mixed line endings.
+
+Upstream: none known.
+
+Check: apps/web/src/components/files/mixedLineEndings.test.ts, and 'changes only the edited lines of a file with mixed line endings' in FilePreviewPanel.browser.test.tsx.
+
+Fork-Patch: mixed-endings-stay.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/components/files/FilePreviewPanel.browser.test.tsx b/apps/web/src/components/files/FilePreviewPanel.browser.test.tsx
+index 0400f0d7794f900c8fd6f9992e84813ef5626c54..1a379a8b5a79b9e8f24a3c820f825ef0866ac3b4 100644
+--- a/apps/web/src/components/files/FilePreviewPanel.browser.test.tsx
++++ b/apps/web/src/components/files/FilePreviewPanel.browser.test.tsx
+@@ -560,2 +560,39 @@ describe("source file focus", () => {
+ 
++  it("changes only the edited lines of a file with mixed line endings", async () => {
++    using _settings = setup();
++    await preloadHighlighter({ themes: Object.values(DEFAULT_THEMES), langs: ["typescript"] });
++    const loaded = "const a = 1;\nconst b = 2;\r\nconst c = 3;\nconst d = 4;\r\n";
++    state.file = {
++      relativePath: "server.ts",
++      contents: loaded,
++      byteLength: loaded.length,
++      truncated: false,
++    };
++    const editor = () =>
++      [...document.querySelectorAll("*")]
++        .map((element) => element.shadowRoot?.querySelector<HTMLElement>("[data-content]"))
++        .find((content) => content != null);
++    const mac = isMacPlatform(navigator.platform);
++    const undo = mac ? "{Meta>}z{/Meta}" : "{Control>}z{/Control}";
++
++    await using _screen = await render(filePreview("server.ts"));
++    await vi.waitFor(() => expect(editor()?.getAttribute("contenteditable")).toBe("true"));
++    await userEvent.click(editor()!);
++    await userEvent.keyboard(mac ? "{Meta>}{ArrowUp}{/Meta}" : "{Control>}{Home}{/Control}");
++    await userEvent.keyboard("x");
++    await vi.waitFor(() => expect(state.optimistic?.contents).toBe(`x${loaded}`));
++
++    // A line of its own after the second one, which ends with CRLF, and back again.
++    await userEvent.keyboard("{ArrowDown}{End}{Enter}y");
++    await vi.waitFor(() =>
++      expect(state.optimistic?.contents).toBe(
++        "xconst a = 1;\nconst b = 2;\r\ny\r\nconst c = 3;\nconst d = 4;\r\n",
++      ),
++    );
++    for (let step = 0; step < 6 && state.optimistic?.contents !== loaded; step += 1) {
++      await userEvent.keyboard(undo);
++    }
++    await vi.waitFor(() => expect(state.optimistic?.contents).toBe(loaded));
++  });
++
+   it("drops a comment draft whose line a reload from disk removed, so lines can be commented again", async () => {
+diff --git a/apps/web/src/components/files/FilePreviewPanel.tsx b/apps/web/src/components/files/FilePreviewPanel.tsx
+index f909fbbd1e020820ebf80824e3f85e771be1afcf..6924c30288ab0c8b0d34171a3b2702cfb20f15e5 100644
+--- a/apps/web/src/components/files/FilePreviewPanel.tsx
++++ b/apps/web/src/components/files/FilePreviewPanel.tsx
+@@ -52,2 +52,3 @@ import { EditProvider, File, Virtualizer } from "@pierre/diffs/react";
+ import { DiffWorkerPoolProvider } from "../DiffWorkerPoolProvider";
++import { keepLineEndings } from "./mixedLineEndings";
+ import { useEditableAfterHighlight } from "./useEditableAfterHighlight";
+@@ -1354,3 +1355,5 @@ function EditableFileSurface({
+     }
+-    const nextContents = atBaseline ? externalFile.contents : file.contents;
++    const nextContents = atBaseline
++      ? externalFile.contents
++      : keepLineEndings(externalFile.contents, file.contents);
+     if (nextContents === getProjectFileContents(environmentId, cwd, relativePath)) return;
+diff --git a/apps/web/src/components/files/mixedLineEndings.test.ts b/apps/web/src/components/files/mixedLineEndings.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..8d84346790eb568c7deada4be1f74eae5f1beeec
+--- /dev/null
++++ b/apps/web/src/components/files/mixedLineEndings.test.ts
+@@ -0,0 +1,70 @@
++import { uniformLineEndings } from "@pierre/diffs";
++import { describe, expect, it } from "vite-plus/test";
++
++import { keepLineEndings } from "./mixedLineEndings";
++
++/** What the page saves after `edit`, which sees the text as the editor hands it out. */
++const save = (loaded: string, edit: (text: string) => string) =>
++  keepLineEndings(loaded, edit(uniformLineEndings(loaded)));
++
++describe("keepLineEndings", () => {
++  it.each([
++    ["LF first", "one\ntwo\r\nthree\r\nfour\n"],
++    ["CRLF first", "one\r\ntwo\nthree\r\nfour\n"],
++    ["CR alone among LF", "one\ntwo\rthree\nfour\n"],
++    ["no newline at the end", "one\r\ntwo\nthree\r\nfour"],
++    ["empty lines", "one\r\n\n\r\ntwo\nthree\n\r\nfour\r\n"],
++  ])("changes one line's text and no ending: %s", (_name, loaded) => {
++    expect(save(loaded, (text) => text)).toBe(loaded);
++    expect(save(loaded, (text) => text.replace("two", "twoX"))).toBe(loaded.replace("two", "twoX"));
++    expect(save(loaded, (text) => `X${text}`)).toBe(`X${loaded}`);
++    expect(save(loaded, (text) => `${text}X`)).toBe(`${loaded}X`);
++    // Two places at once, with untouched lines between them.
++    expect(save(loaded, (text) => text.replace("one", "1").replace("four", "4"))).toBe(
++      loaded.replace("one", "1").replace("four", "4"),
++    );
++  });
++
++  it("leaves a file with one kind of ending to the editor", () => {
++    expect(keepLineEndings("a\r\nb\r\n", "a\r\nb\r\nc\r\n")).toBe("a\r\nb\r\nc\r\n");
++    expect(keepLineEndings("a\nb", "a\nb\r\nc")).toBe("a\nb\r\nc");
++  });
++
++  it("gives pasted lines the ending of the line before them", () => {
++    const loaded = "one\ntwo\r\nthree\nfour\r\n";
++    expect(save(loaded, (text) => text.replace("two\n", "two\nnew 1\nnew 2\n"))).toBe(
++      "one\ntwo\r\nnew 1\r\nnew 2\r\nthree\nfour\r\n",
++    );
++    expect(save("one\r\ntwo\nlast", (text) => `${text}\r\nnew`)).toBe("one\r\ntwo\nlast\nnew");
++  });
++
++  it("keeps a changed line's ending when a line is added after it", () => {
++    expect(save("one\r\ntwo\nthree\r\n", (text) => text.replace("two", "2\r\nnew"))).toBe(
++      "one\r\n2\nnew\nthree\r\n",
++    );
++  });
++
++  it("keeps an empty line after a lone CR", () => {
++    const saved = save("one\ntwo\rthree\nfour\n", (text) => text.replace("three", ""));
++    expect(saved).toBe("one\ntwo\r\r\nfour\n");
++    expect(uniformLineEndings(saved)).toBe("one\ntwo\n\nfour\n");
++  });
++
++  it("keeps the break that is left when lines are joined, split or deleted", () => {
++    const loaded = "one\r\ntwo\nthree\r\nfour\n";
++    expect(save(loaded, (text) => text.replace("one\r\ntwo", "onetwo"))).toBe(
++      "onetwo\nthree\r\nfour\n",
++    );
++    expect(save(loaded, (text) => text.replace("three", "th\r\nree"))).toBe(
++      "one\r\ntwo\nth\r\nree\r\nfour\n",
++    );
++    expect(save(loaded, (text) => text.replace("two\r\nthree\r\n", ""))).toBe("one\r\nfour\n");
++  });
++
++  it("matches a change of very many lines by place", () => {
++    const loaded = Array.from({ length: 5_000 }, (_, line) => `${line}${line % 3 ? "\n" : "\r\n"}`);
++    expect(save(loaded.join(""), (text) => text.replace(/^(?=\d)/gm, "x"))).toBe(
++      loaded.map((line) => `x${line}`).join(""),
++    );
++  });
++});
+diff --git a/apps/web/src/components/files/mixedLineEndings.ts b/apps/web/src/components/files/mixedLineEndings.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..9a2d85d114105579378a2b60008321eb1d8fcaa9
+--- /dev/null
++++ b/apps/web/src/components/files/mixedLineEndings.ts
+@@ -0,0 +1,100 @@
++import { uniformLineEndings } from "@pierre/diffs";
++import { diffArrays } from "diff";
++
++/** Past this many changed lines the changed part is matched by place, which takes no time. */
++const MAX_EDIT_LENGTH = 2_000;
++
++/** Each line's text and the ending after it, which is empty for the last line. */
++function linesOf(text: string) {
++  const texts: string[] = [];
++  const endings: string[] = [];
++  let start = 0;
++  for (const match of text.matchAll(/\r\n|\r|\n/g)) {
++    texts.push(text.slice(start, match.index));
++    endings.push(match[0]);
++    start = match.index + match[0].length;
++  }
++  texts.push(text.slice(start));
++  endings.push("");
++  return { texts, endings };
++}
++
++/**
++ * The editor gives every line the ending of the first one. For a file that mixes them this puts
++ * the endings of `loaded` back: an unchanged line keeps its own, a changed line that of the line
++ * it replaces, and a new line takes the ending of the line before it.
++ */
++export function keepLineEndings(loaded: string, edited: string): string {
++  if (uniformLineEndings(loaded) === loaded) return edited;
++  const before = linesOf(loaded);
++  const after = linesOf(edited);
++  const kept: Array<string | undefined> = [];
++
++  const shorter = Math.min(before.texts.length, after.texts.length);
++  let head = 0;
++  while (head < shorter && before.texts[head] === after.texts[head]) {
++    kept[head] = before.endings[head];
++    head += 1;
++  }
++  let beforeEnd = before.texts.length;
++  let afterEnd = after.texts.length;
++  while (
++    beforeEnd > head &&
++    afterEnd > head &&
++    before.texts[beforeEnd - 1] === after.texts[afterEnd - 1]
++  ) {
++    beforeEnd -= 1;
++    afterEnd -= 1;
++    kept[afterEnd] = before.endings[beforeEnd];
++  }
++
++  // Of more lines than before the last ones are new, which take the ending before them. Of fewer
++  // lines the last ones are left, so that joined lines keep the break after them.
++  const replaceLines = (removed: number, added: number, beforeAt: number, afterAt: number) => {
++    const replaced = Math.min(removed, added);
++    for (let line = 0; line < replaced; line += 1) {
++      kept[afterAt - added + line] = before.endings[beforeAt - replaced + line];
++    }
++  };
++  const changes = diffArrays(
++    before.texts.slice(head, beforeEnd),
++    after.texts.slice(head, afterEnd),
++    { maxEditLength: MAX_EDIT_LENGTH },
++  );
++  if (changes === undefined) {
++    replaceLines(beforeEnd - head, afterEnd - head, beforeEnd, afterEnd);
++  } else {
++    let beforeAt = head;
++    let afterAt = head;
++    let removed = 0;
++    let added = 0;
++    for (const change of changes) {
++      const count = change.value.length;
++      if (change.removed) removed += count;
++      else if (change.added) added += count;
++      else {
++        replaceLines(removed, added, beforeAt, afterAt);
++        removed = 0;
++        added = 0;
++        for (let line = 0; line < count; line += 1) {
++          kept[afterAt + line] = before.endings[beforeAt + line];
++        }
++      }
++      if (!change.added) beforeAt += count;
++      if (!change.removed) afterAt += count;
++    }
++    replaceLines(removed, added, beforeAt, afterAt);
++  }
++
++  let ending = before.endings[0]!;
++  let text = "";
++  for (const [line, content] of after.texts.entries()) {
++    if (line === after.texts.length - 1) return text + content;
++    // The old last line has no ending to give when lines were added after it.
++    ending = kept[line] || ending;
++    // An empty line's LF right after a lone CR would read as one break, and the line be gone.
++    const merges = content === "" && ending === "\n" && text.endsWith("\r");
++    text += content + (merges ? "\r\n" : ending);
++  }
++  return text;
++}

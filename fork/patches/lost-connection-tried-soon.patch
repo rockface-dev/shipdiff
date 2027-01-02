@@ -1,0 +1,479 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 04:26:23 -0600
+Subject: [PATCH] client-runtime, web: a lost connection is tried again soon on
+ a line that is fine
+
+Intent: after a few short breaks, or some minutes without a line, the page waited up to two minutes before its next try, although the line was fine again, and a sent message waited with it. The pause doubles with every loss up to 5 minutes and starts low only after 30 seconds of unbroken connection. For ten minutes after a connection that worked was lost, a pause is now at most 30 seconds, in the web, desktop and phone apps. The ten minutes count from the first loss, so a host that drops every session, or a computer that stays off, is then asked as rarely as before; a host that answers with "too many requests" keeps the long pauses, whether the relay says so or the host or its tunnel itself. For that, the connection now keeps the status of an answer that the host did not explain, so the connection details show it as "HTTP status" too. In the web and desktop app, Enter in the message field without a connection also makes the next try at once when it is more than two seconds away, also while an earlier message still waits. It leaves a running try alone; tapping Enter tries again, as "Retry now" does.
+
+Kind: temporary. Goes when upstream retries soon after several short breaks too; its #64147 does so only for a connection that had held for 30 seconds.
+
+Upstream: #64147; #46842, in part.
+
+Check: packages/client-runtime/src/connection/lostConnection.test.ts and apps/web/src/connection/hurryReconnect.browser.test.tsx.
+Fork-Patch: lost-connection-tried-soon.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/components/chat/useComposerSend.ts b/apps/web/src/components/chat/useComposerSend.ts
+index e9196e913754077db0e8ee344f17f619d014ea8e..a224e67e23b0ee73a2046bfa10e3a23a72f1a17d 100644
+--- a/apps/web/src/components/chat/useComposerSend.ts
++++ b/apps/web/src/components/chat/useComposerSend.ts
+@@ -146,4 +146,5 @@ import {
+   startAttachmentUpload,
+ } from "../../lib/attachmentUploadQueue";
++import { hurryReconnect } from "../../connection/hurryReconnect";
+ import { appAtomRegistry } from "../../rpc/atomRegistry";
+ import {
+@@ -612,4 +613,5 @@ export function useComposerSend(input: ComposerSendInput) {
+       return;
+     }
++    if (activeEnvironmentUnavailable) hurryReconnect(environmentId);
+     if ((isSendBusy && !sendQueuesBehindSetup) || sendInFlightRef.current) {
+       if (directAnnotation) {
+diff --git a/apps/web/src/connection/hurryReconnect.browser.test.tsx b/apps/web/src/connection/hurryReconnect.browser.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..bb4640bff9cbb6e3b4a4bb96a88fc52b48a56044
+--- /dev/null
++++ b/apps/web/src/connection/hurryReconnect.browser.test.tsx
+@@ -0,0 +1,137 @@
++import type { ConnectionAttemptError } from "@t3tools/client-runtime/connection";
++import { ConnectionTransientError } from "@t3tools/client-runtime/connection";
++import type * as Context from "effect/Context";
++import * as Deferred from "effect/Deferred";
++import * as Effect from "effect/Effect";
++import * as Option from "effect/Option";
++import * as AsyncResult from "effect/reactivity/AsyncResult";
++import { expect, it, vi } from "vite-plus/test";
++import { cdp, page, userEvent } from "vite-plus/test/browser";
++
++// Loads the lazy chat route before the test's own time starts.
++import "~/components/ChatView";
++import { appAtomRegistry } from "~/rpc/atomRegistry";
++import {
++  ENVIRONMENT_ID,
++  dispatchedCommands,
++  fakeDriver,
++  installFakeEnvironment,
++  threadWithHistory,
++  type FakeDriver,
++} from "../../test/fakeEnvironment";
++import { openApp } from "../../test/openApp";
++import { environmentCatalog } from "./catalog";
++
++// The socket is the only fake layer, as in upstream's own tests of the whole app.
++// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- the fake environment is reached only so.
++vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (importOriginal) => {
++  const [actual, { fakeDriver }, Layer] = await Promise.all([
++    importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
++    import("../../test/fakeEnvironment"),
++    import("effect/Layer"),
++  ]);
++  return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
++});
++
++/** The line to the fake environment. */
++const line = (() => {
++  const gone = new ConnectionTransientError({ reason: "transport", detail: "The line is gone." });
++  const connect = fakeDriver.connect;
++  let cut = Deferred.makeUnsafe<never, ConnectionAttemptError>();
++  let whole = true;
++  let tries = 0;
++  vi.spyOn(fakeDriver, "connect").mockImplementation((entry) =>
++    Effect.suspend(() => {
++      tries += 1;
++      if (!whole) return Effect.fail(gone);
++      cut = Deferred.makeUnsafe();
++      const closed = Deferred.await(cut);
++      return connect(entry).pipe(
++        Effect.map((lease) => ({ ...lease, session: { ...lease.session, closed } })),
++      );
++    }),
++  );
++  return {
++    tries: () => tries,
++    cut: () => {
++      whole = false;
++      Deferred.doneUnsafe(cut, Effect.fail(gone));
++    },
++    mend: () => {
++      whole = true;
++    },
++  };
++})();
++
++const editor = page.getByTestId("composer-editor");
++const sentMessages = () => dispatchedCommands().filter(({ type }) => type === "message.dispatch");
++const stateAtom = environmentCatalog.stateAtom(ENVIRONMENT_ID);
++
++async function type(text: string) {
++  await userEvent.click(editor);
++  await cdp().send("Input.insertText", { text });
++  await expect.element(editor).toHaveTextContent(text);
++}
++
++const phase = () => Option.getOrThrow(AsyncResult.value(appAtomRegistry.get(stateAtom))).phase;
++
++/** Cuts the line and resolves in the wait after two failed tries, which is 4 to 8 seconds long. */
++async function cutUntilLongWait() {
++  const before = line.tries();
++  line.cut();
++  await vi.waitFor(
++    () => {
++      expect(line.tries()).toBe(before + 2);
++      expect(phase()).toBe("backoff");
++    },
++    { timeout: 8_000 },
++  );
++}
++
++async function openThread(name: string) {
++  const thread = threadWithHistory(name, 0);
++  const stack = new AsyncDisposableStack();
++  stack.use(
++    installFakeEnvironment([thread], {
++      acceptCommands: true,
++      holdCommand: ({ type }) => type === "message.dispatch",
++    }),
++  );
++  stack.defer(line.mend);
++  stack.use(await openApp(`/${ENVIRONMENT_ID}/${thread.id}`));
++  await expect.element(page.getByText(thread.title, { exact: true }).first()).toBeVisible();
++  await type("say it again");
++  return stack;
++}
++
++it("tries a lost connection at once when a person presses Enter", async () => {
++  await using _app = await openThread("line-hurries");
++  await cutUntilLongWait();
++  line.mend();
++  await userEvent.keyboard("{Enter}");
++  await vi.waitFor(() => expect(phase()).toBe("connected"), { timeout: 3_000 });
++  await expect.element(editor).toHaveTextContent("say it again");
++  expect(sentMessages()).toEqual([]);
++});
++
++it("does so too while an earlier message still waits for the line", async () => {
++  await using _app = await openThread("line-was-sending");
++  await userEvent.keyboard("{Enter}");
++  await vi.waitFor(() => expect(sentMessages()).toHaveLength(1));
++  await expect.element(editor).toHaveTextContent("");
++  await cutUntilLongWait();
++  await type("and this one");
++  line.mend();
++  await userEvent.keyboard("{Enter}");
++  await vi.waitFor(() => expect(phase()).toBe("connected"), { timeout: 2_000 });
++  await expect.element(editor).toHaveTextContent("and this one");
++});
++
++it("asks a computer that is off a few times when Enter is tapped, not once per press", async () => {
++  await using _app = await openThread("line-stays-gone");
++  await cutUntilLongWait();
++  const before = line.tries();
++  for (let presses = 0; presses < 10; presses += 1) await userEvent.keyboard("{Enter}");
++  await vi.waitFor(() => expect(line.tries()).toBeGreaterThan(before));
++  expect(line.tries()).toBeLessThanOrEqual(before + 4);
++});
+diff --git a/apps/web/src/connection/hurryReconnect.ts b/apps/web/src/connection/hurryReconnect.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..6c7ce91e1eeda8f8137bb1fde28f5147384190f4
+--- /dev/null
++++ b/apps/web/src/connection/hurryReconnect.ts
+@@ -0,0 +1,24 @@
++import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
++import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
++import * as Option from "effect/Option";
++import * as AsyncResult from "effect/reactivity/AsyncResult";
++
++import { appAtomRegistry } from "../rpc/atomRegistry";
++import { environmentCatalog } from "./catalog";
++
++/**
++ * A shorter wait ends by itself soon enough. Each hurried try starts the waits low again, so this
++ * also keeps quick taps from asking a computer that is off once per press.
++ */
++const WORTH_HURRYING_MS = 2_000;
++
++/** Tries a lost connection now instead of at the end of its wait. A running attempt goes on. */
++export function hurryReconnect(environmentId: EnvironmentId): void {
++  const state = Option.getOrNull(
++    AsyncResult.value(appAtomRegistry.get(environmentCatalog.stateAtom(environmentId))),
++  );
++  if (state?.phase !== "backoff" || (state.retryAt ?? 0) - Date.now() <= WORTH_HURRYING_MS) return;
++  void runAtomCommand(appAtomRegistry, environmentCatalog.retryNow, environmentId, {
++    reportFailure: false,
++  });
++}
+diff --git a/packages/client-runtime/src/connection/errors.ts b/packages/client-runtime/src/connection/errors.ts
+index a7c52c8b6f8ee1e7c54aa38371f9d7358fef0907..dd74303c8713038c533b46070cb57daf80322f00 100644
+--- a/packages/client-runtime/src/connection/errors.ts
++++ b/packages/client-runtime/src/connection/errors.ts
+@@ -375,4 +375,5 @@ export function mapRemoteEnvironmentError(
+         hop: "server",
+         via,
++        ...("status" in error && { httpStatus: error.status }),
+       });
+   }
+diff --git a/packages/client-runtime/src/connection/lostConnection.test.ts b/packages/client-runtime/src/connection/lostConnection.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..393c80a4463aa25d101fa6902febc7104b162c32
+--- /dev/null
++++ b/packages/client-runtime/src/connection/lostConnection.test.ts
+@@ -0,0 +1,198 @@
++import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
++import { expect, it } from "@effect/vitest";
++import * as Clock from "effect/Clock";
++import * as Deferred from "effect/Deferred";
++import type * as Duration from "effect/Duration";
++import * as Effect from "effect/Effect";
++import * as Layer from "effect/Layer";
++import * as Option from "effect/Option";
++import * as Stream from "effect/Stream";
++import * as SubscriptionRef from "effect/SubscriptionRef";
++import * as TestClock from "effect/testing/TestClock";
++
++import { RemoteEnvironmentAuthUndeclaredStatusError } from "../rpc/http.ts";
++import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
++import * as Connectivity from "./connectivity.ts";
++import * as ConnectionDriver from "./driver.ts";
++import { mapRemoteEnvironmentError } from "./errors.ts";
++import {
++  type ConnectionAttemptError,
++  ConnectionTransientError,
++  RelayConnectionTarget,
++} from "./model.ts";
++import * as EnvironmentSupervisor from "./supervisor.ts";
++import * as ConnectionWakeups from "./wakeups.ts";
++
++const environmentId = EnvironmentId.make("environment-1");
++const target = new RelayConnectionTarget({ environmentId, label: "Host" });
++const LINE_GONE = new ConnectionTransientError({
++  reason: "transport",
++  detail: "The line is gone.",
++});
++const TOO_MANY = {
++  relay: new ConnectionTransientError({
++    reason: "relay-unavailable",
++    detail: "Too many requests.",
++    httpStatus: 429,
++  }),
++  // As the driver hands on what the host itself, or a tunnel before it, answered.
++  host: mapRemoteEnvironmentError(
++    new RemoteEnvironmentAuthUndeclaredStatusError({
++      status: 429,
++      requestUrl: "https://host.example.test/api/auth/websocket-ticket",
++    }),
++  ),
++};
++
++/** One client of one host, and a line between them that the test cuts and mends. */
++const makeLine = Effect.gen(function* () {
++  let refusal: ConnectionAttemptError | null = null;
++  let cut = yield* Deferred.make<never, ConnectionAttemptError>();
++  const tries: number[] = [];
++  const connect = Effect.gen(function* () {
++    tries.push(yield* Clock.currentTimeMillis);
++    if (refusal !== null) return yield* refusal;
++    cut = yield* Deferred.make<never, ConnectionAttemptError>();
++    return {
++      prepared: {
++        environmentId,
++        label: "Host",
++        httpBaseUrl: "https://host.example.test",
++        socketUrl: "wss://host.example.test/ws",
++        httpAuthorization: null,
++        target,
++      },
++      session: {
++        client: {} as WsRpcProtocolClient,
++        initialConfig: Effect.never,
++        subscribeServerConfig: () => Stream.never,
++        socketOpened: Effect.void,
++        ready: Effect.void,
++        probe: Effect.void,
++        inboundFrames: Effect.succeed(0),
++        awaitingReply: Effect.succeed(false),
++        closed: Deferred.await(cut),
++      },
++      refusedRouteIds: [],
++    };
++  });
++  const supervisor = yield* EnvironmentSupervisor.make(
++    { target, profile: Option.none(), enabled: true },
++    { initiallyDesired: true },
++  ).pipe(
++    Effect.provide(
++      Layer.mergeAll(
++        Layer.succeed(
++          Connectivity.Connectivity,
++          Connectivity.Connectivity.of({ status: Effect.succeed("online"), changes: Stream.never }),
++        ),
++        Layer.succeed(
++          ConnectionWakeups.ConnectionWakeups,
++          ConnectionWakeups.ConnectionWakeups.of({ changes: Stream.never }),
++        ),
++        Layer.succeed(
++          ConnectionDriver.ConnectionDriver,
++          ConnectionDriver.ConnectionDriver.of({
++            connect: () => connect,
++            preflight: () => Effect.succeed("silent"),
++            checkHost: () => Effect.succeed("unchecked"),
++          }),
++        ),
++      ),
++    ),
++  );
++  return {
++    refuseWith: (error: ConnectionAttemptError | null) => {
++      refusal = error;
++    },
++    cut: Effect.suspend(() => Deferred.fail(cut, LINE_GONE)),
++    connected: SubscriptionRef.get(supervisor.state).pipe(
++      Effect.map((state) => state.phase === "connected"),
++    ),
++    /** How often the host was asked while this much time went by. */
++    triesDuring: (duration: Duration.Input) =>
++      Effect.suspend(() => {
++        const before = tries.length;
++        return TestClock.adjust(duration).pipe(Effect.map(() => tries.length - before));
++      }),
++  };
++});
++
++const secondsUntilConnected = (line: Effect.Success<typeof makeLine>) =>
++  Effect.gen(function* () {
++    for (let seconds = 0; seconds < 600; seconds += 1) {
++      if (yield* line.connected) return seconds;
++      yield* TestClock.adjust("1 second");
++    }
++    return Infinity;
++  });
++
++it.effect("is back within half a minute after each of many short cuts of a good line", () =>
++  Effect.gen(function* () {
++    const line = yield* makeLine;
++    yield* TestClock.adjust("1 second");
++    const waits: number[] = [];
++    for (let cuts = 0; cuts < 9; cuts += 1) {
++      yield* TestClock.adjust("20 seconds");
++      yield* line.cut;
++      waits.push(yield* secondsUntilConnected(line));
++    }
++    expect(Math.max(...waits)).toBeLessThanOrEqual(30);
++  }),
++);
++
++it.effect("is back within half a minute after five minutes without a line", () =>
++  Effect.gen(function* () {
++    const line = yield* makeLine;
++    yield* TestClock.adjust("1 minute");
++    line.refuseWith(LINE_GONE);
++    yield* line.cut;
++    yield* TestClock.adjust("5 minutes");
++    line.refuseWith(null);
++    expect(yield* secondsUntilConnected(line)).toBeLessThanOrEqual(30);
++  }),
++);
++
++it.effect("asks a computer that stays off as rarely as before once ten minutes are over", () =>
++  Effect.gen(function* () {
++    const line = yield* makeLine;
++    yield* TestClock.adjust("1 minute");
++    line.refuseWith(LINE_GONE);
++    yield* line.cut;
++    expect(yield* line.triesDuring("10 minutes")).toBeLessThanOrEqual(45);
++    yield* TestClock.adjust("10 minutes");
++    // Every 150 to 300 seconds.
++    expect(yield* line.triesDuring("24 hours")).toBeLessThanOrEqual(576);
++  }),
++);
++
++it.effect("does not stay on short waits for a host that drops every session", () =>
++  Effect.gen(function* () {
++    const line = yield* makeLine;
++    let connectedFor = 0;
++    let lastHalfHour = 0;
++    for (let second = 0; second < 3_600; second += 1) {
++      const tries = yield* line.triesDuring("1 second");
++      if (second >= 1_800) lastHalfHour += tries;
++      connectedFor = (yield* line.connected) ? connectedFor + 1 : 0;
++      if (connectedFor < 20) continue;
++      // The first loss is mended within the same second, so the count starts again here.
++      connectedFor = 0;
++      yield* line.cut;
++    }
++    expect(lastHalfHour).toBeGreaterThan(0);
++    expect(lastHalfHour).toBeLessThanOrEqual(12);
++  }),
++);
++
++it.effect.each(["relay", "host"] as const)(
++  "keeps the long waits when the %s asks for fewer",
++  (from) =>
++    Effect.gen(function* () {
++      const line = yield* makeLine;
++      yield* TestClock.adjust("1 minute");
++      line.refuseWith(TOO_MANY[from]);
++      yield* line.cut;
++      expect(yield* line.triesDuring("10 minutes")).toBeLessThanOrEqual(12);
++    }),
++);
+diff --git a/packages/client-runtime/src/connection/supervisor.ts b/packages/client-runtime/src/connection/supervisor.ts
+index 276b27c757eedf414b49c898afbfab0ad69d723f..3446fc5d3d4710a1f86d00f516a416519b81cef5 100644
+--- a/packages/client-runtime/src/connection/supervisor.ts
++++ b/packages/client-runtime/src/connection/supervisor.ts
+@@ -57,4 +57,8 @@ const RETRY_BASE_DELAY_MS = 1_000;
+ const LEARNED_ROUTE_SAVE_RETRY_DELAY_MS = 1_000;
+ const RETRY_MAX_DELAY_MS = 300_000;
++// A line that works again gives no sign. So for a while after a working connection was lost the
++// waits stay short, and a computer that stays off is then asked as rarely as any other.
++const LOST_CONNECTION_MAX_DELAY_MS = 30_000;
++const LOST_CONNECTION_FOR_MS = 600_000;
+ const SESSION_LOSS_RETRY_DELAY_MS = 250;
+ // Someone is approving this device on the host; check back soon rather than climbing the ladder.
+@@ -271,6 +275,6 @@ export interface EnvironmentSupervisorOptions {
+ }
+ 
+-function retryDelayMs(failureCount: number, random: number): number {
+-  const ceiling = Math.min(RETRY_MAX_DELAY_MS, RETRY_BASE_DELAY_MS * 2 ** (failureCount + 1));
++function retryDelayMs(failureCount: number, random: number, maxDelayMs: number): number {
++  const ceiling = Math.min(maxDelayMs, RETRY_BASE_DELAY_MS * 2 ** (failureCount + 1));
+   return Math.round(ceiling / 2 + (ceiling / 2) * random);
+ }
+@@ -2030,4 +2034,5 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
+     let retryAfterWake = false;
+     let approvalWaits = 0;
++    let lostConnectionUntil = 0;
+     let latestFailure: ConnectionAttemptError | null = null;
+     let pendingRetry = Option.none<PendingRetryTrace>();
+@@ -2126,4 +2131,8 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
+           resetRetryLadder();
+         }
++        // From the first loss only: a host that keeps dropping sessions must not stay on short waits.
++        if (failureCount === 0 || lostConnectionUntil === 0) {
++          lostConnectionUntil = (yield* Clock.currentTimeMillis) + LOST_CONNECTION_FOR_MS;
++        }
+       }
+       if (outcome._tag === "Interrupted") {
+@@ -2183,4 +2192,8 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
+         error.httpStatus === undefined &&
+         (error.reason === "network" || error.reason === "transport" || error.reason === "timeout");
++      const maxDelayMs =
++        error.httpStatus !== 429 && (yield* Clock.currentTimeMillis) < lostConnectionUntil
++          ? LOST_CONNECTION_MAX_DELAY_MS
++          : RETRY_MAX_DELAY_MS;
+       const delayMs = awaitingApproval
+         ? APPROVAL_PENDING_RETRY_DELAY_MS
+@@ -2190,7 +2203,11 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
+             ? Math.max(
+                 APPROVAL_PENDING_RETRY_DELAY_MS,
+-                retryDelayMs(backoffFailures - 1, yield* Random.next),
++                retryDelayMs(backoffFailures - 1, yield* Random.next, maxDelayMs),
+               )
+-            : retryDelayMs(retryAfterWake ? 0 : backoffFailures - 1, yield* Random.next);
++            : retryDelayMs(
++                retryAfterWake ? 0 : backoffFailures - 1,
++                yield* Random.next,
++                maxDelayMs,
++              );
+       pendingRetry = Option.map(attemptSpan, (previousAttempt) => ({
+         previousAttempt,

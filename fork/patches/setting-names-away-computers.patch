@@ -1,0 +1,360 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 08:57:20 +0000
+Subject: [PATCH] web: a setting saved for several computers names the ones
+ that were away
+
+Intent: with 'All environments' chosen, a setting was saved on the connected computers only, and nothing said so: the box showed 'Supervised' while a computer that was away kept 'Full access' for new threads. The notice that names a computer which refused a setting now names the ones that were away too. It counts the computers of the chosen scope, and not one that the person has switched off. The control keeps its new value, because the setting is saved everywhere else. The switch that holds phone alerts writes past that notice, so it names them by itself, on the web and in the phone app; a computer that is known to send no alerts is not named. Otherwise the phone needs nothing: its choice is called 'All connected environments'.
+
+Kind: temporary. Goes when upstream names the computers left out, or saves the setting on them once they are back.
+
+Upstream: none known.
+
+Check: apps/web/src/components/settings/awayComputers.browser.test.tsx, and phoneAlertHold.test.ts (client-runtime).
+Fork-Patch: setting-names-away-computers.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/mobile/src/features/settings/SettingsNotificationsRouteScreen.tsx b/apps/mobile/src/features/settings/SettingsNotificationsRouteScreen.tsx
+index ddf0f01d46c8413701864aa82d1becfaa7bec81b..80448f435d3c571e0337b39a9583f0cec56ed5aa 100644
+--- a/apps/mobile/src/features/settings/SettingsNotificationsRouteScreen.tsx
++++ b/apps/mobile/src/features/settings/SettingsNotificationsRouteScreen.tsx
+@@ -11,2 +11,3 @@ import {
+   PHONE_ALERT_HOLD_TITLE,
++  phoneAlertHoldAway,
+   phoneAlertHoldTargets,
+@@ -219,3 +220,4 @@ function PhoneAlertHoldRow() {
+     setSaving(null);
+-    const failure = environmentWriteFailure(outcome, m);
++    const failed = [...outcome.failed, ...phoneAlertHoldAway(environments)];
++    const failure = environmentWriteFailure({ ...outcome, failed }, m);
+     if (failure !== null) Dialog.alert(failure.title, failure.message);
+diff --git a/apps/web/src/components/settings/PhoneAlertHoldSetting.tsx b/apps/web/src/components/settings/PhoneAlertHoldSetting.tsx
+index d2835fed28eb53fcc8841f2f20e5a8beed94d77e..dcdd8b402ad7334311fdad2ca3fa02795b06de84 100644
+--- a/apps/web/src/components/settings/PhoneAlertHoldSetting.tsx
++++ b/apps/web/src/components/settings/PhoneAlertHoldSetting.tsx
+@@ -6,2 +6,3 @@ import {
+   PHONE_ALERT_HOLD_DESCRIPTION,
++  phoneAlertHoldAway,
+   phoneAlertHoldTargets,
+@@ -45,3 +46,4 @@ export function PhoneAlertHoldSetting() {
+     setSaving(null);
+-    const failure = environmentWriteFailure(outcome, m);
++    const failed = [...outcome.failed, ...phoneAlertHoldAway(environments)];
++    const failure = environmentWriteFailure({ ...outcome, failed }, m);
+     if (failure !== null) {
+diff --git a/apps/web/src/components/settings/awayComputers.browser.test.tsx b/apps/web/src/components/settings/awayComputers.browser.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..28277e28d3797e57a99e3df36cb4b88b36bce922
+--- /dev/null
++++ b/apps/web/src/components/settings/awayComputers.browser.test.tsx
+@@ -0,0 +1,137 @@
++import {
++  BearerConnectionCredential,
++  BearerConnectionProfile,
++  BearerConnectionRegistration,
++  BearerConnectionTarget,
++  ConnectionTransientError,
++} from "@t3tools/client-runtime/connection";
++import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
++import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
++import { WS_METHODS } from "@t3tools/contracts/rpc";
++import { DEFAULT_SERVER_SETTINGS, type ServerSettingsPatch } from "@t3tools/contracts/settings";
++import type * as Context from "effect/Context";
++import * as Effect from "effect/Effect";
++import { expect, it, vi } from "vite-plus/test";
++import { page } from "vite-plus/test/browser";
++
++// Loads the lazy settings page before the test's own time starts.
++import "~/components/settings/SettingsPanels";
++import "~/index.css";
++import { environmentCatalog } from "~/connection/catalog";
++import { appAtomRegistry } from "~/rpc/atomRegistry";
++import {
++  ENVIRONMENT_ID,
++  answerRpc,
++  installFakeEnvironment,
++  type FakeDriver,
++} from "../../../test/fakeEnvironment";
++import { openApp } from "../../../test/openApp";
++
++// The socket is the only fake layer, as in upstream's own tests of the whole app.
++// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- the fake environment is reached only so.
++vi.mock("../../../../../packages/client-runtime/src/connection/driver.ts", async (original) => {
++  const [actual, { fakeDriver, ENVIRONMENT_ID: here }, Layer] = await Promise.all([
++    original<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
++    import("../../../test/fakeEnvironment"),
++    import("effect/Layer"),
++  ]);
++  const connect: FakeDriver["connect"] = (entry) =>
++    entry.target.environmentId === here
++      ? fakeDriver.connect(entry)
++      : Effect.fail(new ConnectionTransientError({ reason: "network", detail: "No answer." }));
++  return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, { ...fakeDriver, connect }) };
++});
++
++async function addComputer(label: string) {
++  const environmentId = EnvironmentId.make(`environment-${label}`);
++  const connectionId = `bearer:${label}`;
++  await runAtomCommand(
++    appAtomRegistry,
++    environmentCatalog.register,
++    new BearerConnectionRegistration({
++      target: new BearerConnectionTarget({ environmentId, label, connectionId }),
++      profile: new BearerConnectionProfile({
++        connectionId,
++        environmentId,
++        label,
++        httpBaseUrl: `http://${label}.test`,
++        wsBaseUrl: `ws://${label}.test`,
++      }),
++      credential: new BearerConnectionCredential({ token: "token" }),
++    }),
++  );
++  return environmentId;
++}
++
++/** One that is away, and one that the person has switched off. */
++async function addComputers() {
++  const stack = new AsyncDisposableStack();
++  for (const label of ["laptop", "retired"]) {
++    const environmentId = await addComputer(label);
++    stack.defer(async () => {
++      await runAtomCommand(appAtomRegistry, environmentCatalog.remove, environmentId);
++    });
++    if (label === "retired") {
++      await runAtomCommand(appAtomRegistry, environmentCatalog.setEnabled, {
++        environmentId,
++        enabled: false,
++      });
++    }
++  }
++  return stack;
++}
++
++const PUBLISHES = { agentActivityPublishing: true, phoneAlertHold: true };
++
++it("names a computer that was away when a setting is saved for all environments", async () => {
++  await using stack = new AsyncDisposableStack();
++  stack.use(installFakeEnvironment([]));
++  const saved: EnvironmentId[] = [];
++  stack.use(
++    answerRpc(
++      WS_METHODS.serverUpdateSettings,
++      ({ patch }: { readonly patch: ServerSettingsPatch }, environmentId) => {
++        saved.push(environmentId);
++        return Effect.succeed({ ...DEFAULT_SERVER_SETTINGS, ...patch });
++      },
++    ),
++  );
++  stack.use(await openApp("/settings/threads"));
++  await using _computers = await addComputers();
++
++  const control = page.getByRole("switch", { name: "Resume after usage limits" });
++  await control.click();
++
++  await expect.element(page.getByText("Setting saved on some environments")).toBeVisible();
++  await expect
++    .element(page.getByText(/Could not save on laptop: The environment is not connected\./))
++    .toBeVisible();
++  expect(page.getByText(/Could not save on retired/).query()).toBeNull();
++  expect(saved).toEqual([ENVIRONMENT_ID]);
++});
++
++it("names a computer that was away when phone alerts are held", async () => {
++  await using stack = new AsyncDisposableStack();
++  stack.use(installFakeEnvironment([], { capabilities: PUBLISHES }));
++  const saved: EnvironmentId[] = [];
++  stack.use(
++    answerRpc(
++      WS_METHODS.serverUpdateSettings,
++      ({ patch }: { readonly patch: ServerSettingsPatch }, environmentId) => {
++        saved.push(environmentId);
++        return Effect.succeed({ ...DEFAULT_SERVER_SETTINGS, ...patch });
++      },
++    ),
++  );
++  stack.use(await openApp("/settings/general"));
++  await using _computers = await addComputers();
++
++  await page
++    .getByRole("switch", { name: "Hold phone alerts while you're at your computer" })
++    .click();
++
++  await expect.element(page.getByText("Not saved on 1 environment")).toBeVisible();
++  await expect.element(page.getByText(/laptop: The environment is not connected\./)).toBeVisible();
++  expect(page.getByText(/retired: /).query()).toBeNull();
++  expect(saved).toEqual([ENVIRONMENT_ID]);
++});
+diff --git a/apps/web/src/components/settings/awayComputers.ts b/apps/web/src/components/settings/awayComputers.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..93fd9cd3e8a4b24b0d94f765b0ce9f0e69387ae8
+--- /dev/null
++++ b/apps/web/src/components/settings/awayComputers.ts
+@@ -0,0 +1,26 @@
++import { supportsSharedSettingsSync } from "@t3tools/client-runtime/state/shared-settings";
++import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
++import { type M, msg } from "gt-react";
++
++import { readEnvironment } from "../../state/environments";
++
++/**
++ * The computers of the chosen scope that a save does not reach, in the form of refused saves.
++ * One the person has switched off is not missing.
++ */
++export function awayComputers(
++  environments: ReadonlyArray<
++    Parameters<typeof supportsSharedSettingsSync>[0] & {
++      readonly environmentId: EnvironmentId;
++      readonly label: string;
++    }
++  >,
++  m: M,
++) {
++  return environments.flatMap((environment) =>
++    supportsSharedSettingsSync(environment) ||
++    readEnvironment(environment.environmentId)?.entry.enabled !== true
++      ? []
++      : [{ label: environment.label, message: m(msg("The environment is not connected.")) }],
++  );
++}
+diff --git a/apps/web/src/components/settings/useScopedSettings.ts b/apps/web/src/components/settings/useScopedSettings.ts
+index d1d079e24889d5c610be128e68178754ca7e3189..940b6e30ae32808fcd4f7edc308f8037050c1c2e 100644
+--- a/apps/web/src/components/settings/useScopedSettings.ts
++++ b/apps/web/src/components/settings/useScopedSettings.ts
+@@ -26,2 +26,3 @@ import { saveScopedSettings } from "../../state/settingsWriter";
+ import { toastManager } from "../ui/toast";
++import { awayComputers } from "./awayComputers";
+ import { useOptionalSettingsScope, useSettingsScope } from "./SettingsScopeContext";
+@@ -55,7 +56,15 @@ function useRunScopedPlan() {
+     if (plan.hasClientWrite) persistClientSettingsPatch(plan.clientPatch);
++    const away = plan.serverWrites.length > 0 ? awayComputers(environments, m) : [];
+     void saveScopedSettings(environments, planner, m).then((result) => {
+-      const failure = scopedSettingsSaveFailure(result, m);
++      const refused = result.unavailableReason !== null || result.failedEnvironments.length > 0;
++      const failure = scopedSettingsSaveFailure(
++        { ...result, failedEnvironments: [...result.failedEnvironments, ...away] },
++        m,
++      );
+       if (failure === null) return;
+-      onFailed?.();
+-      toastManager.add(failure);
++      if (refused) onFailed?.();
++      toastManager.add({
++        ...(refused ? {} : { id: "setting-computers-away" }),
++        ...failure,
++      });
+     });
+diff --git a/apps/web/test/fakeEnvironment.ts b/apps/web/test/fakeEnvironment.ts
+index 00c88fff414daa45d362838cee227316614c820d..7d5319817d0ba9eba2fa05272e5af225c1690e57 100644
+--- a/apps/web/test/fakeEnvironment.ts
++++ b/apps/web/test/fakeEnvironment.ts
+@@ -121,2 +121,3 @@ const makeServerConfig = (
+   threadWorkspaceMoves = false,
++  capabilities: Record<string, unknown> = {},
+ ): ServerConfig => ({
+@@ -130,2 +131,3 @@ const makeServerConfig = (
+         threadWorkspaceMoves,
++        ...capabilities,
+       },
+@@ -653,2 +655,4 @@ export function installFakeEnvironment(
+     readonly threadWorkspaceMoves?: boolean;
++    /** What the server can do, beside the usual. */
++    readonly capabilities?: Record<string, unknown>;
+     /** Groups the project with its copy on another machine. */
+@@ -666,2 +670,3 @@ export function installFakeEnvironment(
+       options?.threadWorkspaceMoves,
++      options?.capabilities,
+     ),
+diff --git a/packages/client-runtime/src/phoneAlertHold.test.ts b/packages/client-runtime/src/phoneAlertHold.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..f7f096b9ce525b11b9c2b35ef69ec267c8373985
+--- /dev/null
++++ b/packages/client-runtime/src/phoneAlertHold.test.ts
+@@ -0,0 +1,37 @@
++import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
++import { mSource } from "gt-i18n";
++import { expect, it } from "vite-plus/test";
++
++import type { EnvironmentPresentation } from "./connection/presentation.ts";
++import { phoneAlertHoldAway } from "./phoneAlertHold.ts";
++
++const environment = (
++  label: string,
++  phase: "connected" | "offline",
++  capabilities: Record<string, boolean> | null,
++  enabled = true,
++) => ({
++  environmentId: EnvironmentId.make(label),
++  label,
++  connection: { phase },
++  entry: { enabled } as EnvironmentPresentation["entry"],
++  serverConfig:
++    capabilities === null
++      ? null
++      : ({ environment: { capabilities } } as unknown as EnvironmentPresentation["serverConfig"]),
++});
++
++it("names the computers that are away and may alert phones", () => {
++  const alerts = { agentActivityPublishing: true, phoneAlertHold: true };
++  const away = phoneAlertHoldAway([
++    environment("here", "connected", alerts),
++    environment("went to sleep", "offline", alerts),
++    environment("never reached", "offline", null),
++    environment("sends no alerts", "offline", { ...alerts, agentActivityPublishing: false }),
++    environment("switched off in the list", "offline", alerts, false),
++  ]);
++  expect(away.map(({ environment: { label }, reason }) => [label, reason(mSource)])).toEqual([
++    ["went to sleep", "The environment is not connected."],
++    ["never reached", "The environment is not connected."],
++  ]);
++});
+diff --git a/packages/client-runtime/src/phoneAlertHold.ts b/packages/client-runtime/src/phoneAlertHold.ts
+index c920c4f7b466fda206169e3349ff5146ee7a0735..9cfc6d74f002e827de631f05b65186d8b4c31b5b 100644
+--- a/packages/client-runtime/src/phoneAlertHold.ts
++++ b/packages/client-runtime/src/phoneAlertHold.ts
+@@ -5,4 +5,6 @@ import type {
+   EnvironmentConnectionPhase,
++  EnvironmentPresentation,
+   EnvironmentServerConfig,
+ } from "./connection/presentation.ts";
++import type { EnvironmentWriteOutcome } from "./environmentMatrix.ts";
+ import type { SwitchTarget } from "./scopedSwitch.ts";
+@@ -54 +56,24 @@ export function phoneAlertHoldTargets<Environment extends PhoneAlertEnvironment>
+ }
++
++/**
++ * The environments a change does not reach because they are away, in the form of failed writes.
++ * Left out: one switched off in the list, and one whose server said that it sends no alerts.
++ */
++export function phoneAlertHoldAway<
++  Environment extends PhoneAlertEnvironment & Pick<EnvironmentPresentation, "entry">,
++>(environments: ReadonlyArray<Environment>): EnvironmentWriteOutcome<Environment>["failed"] {
++  return environments.flatMap((environment) => {
++    const { connection, entry, serverConfig } = environment;
++    if (!entry.enabled || (connection.phase === "connected" && serverConfig !== null)) return [];
++    const capabilities = serverConfig?.environment.capabilities;
++    if (
++      capabilities !== undefined &&
++      !(capabilities.phoneAlertHold && capabilities.agentActivityPublishing)
++    ) {
++      return [];
++    }
++    return [
++      { environment, reason: (resolve) => resolve(msg("The environment is not connected.")) },
++    ];
++  });
++}
+diff --git a/packages/client-runtime/src/state/scopedSettingsWriter.ts b/packages/client-runtime/src/state/scopedSettingsWriter.ts
+index 5ef0730a1971883ceea66bbe2c049abcc8e07a2e..7150c89c0ce77db11b607cd89e8ff6005b4da8ed 100644
+--- a/packages/client-runtime/src/state/scopedSettingsWriter.ts
++++ b/packages/client-runtime/src/state/scopedSettingsWriter.ts
+@@ -485,3 +485,8 @@ export function scopedSettingsSaveFailure(
+     failedEnvironments,
+-  }: Awaited<ReturnType<ScopedSettingsWriter>>,
++  }: Pick<Awaited<ReturnType<ScopedSettingsWriter>>, "unavailableReason" | "savedEnvironments"> & {
++    readonly failedEnvironments: ReadonlyArray<{
++      readonly label: string;
++      readonly message: string;
++    }>;
++  },
+   m: M = mSource,

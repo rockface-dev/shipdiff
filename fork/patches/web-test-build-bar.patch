@@ -1,0 +1,109 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 05:31:45 +0000
+Subject: [PATCH] web, server: a test build's bar is ink with a yellow line,
+ not a night sky
+
+Intent: upstream paints a purple night sky behind the name of a nightly build, on its send button and on the page a terminal sign-in ends with. This fork's test builds get the colors of their own app icon instead: ink, a yellow name, a thin yellow line; the sign-in page of a finished release is yellow with an ink name. The web app's part is a stylesheet of our own over upstream's drawing, so upstream may change the drawing without a conflict.
+
+Kind: fork-only
+
+Check: apps/web/src/components/stageBar.test.tsx: the names the stylesheet finds the drawing by are still there. In a nightly build the sidebar's header and the send button show no sky, in light and dark.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Fork-Patch: web-test-build-bar.patch
+
+diff --git a/apps/server/src/cloud/cliAuth.raw.html b/apps/server/src/cloud/cliAuth.raw.html
+index c920ae971cfade7db53a12c7a7f492c4ef1a1b4b..0f77e90fe39ee05ac3aa2d6078a43a456e8db572 100644
+--- a/apps/server/src/cloud/cliAuth.raw.html
++++ b/apps/server/src/cloud/cliAuth.raw.html
+@@ -96,2 +96,21 @@
+       }
++      /* This build's own colors: yellow for a finished release, ink for a test build. */
++      .stage-latest {
++        background: #ffc21a;
++      }
++      .stage-latest .brand {
++        color: #17140d;
++      }
++      .stage-nightly {
++        background: #17140d;
++        border-bottom: 3px solid #ffc21a;
++      }
++      .stage-nightly .brand {
++        color: #ffc21a;
++      }
++      .stage-latest::after,
++      .stage-nightly::before,
++      .stage-nightly::after {
++        display: none;
++      }
+       .stage-content {
+diff --git a/apps/web/src/components/SidebarStageBackdrop.tsx b/apps/web/src/components/SidebarStageBackdrop.tsx
+index 1e34bc2e1e1aeb516c2ecff409023bbd5b269eb3..4031bce21bb41146336022aa3c8958c9dc533301 100644
+--- a/apps/web/src/components/SidebarStageBackdrop.tsx
++++ b/apps/web/src/components/SidebarStageBackdrop.tsx
+@@ -7,2 +7,3 @@ import { resolveServerBackedAppStageLabel } from "../branding.logic";
+ import { primaryServerConfigAtom } from "../state/server";
++import "./stageBar.css";
+ 
+diff --git a/apps/web/src/components/stageBar.css b/apps/web/src/components/stageBar.css
+new file mode 100644
+index 0000000000000000000000000000000000000000..0c11ea2a9bec74dca17dff80a8ec9f26af575d62
+--- /dev/null
++++ b/apps/web/src/components/stageBar.css
+@@ -0,0 +1,29 @@
++/* A test build's bar, in the colors of its app icon: ink, a yellow name and a thin yellow line.
++   It stands in for upstream's night sky, which stays in the code and is never painted. */
++[data-stage-art="nightly"] {
++  display: none;
++}
++
++.sidebar-stage-backdrop:has([data-stage-art="nightly"]) {
++  height: 100%;
++  background: #17140d;
++  box-shadow: inset 0 -3px 0 #ffc21a;
++  mask-image: none;
++  -webkit-mask-image: none;
++
++  &::after {
++    content: none;
++  }
++
++  /* The name is the only link in the header. */
++  & ~ * a {
++    color: #ffc21a;
++  }
++}
++
++/* The send button. */
++button:has([data-stage-art="nightly"]) {
++  border: 2px solid #ffc21a;
++  background: #17140d;
++  color: #ffc21a;
++}
+diff --git a/apps/web/src/components/stageBar.test.tsx b/apps/web/src/components/stageBar.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..36ac334f116af2998465f41554fbfb3eedb483cd
+--- /dev/null
++++ b/apps/web/src/components/stageBar.test.tsx
+@@ -0,0 +1,19 @@
++import { renderToStaticMarkup } from "react-dom/server";
++import { describe, expect, it } from "vite-plus/test";
++
++import { SidebarStageBackdrop, StageBackdropButtonArt } from "./SidebarStageBackdrop";
++
++// stageBar.css finds upstream's night sky by these names. Without them the sky is painted again.
++describe("a test build's bar", () => {
++  it("is found in the sidebar's header", () => {
++    const header = renderToStaticMarkup(<SidebarStageBackdrop variant="nightly" />);
++    expect(header).toMatch(/^<div[^>]* class="[^"]*\bsidebar-stage-backdrop\b/);
++    expect(header).toContain('data-stage-art="nightly"');
++  });
++
++  it("is found in the send button", () => {
++    expect(renderToStaticMarkup(<StageBackdropButtonArt variant="nightly" />)).toContain(
++      'data-stage-art="nightly"',
++    );
++  });
++});

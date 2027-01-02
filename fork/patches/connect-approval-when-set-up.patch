@@ -1,0 +1,586 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 12:17:06 +0000
+Subject: [PATCH] web: a computer that is set up asks before it lets a new
+ device in
+
+Intent: approval of new devices was off when a computer was set up, so whoever got hold of the account's sign-in got into the computer. The set-up window now has the switch on; the person sits at a device that can approve and can turn it off. It is saved before the computer is published, and only when Continue publishes something. Every other place in the apps that makes a computer reachable (the switch and the overview in Settings, on the phone too, and the window for other apps) had no word about it: the function they share now saves the setting before it links, and a save that fails links nothing. In the set-up window the person's own answer counts. The server's default stays off: a computer without a screen has no approved device at first, and its owner would be shut out. A computer that is reachable already is shown what holds for it; one linked for agent activity only is asked like a new one. Nothing is saved for a session that may not change approval, which is not shown the switch, nor where an organization's policy locks it, which is shown the policy's value: otherwise the refused save would keep Continue from going on. The sentence beside the switch, here and in Settings, says how a new device gets in; its translations are in fork/apply.ts.
+
+Kind: fork-only
+
+Check: apps/web/src/components/cloud/ConnectOnboardingDialog.approval.browser.test.tsx and packages/client-runtime/src/accessSettings.approval.test.ts. Drop it when upstream asks for approval by default wherever a computer becomes reachable.
+Fork-Patch: connect-approval-when-set-up.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/cloud/deviceApprovalChoice.ts b/apps/web/src/cloud/deviceApprovalChoice.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..113ce386a2fc09dc8e42f6d50e0d38459a6b551a
+--- /dev/null
++++ b/apps/web/src/cloud/deviceApprovalChoice.ts
+@@ -0,0 +1,18 @@
++import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
++import { useState } from "react";
++
++import { usePrimaryManagedPolicy } from "~/state/managedPolicy";
++
++/**
++ * The set-up window's answer to "Require approval for new devices": yes, until the person says no.
++ * Nothing may be saved for a session that may not change it, or where a policy locks it: the
++ * refused save would keep the person on this step.
++ */
++export function useDeviceApprovalChoice(canChange: boolean) {
++  const [chosen, setChosen] = useState(true);
++  const policy = usePrimaryManagedPolicy();
++  const managedBy = isManagedSettingPath(policy, "requireConnectDeviceApproval")
++    ? policy?.organization
++    : undefined;
++  return [canChange && managedBy === undefined && chosen, setChosen, managedBy] as const;
++}
+diff --git a/apps/web/src/cloud/useCloudLinkController.ts b/apps/web/src/cloud/useCloudLinkController.ts
+index 38ef0cab294aa0d82199d5ae7b1fb638a0a9a49a..012a53ce7b0cb9574176fefc7fbbcd963228b900 100644
+--- a/apps/web/src/cloud/useCloudLinkController.ts
++++ b/apps/web/src/cloud/useCloudLinkController.ts
+@@ -3,2 +3,3 @@ import { useAuth } from "@clerk/react";
+ import { findErrorTraceId, thrownErrorMessage } from "@t3tools/client-runtime/errors";
++import { AuthAccessWriteScope } from "@t3tools/contracts/auth";
+ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+@@ -12,3 +13,5 @@ import { stackedThreadToast } from "../components/ui/toastHelpers";
+ import { relayFailureReason } from "@t3tools/client-runtime/relay";
++import { readEnvironment } from "../state/environments";
+ import { relayEnvironmentDiscovery } from "../state/relay";
++import { serverEnvironment } from "../state/server";
+ import {
+@@ -29,2 +32,3 @@ import {
+   isManagedTunnelActive,
++  savesDeviceApproval,
+ } from "@t3tools/client-runtime/t3-connect-state";
+@@ -47,2 +51,5 @@ export function useCloudLinkController(environmentId: EnvironmentId | null) {
+   });
++  const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
++    reportFailure: false,
++  });
+   const cloudLinkState = useCloudLinkState(environmentId);
+@@ -114,2 +121,12 @@ export function useCloudLinkController(environmentId: EnvironmentId | null) {
+         readClerkToken: () => getToken(resolveRelayClerkTokenOptions()),
++        requireDeviceApproval: () =>
++          savesDeviceApproval(
++            readEnvironment(target.environmentId)?.serverConfig,
++            readEnvironmentScope(target.environmentId, AuthAccessWriteScope),
++          )
++            ? updateSettings({
++                environmentId: target.environmentId,
++                input: { patch: { requireConnectDeviceApproval: true } },
++              })
++            : null,
+         link: linkEnvironment,
+diff --git a/apps/web/src/components/cloud/ConnectOnboardingDialog.approval.browser.test.tsx b/apps/web/src/components/cloud/ConnectOnboardingDialog.approval.browser.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..b82bbd3c3da556f9a9ace3f0e42491193ca49035
+--- /dev/null
++++ b/apps/web/src/components/cloud/ConnectOnboardingDialog.approval.browser.test.tsx
+@@ -0,0 +1,221 @@
++import { ClerkProvider } from "@clerk/react";
++import { AuthAdministrativeClientScopes } from "@t3tools/contracts/auth";
++import { WS_METHODS } from "@t3tools/contracts/rpc";
++import type * as Context from "effect/Context";
++import * as Effect from "effect/Effect";
++import type { ComponentProps, ReactNode } from "react";
++import { expect, it, vi } from "vite-plus/test";
++import { page } from "vite-plus/test/browser";
++
++import "~/index.css";
++import { cloudLinkStateAtom } from "~/cloud/cloudLinkState";
++import { AppAtomRegistryProvider, appAtomRegistry } from "~/rpc/atomRegistry";
++import {
++  answerRpc,
++  ENVIRONMENT_ID,
++  installFakeEnvironment,
++  type FakeDriver,
++} from "../../../test/fakeEnvironment";
++import { act, render } from "../../../test/render";
++import { CloudLinkRow } from "../settings/SavedEnvironmentRows";
++import {
++  ConnectOnboardingDialogHost,
++  preloadConnectOnboardingDialog,
++} from "./ConnectOnboardingDialogHost";
++
++// The socket is the only fake layer, as in upstream's own tests of a whole window.
++// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- the fake environment is reached only so.
++vi.mock(
++  "../../../../../packages/client-runtime/src/connection/driver.ts",
++  async (importOriginal) => {
++    const [actual, { fakeDriver }, Layer] = await Promise.all([
++      importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
++      import("../../../test/fakeEnvironment"),
++      import("effect/Layer"),
++    ]);
++    return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
++  },
++);
++
++const ACCOUNT = "user_owner";
++const NOT_LINKED = {
++  linked: false,
++  cloudUserId: null,
++  relayUrl: null,
++  relayIssuer: null,
++  publishAgentActivity: false,
++};
++const LINKED = { ...NOT_LINKED, linked: true, managedTunnelActive: true, cloudUserId: ACCOUNT };
++
++/** Clerk's own provider around an account that signs in when the test says so. */
++function fakeClerk(onToken: () => void) {
++  const user = { id: ACCOUNT };
++  const session = {
++    id: "session",
++    status: "active",
++    user,
++    lastActiveToken: { jwt: { claims: { sub: ACCOUNT, sid: "session" } } },
++    // Publishing starts by asking for this token.
++    getToken: () => Promise.resolve(onToken()).then(() => "token"),
++  };
++  const signedOut = { client: {}, session: null, user: null, organization: null };
++  const listeners = new Set<(resources: object) => void>();
++  const clerk = {
++    loaded: true,
++    ...signedOut,
++    // What Clerk's hooks read; a new object says that something changed.
++    __internal_lastEmittedResources: signedOut as object,
++    addListener: (listener: (resources: object) => void) => {
++      listeners.add(listener);
++      return () => listeners.delete(listener);
++    },
++    signIn: async () => {
++      // Only somebody seen signed out before is new here.
++      await vi.waitFor(() => expect(listeners.size).toBeGreaterThan(0));
++      await act(() => {
++        const resources = { ...signedOut, session, user };
++        Object.assign(clerk, resources, { __internal_lastEmittedResources: resources });
++        for (const listener of listeners) listener(resources);
++      });
++    },
++  };
++  return clerk;
++}
++
++async function signInWith({
++  shown,
++  linkState = NOT_LINKED,
++  managedPolicy,
++}: {
++  readonly shown: ReactNode;
++  readonly linkState?: object;
++  readonly managedPolicy?: NonNullable<
++    Parameters<typeof installFakeEnvironment>[1]
++  >["managedPolicy"];
++}) {
++  await using stack = new AsyncDisposableStack();
++  stack.defer(() => void vi.unstubAllEnvs());
++  vi.stubEnv("VITE_CLERK_PUBLISHABLE_KEY", `pk_test_${btoa("clerk.example.test$")}`);
++  vi.stubEnv("VITE_CLERK_JWT_TEMPLATE", "relay");
++  vi.stubEnv("VITE_T3CODE_RELAY_URL", "https://relay.example.test");
++
++  const sent: Array<unknown> = [];
++  const save = Promise.withResolvers<void>();
++  stack.use(installFakeEnvironment([], { managedPolicy }));
++  stack.use(
++    answerRpc(WS_METHODS.serverUpdateSettings, (input: { readonly patch: unknown }) => {
++      sent.push(input.patch);
++      return Effect.andThen(
++        Effect.promise(() => save.promise),
++        Effect.succeed({}),
++      );
++    }),
++  );
++  const environmentFetch = globalThis.fetch;
++  globalThis.fetch = async (input, init) => {
++    const url = input instanceof Request ? input.url : String(input);
++    if (url.endsWith("/api/connect/link-state")) return Response.json(linkState);
++    const response = await environmentFetch(input, init);
++    return url.endsWith("/api/auth/session")
++      ? Response.json({ ...(await response.json()), scopes: AuthAdministrativeClientScopes })
++      : response;
++  };
++  appAtomRegistry.refresh(cloudLinkStateAtom(ENVIRONMENT_ID));
++
++  const clerk = fakeClerk(() => sent.push("publishes"));
++  stack.use(
++    await render(
++      <AppAtomRegistryProvider>
++        <ClerkProvider
++          publishableKey={import.meta.env.VITE_CLERK_PUBLISHABLE_KEY}
++          Clerk={clerk as unknown as ComponentProps<typeof ClerkProvider>["Clerk"]}
++        >
++          {shown}
++        </ClerkProvider>
++      </AppAtomRegistryProvider>,
++    ),
++  );
++  await clerk.signIn();
++  const disposables = stack.move();
++  return { sent, save, [Symbol.asyncDispose]: () => disposables.disposeAsync() };
++}
++
++/** The window as the app shows it: loaded ahead of time, through its host. */
++async function openSetUp(options: Omit<Parameters<typeof signInWith>[0], "shown"> = {}) {
++  await preloadConnectOnboardingDialog();
++  const signedIn = await signInWith({ ...options, shown: <ConnectOnboardingDialogHost /> });
++  const next = page.getByRole("button", { name: "Continue" });
++  await expect.element(next).toBeEnabled();
++  return Object.assign(signedIn, {
++    next,
++    approval: page.getByRole("switch", { name: "Require approval for new devices" }),
++  });
++}
++
++it("asks about new devices on a new computer, and saves that before it publishes", async () => {
++  await using setUp = await openSetUp();
++  await expect.element(setUp.approval).toBeChecked();
++  await setUp.next.click();
++  await expect.poll(() => setUp.sent).toEqual([{ requireConnectDeviceApproval: true }]);
++  setUp.save.resolve();
++  await expect
++    .poll(() => setUp.sent)
++    .toEqual([{ requireConnectDeviceApproval: true }, "publishes"]);
++});
++
++it("saves nothing when the person says no", async () => {
++  await using setUp = await openSetUp();
++  await setUp.approval.click();
++  await setUp.next.click();
++  await expect.poll(() => setUp.sent).toEqual(["publishes"]);
++});
++
++it("saves nothing when nothing is published", async () => {
++  await using setUp = await openSetUp();
++  await page.getByRole("switch", { name: "Publish this environment" }).click();
++  await expect.element(setUp.approval).toBeChecked();
++  await setUp.next.click();
++  await expect.element(page.getByRole("button", { name: "Done" })).toBeVisible();
++  expect(setUp.sent).toEqual([]);
++});
++
++it("shows what a policy holds, and publishes without touching it", async () => {
++  await using setUp = await openSetUp({
++    managedPolicy: { organization: "Example", lockedSettings: ["requireConnectDeviceApproval"] },
++  });
++  await expect.element(setUp.approval).not.toBeChecked();
++  await expect.element(setUp.approval).toBeDisabled();
++  await expect.element(setUp.approval).toHaveAccessibleDescription("Managed by Example.");
++  await setUp.next.click();
++  await expect.poll(() => setUp.sent).toEqual(["publishes"]);
++});
++
++it("does not switch approval on for a computer that is reachable already", async () => {
++  await using setUp = await openSetUp({ linkState: LINKED });
++  await expect.element(setUp.approval).not.toBeChecked();
++});
++
++it("asks on a computer that is linked for agent activity only", async () => {
++  await using setUp = await openSetUp({ linkState: { ...LINKED, managedTunnelActive: false } });
++  const reachable = page.getByRole("switch", { name: "Publish this environment" });
++  await expect.element(reachable).not.toBeChecked();
++  await expect.element(setUp.approval).toBeChecked();
++});
++
++it("saves approval before it publishes when Settings turns the tunnel on", async () => {
++  await using settings = await signInWith({
++    shown: (
++      <CloudLinkRow
++        environmentId={ENVIRONMENT_ID}
++        canReadRelay
++        canManageRelay
++        connectDeviceApproval={{ required: false, canManage: true }}
++      />
++    ),
++  });
++  const connect = page.getByRole("switch", { name: "Enable T3 Connect" });
++  await expect.element(connect).toBeEnabled();
++  await connect.click();
++  await expect.poll(() => settings.sent).toContainEqual({ requireConnectDeviceApproval: true });
++  expect(settings.sent).toEqual(["publishes", { requireConnectDeviceApproval: true }]);
++});
+diff --git a/apps/web/src/components/cloud/ConnectOnboardingDialog.tsx b/apps/web/src/components/cloud/ConnectOnboardingDialog.tsx
+index 45a644c1b1031afc14ab67829585d9aeac9a3b9a..38ad9b47b782cfb97eea2a9220e218369fa7e014 100644
+--- a/apps/web/src/components/cloud/ConnectOnboardingDialog.tsx
++++ b/apps/web/src/components/cloud/ConnectOnboardingDialog.tsx
+@@ -21,2 +21,3 @@ import {
+ } from "~/cloud/connectOnboarding";
++import { useDeviceApprovalChoice } from "~/cloud/deviceApprovalChoice";
+ import { isRestoredAccount } from "~/cloud/managedAuth";
+@@ -123,3 +124,5 @@ function ConfiguredConnectOnboardingDialog() {
+   const [publishAgentActivity, setPublishAgentActivity] = useState(MOBILE_APP_PUBLISHED);
+-  const [requireDeviceApproval, setRequireDeviceApproval] = useState(false);
++  const [requireDeviceApproval, setRequireDeviceApproval, approvalManagedBy] =
++    useDeviceApprovalChoice(canRequireDeviceApproval);
++  const [approvalAnswered, setApprovalAnswered] = useState(false);
+   const [dontShowAgain, setDontShowAgain] = useState(false);
+@@ -170,3 +173,4 @@ function ConfiguredConnectOnboardingDialog() {
+       setPublishAgentActivity(MOBILE_APP_PUBLISHED);
+-      setRequireDeviceApproval(false);
++      setRequireDeviceApproval(true);
++      setApprovalAnswered(false);
+       setDontShowAgain(false);
+@@ -187,2 +191,4 @@ function ConfiguredConnectOnboardingDialog() {
+       setPublishAgentActivity(linkStateData.publishAgentActivity);
++      // Reachable already: show what holds for this computer, not what a new one is offered.
++      if (controller.managedTunnelActive) setRequireDeviceApproval(false);
+     }
+@@ -207,3 +213,8 @@ function ConfiguredConnectOnboardingDialog() {
+     // for the save, so a failed save cannot leave the machine reachable without approval.
+-    if (requireDeviceApproval && !deviceApprovalRequired) {
++    const publishes =
++      (exposeEnvironment || publishAgentActivity) &&
++      canPublishOnEnvironment(primaryEnvironmentId) &&
++      linkStateData !== null &&
++      controller.linkState.error === null;
++    if (publishes && requireDeviceApproval && !deviceApprovalRequired) {
+       setIsApplying(true);
+@@ -232,2 +243,4 @@ function ConfiguredConnectOnboardingDialog() {
+       publish: publishAgentActivity,
++      // Off in the form without a press means that the computer seemed reachable already.
++      deviceApprovalAnswered: requireDeviceApproval || approvalAnswered,
+     });
+@@ -298,3 +311,7 @@ function ConfiguredConnectOnboardingDialog() {
+               requireDeviceApprovalLocked={deviceApprovalRequired}
+-              onRequireDeviceApprovalChange={setRequireDeviceApproval}
++              deviceApprovalManagedBy={approvalManagedBy}
++              onRequireDeviceApprovalChange={(required) => {
++                setApprovalAnswered(true);
++                setRequireDeviceApproval(required);
++              }}
+               disabled={isApplying || !canManageRelay || linkStateData === null}
+@@ -360,2 +377,3 @@ export function PublishStep({
+   requireDeviceApprovalLocked,
++  deviceApprovalManagedBy,
+   onRequireDeviceApprovalChange,
+@@ -373,2 +391,4 @@ export function PublishStep({
+   readonly requireDeviceApprovalLocked: boolean;
++  /** The organization whose policy locks the setting. */
++  readonly deviceApprovalManagedBy?: string | undefined;
+   readonly onRequireDeviceApprovalChange: (enabled: boolean) => void;
+@@ -406,5 +426,11 @@ export function PublishStep({
+             title={gt`Require approval for new devices`}
+-            description={gt`Devices that sign in to your T3 Connect account wait until someone already connected here approves them.`}
++            description={
++              deviceApprovalManagedBy === undefined
++                ? gt`New devices that sign in to your T3 Connect account show a code and wait. Approve them here or on a device that is already connected.`
++                : gt`Managed by ${{ organization: deviceApprovalManagedBy }}.`
++            }
+             checked={requireDeviceApproval}
+-            disabled={disabled || requireDeviceApprovalLocked}
++            disabled={
++              disabled || requireDeviceApprovalLocked || deviceApprovalManagedBy !== undefined
++            }
+             onCheckedChange={onRequireDeviceApprovalChange}
+diff --git a/apps/web/src/components/settings/SavedEnvironmentRows.tsx b/apps/web/src/components/settings/SavedEnvironmentRows.tsx
+index 41f7c7737e18adbbbac37925b72ecde2ee7a04b9..8e509758a5cf85b12dcca8f57c80d0b9e760407d 100644
+--- a/apps/web/src/components/settings/SavedEnvironmentRows.tsx
++++ b/apps/web/src/components/settings/SavedEnvironmentRows.tsx
+@@ -1035,3 +1035,3 @@ function ConfiguredCloudLinkRow({
+           title={setting("connect-device-approval").title}
+-          description={gt`Devices that sign in to your T3 Connect account wait until someone already connected here approves them.`}
++          description={gt`New devices that sign in to your T3 Connect account show a code and wait. Approve them here or on a device that is already connected.`}
+           managed={connectDenial}
+diff --git a/apps/web/test/fakeEnvironment.ts b/apps/web/test/fakeEnvironment.ts
+index c9f94c6517c896c2815b1524625173571f0d6e8c..00c88fff414daa45d362838cee227316614c820d 100644
+--- a/apps/web/test/fakeEnvironment.ts
++++ b/apps/web/test/fakeEnvironment.ts
+@@ -647,2 +647,3 @@ export function installFakeEnvironment(
+     readonly settings?: Record<string, unknown>;
++    readonly managedPolicy?: ServerConfig["managedPolicy"];
+     readonly scratchWorkspaceRoot?: string;
+@@ -667,2 +668,3 @@ export function installFakeEnvironment(
+     keybindings: options?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS,
++    ...(options?.managedPolicy ? { managedPolicy: options.managedPolicy } : {}),
+   };
+diff --git a/packages/client-runtime/src/accessSettings.approval.test.ts b/packages/client-runtime/src/accessSettings.approval.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..c123c4b922860e86a3c7491f6f91b8e8f156fd1d
+--- /dev/null
++++ b/packages/client-runtime/src/accessSettings.approval.test.ts
+@@ -0,0 +1,104 @@
++import {
++  AuthRelayConfigureScope,
++  AuthRelayReadScope,
++  AuthRelayWriteScope,
++} from "@t3tools/contracts/auth";
++import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
++import type { EnvironmentCloudLinkStateResult } from "@t3tools/contracts/environmentHttp";
++import { expect, it } from "@effect/vitest";
++import * as Cause from "effect/Cause";
++import * as Effect from "effect/Effect";
++import * as Layer from "effect/Layer";
++import * as Option from "effect/Option";
++import * as Schema from "effect/Schema";
++import * as AsyncResult from "effect/reactivity/AsyncResult";
++import * as Atom from "effect/reactivity/Atom";
++import * as AtomRegistry from "effect/reactivity/AtomRegistry";
++import { mSource } from "gt-i18n";
++
++import {
++  type AccessSettingsEnvironment,
++  createAccessSettingsAtom,
++  createAccessSettingWriter,
++} from "./accessSettings.ts";
++import type { EnvironmentPresentation } from "./connection/presentation.ts";
++import { setManagedRelaySession } from "./relay/index.ts";
++import { createRuntimeCommand } from "./state/runtime.ts";
++
++const APPROVAL = { requireConnectDeviceApproval: true };
++const LOCKED = { organization: "Example", lockedSettings: ["requireConnectDeviceApproval"] };
++
++class Refused extends Schema.TaggedError<Refused>()("Refused", {}) {}
++
++it.effect.each([
++  { name: "asks for approval before it links", sent: [APPROVAL, "link"] },
++  { name: "does not link when that is not saved", refuses: true, sent: [APPROVAL] },
++  { name: "saves nothing where it holds already", required: true, sent: ["link"] },
++  { name: "saves nothing where a policy decides", managedPolicy: LOCKED, sent: ["link"] },
++  { name: "saves nothing it may not change", canWrite: false, sent: ["link"] },
++])("turning a computer's tunnel on $name", (scenario) =>
++  Effect.gen(function* () {
++    const mini: AccessSettingsEnvironment["environment"] = {
++      environmentId: EnvironmentId.make("mini"),
++      label: "mini",
++      machine: "server",
++      online: true,
++      read: "ready",
++      failure: null,
++      retrying: false,
++      canWrite: scenario.canWrite ?? true,
++      canCreateLink: true,
++      lists: null,
++      approvalRequired: scenario.required ?? false,
++      scopes: [AuthRelayReadScope, AuthRelayWriteScope, AuthRelayConfigureScope],
++    };
++    const serverConfig = {
++      settings: { requireConnectDeviceApproval: scenario.required ?? false },
++      managedPolicy: scenario.managedPolicy,
++    };
++    const linkState = Atom.make(
++      Effect.succeed<EnvironmentCloudLinkStateResult>({
++        linked: false,
++        cloudUserId: null,
++        relayUrl: null,
++        relayIssuer: null,
++        publishAgentActivity: false,
++      }),
++    ).pipe(Atom.keepAlive);
++    const sent: Array<unknown> = [];
++    const command = <W, A>(label: string, execute: (input: W) => Effect.Effect<A, Refused>) =>
++      createRuntimeCommand(Atom.runtime(Layer.empty), { label, execute });
++    const registry = AtomRegistry.make();
++    yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
++    setManagedRelaySession(registry, { accountId: "account", readClerkToken: async () => "token" });
++    const { save } = createAccessSettingWriter({
++      registry,
++      settingsAtom: createAccessSettingsAtom({
++        accessEnvironmentsAtom: Atom.make([mini]),
++        presentationsAtom: Atom.make(
++          new Map([[mini.environmentId, { serverConfig } as unknown as EnvironmentPresentation]]),
++        ),
++        preparedConnectionValueAtom: () => Atom.make(Option.none()),
++        linkStateAtom: () => linkState,
++        relayDiscoveryAtom: Atom.make({ environments: new Map() }),
++        cloudConfigured: () => true,
++      }),
++      linkStateAtom: () => linkState,
++      commands: {
++        link: command("link", () => Effect.sync(() => void sent.push("link"))),
++        unlink: command("unlink", () => Effect.succeed({ ok: true }) as never),
++        updatePreferences: command("preferences", () => Effect.succeed({}) as never),
++      },
++      saveSettings: async (_environmentId, patch) => {
++        sent.push(patch);
++        return scenario.refuses
++          ? AsyncResult.failure(Cause.fail(new Refused({})))
++          : AsyncResult.success(undefined);
++      },
++      refreshRelayEnvironments: command("refresh", () => Effect.void),
++      onTunnelsChanged: () => {},
++    });
++    yield* Effect.promise(() => save("tunnel", [mini], true, mSource));
++    expect(sent).toEqual(scenario.sent);
++  }),
++);
+diff --git a/packages/client-runtime/src/accessSettings.ts b/packages/client-runtime/src/accessSettings.ts
+index 8b989ebb4806d1752c9714429bf5cc1825e34c6d..51e309d1cbeab7f6872fde8ddd197a5661e6d7cd 100644
+--- a/packages/client-runtime/src/accessSettings.ts
++++ b/packages/client-runtime/src/accessSettings.ts
+@@ -44,3 +44,7 @@ import type { SwitchTarget } from "./scopedSwitch.ts";
+ import { type AtomCommand, type AtomCommandResult, runAtomCommand } from "./state/runtime.ts";
+-import { cloudChangeReplacesLink, isManagedTunnelActive } from "./t3ConnectState.ts";
++import {
++  cloudChangeReplacesLink,
++  isManagedTunnelActive,
++  savesDeviceApproval,
++} from "./t3ConnectState.ts";
+ 
+@@ -517,2 +521,8 @@ export function createAccessSettingWriter(app: {
+         },
++        requireDeviceApproval: () => {
++          const now = read(environmentId);
++          return savesDeviceApproval(now?.config, now?.environment.canWrite === true)
++            ? app.saveSettings(environmentId, { requireConnectDeviceApproval: true })
++            : null;
++        },
+         link: (input) => runAtomCommand(registry, commands.link, input, quiet),
+diff --git a/packages/client-runtime/src/cloudLink.ts b/packages/client-runtime/src/cloudLink.ts
+index 3f4394c614c54fe0ede9dd89fb35c035db96b035..0ebbd4b730d6978988ffb530674629c7e2fa09a5 100644
+--- a/packages/client-runtime/src/cloudLink.ts
++++ b/packages/client-runtime/src/cloudLink.ts
+@@ -516,2 +516,4 @@ export interface CloudLinkDesiredState {
+   readonly holdWebhooksWhileOffline?: boolean;
++  /** The person was asked whether new devices need approval, so linking leaves that setting alone. */
++  readonly deviceApprovalAnswered?: boolean;
+ }
+@@ -567,2 +569,4 @@ export async function reconcileCloudLink(
+     readonly readClerkToken: () => Promise<string | null>;
++    /** Saves that new devices wait for approval, or null when there is nothing to save. */
++    readonly requireDeviceApproval: () => Promise<AtomCommandResult<unknown, unknown>> | null;
+     readonly link: CommandRun<"link">;
+@@ -598,2 +602,3 @@ export async function reconcileCloudLink(
+   const unread = msg("Wait until the current T3 Connect settings can be read.");
++  const dropped = msg("The connection dropped before this finished.");
+   const wantsLink = desired.managedTunnel || desired.publish;
+@@ -635,2 +640,12 @@ export async function reconcileCloudLink(
+       }
++      // Saved before the link, so a failed save cannot leave the machine reachable without it.
++      const approval =
++        desired.managedTunnel && desired.deviceApprovalAnswered !== true
++          ? await client.requireDeviceApproval()
++          : null;
++      // Nobody is told of an interrupted change, and here it is the reason that nothing was linked.
++      if (approval?._tag === "Failure") {
++        return isAtomCommandInterrupted(approval) ? refused(dropped) : failure(approval);
++      }
++      if (!canManageLink()) return refused(noPermission);
+       const linked = await client.link({
+diff --git a/packages/client-runtime/src/t3ConnectState.ts b/packages/client-runtime/src/t3ConnectState.ts
+index f438790e56aa7ca6ab95d9aaa8405e1348f9c912..57d2d6eea99b606021a0ef6473a073c5fe266728 100644
+--- a/packages/client-runtime/src/t3ConnectState.ts
++++ b/packages/client-runtime/src/t3ConnectState.ts
+@@ -1,2 +1,3 @@
+ import type { EnvironmentCloudLinkStateResult } from "@t3tools/contracts/environmentHttp";
++import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
+ import type {
+@@ -5,2 +6,3 @@ import type {
+ } from "@t3tools/contracts/relay";
++import type { ServerConfig } from "@t3tools/contracts/server";
+ import { parseUrl } from "@t3tools/shared/url";
+@@ -37,2 +39,14 @@ export function cloudChangeReplacesLink(
+ 
++/**
++ * Whether an environment that becomes reachable is first told to make new devices wait for
++ * approval. False where that holds already, a policy decides, or this session may not change it.
++ */
++export const savesDeviceApproval = (
++  config: Pick<ServerConfig, "settings" | "managedPolicy"> | null | undefined,
++  canWriteAccess: boolean,
++) =>
++  canWriteAccess &&
++  config?.settings.requireConnectDeviceApproval === false &&
++  !isManagedSettingPath(config.managedPolicy, "requireConnectDeviceApproval");
++
+ // The URL ends up in commands people paste into a shell, so only plain DNS names pass.

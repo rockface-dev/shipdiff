@@ -1,0 +1,307 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 04:08:49 -0600
+Subject: [PATCH] web: a new thread whose first message a restart holds no
+ longer says that it works
+
+Intent: when the server stops after it took the first message of a new thread and before the agent began, its next start holds that message until a person says Resume, on purpose: after a crash nobody knows whether the agent had read it already. The open page did not notice. It went on with "Working for 1m 42s" while nothing ran, without end, and refused the next message with "Still sending your previous message", until it was reloaded. A thread whose only run is held has neither a latest run nor a runtime, which is just how it looked before the send, so the page waited on. Now the message that this page sent last counts as taken by the server when a held run has it, and the page shows "1 queued" and Resume, as it did after a reload. A held message of a schedule or of another tab does not end the wait.
+
+The server still holds the message: that is upstream's decision, and sending it again by itself could do its work twice.
+
+Kind: temporary. Goes when upstream takes a held run as the end of the wait after a send. Builds on message-survives-upload.patch, which hears of every message at Enter.
+Upstream: none known.
+
+Check: apps/web/src/components/chat/heldFirstMessage.browser.test.tsx
+Fork-Patch: held-first-message-not-working.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/components/ChatView.logic.ts b/apps/web/src/components/ChatView.logic.ts
+index b137edd8aa23fc290e7d31d723f9e41452bc0a4b..12e3d5df47d1e28efeff294835743ff3d237fbfe 100644
+--- a/apps/web/src/components/ChatView.logic.ts
++++ b/apps/web/src/components/ChatView.logic.ts
+@@ -1199,4 +1199,5 @@ export function hasServerAcknowledgedLocalDispatch(input: {
+   latestRun: Thread["latestRun"] | null;
+   latestUserMessageId?: ChatMessage["id"] | null;
++  sentMessageHeld?: boolean;
+   runtime: Thread["runtime"] | null;
+   hasPendingApproval: boolean;
+@@ -1212,4 +1213,7 @@ export function hasServerAcknowledgedLocalDispatch(input: {
+   const latestUserMessageChanged =
+     input.localDispatch.latestUserMessageId !== (input.latestUserMessageId ?? null);
++  // A restart holds a message whose run had not begun. A new thread then has no run and no runtime
++  // to tell it by, as before the send.
++  if (latestUserMessageChanged && input.sentMessageHeld) return true;
+   if (input.phase === "connecting" || derivePhase(input.runtime ?? null) === "connecting") {
+     // A message queued behind other work, such as an idle compaction the shell hides, has landed.
+diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
+index 97095fab6500b9ba1d48489b807ceaa9b35567c4..f921a444fa4776f2d2bfaab8ba51fee710bc7dd0 100644
+--- a/apps/web/src/components/ChatView.tsx
++++ b/apps/web/src/components/ChatView.tsx
+@@ -1839,4 +1839,5 @@ export default function ChatView(props: ChatViewProps) {
+     latestUserMessageId:
+       serverProjection?.messages.findLast((message) => message.role === "user")?.id ?? null,
++    serverRuns: serverProjection?.runs,
+     phase,
+     activePendingApproval: activePendingApproval?.requestId ?? null,
+diff --git a/apps/web/src/components/chat/heldFirstMessage.browser.test.tsx b/apps/web/src/components/chat/heldFirstMessage.browser.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..25013dbc5f47a0c1419190724ea3ebc60ee8b996
+--- /dev/null
++++ b/apps/web/src/components/chat/heldFirstMessage.browser.test.tsx
+@@ -0,0 +1,189 @@
++import { scopeProjectRef } from "@t3tools/client-runtime/environment";
++import { EventId, MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import {
++  ORCHESTRATION_V2_WS_METHODS,
++  type OrchestrationV2ThreadLaunchInput,
++} from "@t3tools/contracts/orchestrationV2";
++import type * as Context from "effect/Context";
++import * as Effect from "effect/Effect";
++import * as Stream from "effect/Stream";
++import { expect, it, vi } from "vite-plus/test";
++import { cdp, page, userEvent } from "vite-plus/test/browser";
++
++// Loads the lazy chat route before the test's own time starts.
++import "~/components/ChatView";
++import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
++import {
++  ENVIRONMENT_ID,
++  PROJECT_ID,
++  answerRpc,
++  dispatchedCommands,
++  installFakeEnvironment,
++  pushThreadEvent,
++  threadWithHistory,
++  type FakeDriver,
++} from "../../../test/fakeEnvironment";
++import { openApp } from "../../../test/openApp";
++
++// The socket is the only fake layer, as in upstream's own tests of the whole app.
++// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- the fake environment is reached only so.
++vi.mock(
++  "../../../../../packages/client-runtime/src/connection/driver.ts",
++  async (importOriginal) => {
++    const [actual, { fakeDriver }, Layer] = await Promise.all([
++      importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
++      import("../../../test/fakeEnvironment"),
++      import("effect/Layer"),
++    ]);
++    return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
++  },
++);
++
++const editor = page.getByTestId("composer-editor");
++
++async function type(text: string) {
++  await userEvent.click(editor);
++  await cdp().send("Input.insertText", { text });
++  await expect.element(editor).toHaveTextContent(text);
++}
++
++it("stops saying that a new thread works when a restart holds its first message", async () => {
++  const draftId = DraftId.make("draft-held");
++  const threadId = ThreadId.make("thread-held");
++  useComposerDraftStore
++    .getState()
++    .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, { threadId });
++  let answer!: () => void;
++  const answered = new Promise<void>((resolve) => {
++    answer = resolve;
++  });
++  const launch = vi.fn((_input: OrchestrationV2ThreadLaunchInput) =>
++    Effect.promise(() => answered).pipe(Effect.as({ threadId, resumed: false, sequence: 1 })),
++  );
++  using _launch = answerRpc(ORCHESTRATION_V2_WS_METHODS.launchThread, launch as never);
++  const unknownThread = answerRpc(ORCHESTRATION_V2_WS_METHODS.subscribeThread, () =>
++    Stream.fail(new Error("No such thread.")),
++  );
++  using _before = installFakeEnvironment([]);
++  await using _app = await openApp(`/draft/${draftId}`);
++  await expect.element(page.getByText("render", { exact: true }).first()).toBeVisible();
++  await type("begin something");
++  await userEvent.keyboard("{Enter}");
++  await vi.waitFor(() => expect(launch).toHaveBeenCalledOnce());
++  const messageId = launch.mock.calls[0]![0].initialMessage!.messageId!;
++
++  await expect.element(page.getByText(/^Working for/)).toBeVisible();
++
++  // The server took it and stopped before the agent began. This is what it has at its next start.
++  unknownThread[Symbol.dispose]();
++  const history = threadWithHistory(threadId, 1);
++  const held = {
++    ...history.runs[0]!,
++    status: "queued" as const,
++    queueHeld: true,
++    queuePosition: 1,
++    userMessageId: messageId,
++    startedAt: null,
++    completedAt: null,
++  };
++  const item = { ...history.items[0]!, messageId, text: "begin something" } as never;
++  using _after = installFakeEnvironment([{ ...history, runs: [held], items: [item] }], {
++    acceptCommands: true,
++  });
++  // The send is repeated then, and answered.
++  answer();
++  const occurredAt = history.items[0]!.updatedAt;
++  await vi.waitFor(() =>
++    pushThreadEvent({
++      id: EventId.make("event-message"),
++      type: "message.updated",
++      threadId,
++      occurredAt,
++      payload: {
++        createdBy: "user",
++        creationSource: "web",
++        id: messageId,
++        threadId,
++        runId: held.id,
++        nodeId: null,
++        role: "user",
++        text: "begin something",
++        attachments: [],
++        streaming: false,
++        createdAt: occurredAt,
++        updatedAt: occurredAt,
++      },
++    } as never),
++  );
++  await expect.element(page.getByText("1 queued")).toBeVisible();
++  await vi.waitFor(() => expect(page.getByText(/^Working for/).query()).toBeNull(), {
++    timeout: 4_000,
++  });
++  await expect.element(page.getByRole("button", { name: "Resume thread" })).toBeVisible();
++
++  // The next message is no longer refused.
++  await type("and one more thing");
++  await userEvent.keyboard("{Enter}");
++  await vi.waitFor(() =>
++    expect(dispatchedCommands().map((command) => command.type)).toContain("message.dispatch"),
++  );
++});
++
++it("goes on saying that it works when a restart holds only another message", async () => {
++  // An earlier run would end the wait: the fake server's thread list lacks its times.
++  const thread = threadWithHistory("thread-held-other", 0);
++  const history = threadWithHistory(thread.id, 1);
++  using _environment = installFakeEnvironment([thread], {
++    acceptCommands: true,
++    holdCommand: ({ type }) => type === "message.dispatch",
++  });
++  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
++  await expect.element(page.getByText(thread.title, { exact: true }).first()).toBeVisible();
++  await type("sent from here");
++  await userEvent.keyboard("{Enter}");
++  await vi.waitFor(() =>
++    expect(dispatchedCommands().map((command) => command.type)).toContain("message.dispatch"),
++  );
++  await expect.element(page.getByText(/^Working for/)).toBeVisible();
++
++  const messageId = MessageId.make("message-of-a-schedule");
++  const occurredAt = history.items[0]!.updatedAt;
++  const event = { threadId: thread.id, occurredAt };
++  const run = {
++    ...history.runs[0]!,
++    id: RunId.make("run-of-a-schedule"),
++    status: "queued",
++    queueHeld: true,
++    queuePosition: 1,
++    userMessageId: messageId,
++    startedAt: null,
++    completedAt: null,
++  };
++  pushThreadEvent({
++    ...event,
++    id: EventId.make("event-other-message"),
++    type: "message.updated",
++    payload: {
++      createdBy: "user",
++      creationSource: "web",
++      id: messageId,
++      threadId: thread.id,
++      runId: run.id,
++      nodeId: null,
++      role: "user",
++      text: "what the schedule wants",
++      attachments: [],
++      streaming: false,
++      createdAt: occurredAt,
++      updatedAt: occurredAt,
++    },
++  } as never);
++  pushThreadEvent({
++    ...event,
++    id: EventId.make("event-other-run"),
++    type: "run.created",
++    payload: run,
++  } as never);
++  await expect.element(page.getByText("1 queued")).toBeVisible();
++  await expect.element(page.getByText(/^Working for/)).toBeVisible();
++});
+diff --git a/apps/web/src/components/chat/useLocalDispatchState.ts b/apps/web/src/components/chat/useLocalDispatchState.ts
+index e6efad69735f90af7b1a70b17d83b606678b02a8..30d4a4bc3fff9974fa0b682b869f67216d0b861c 100644
+--- a/apps/web/src/components/chat/useLocalDispatchState.ts
++++ b/apps/web/src/components/chat/useLocalDispatchState.ts
+@@ -1,6 +1,8 @@
+ import type { EnvironmentId, MessageId, RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
++import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
+ import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+ import { useState } from "react";
+ import { type ComposerSubmissionIntent } from "../../composer-logic";
++import { holdsLastSent } from "../../state/waitingMessages";
+ import { type SessionPhase, type Thread } from "../../types";
+ import {
+@@ -17,4 +19,5 @@ export function useLocalDispatchState(input: {
+   activeLatestRun: Thread["latestRun"] | null;
+   latestUserMessageId: MessageId | null;
++  serverRuns: OrchestrationV2ThreadProjection["runs"] | undefined;
+   phase: SessionPhase;
+   activePendingApproval: RuntimeRequestId | null;
+@@ -38,4 +41,5 @@ export function useLocalDispatchState(input: {
+     latestRun: input.activeLatestRun,
+     latestUserMessageId: input.latestUserMessageId,
++    sentMessageHeld: holdsLastSent(input.serverRuns),
+     runtime: input.activeThread?.runtime ?? null,
+     hasPendingApproval: input.activePendingApproval !== null,
+diff --git a/apps/web/src/state/waitingMessages.ts b/apps/web/src/state/waitingMessages.ts
+index 174758dc3fa24f57e5b96d8dc8a9964f2f843192..b3e24cfee7ae9144946f740a20729b2387aeded8 100644
+--- a/apps/web/src/state/waitingMessages.ts
++++ b/apps/web/src/state/waitingMessages.ts
+@@ -47,4 +47,6 @@ const BACK = JSON.stringify({ back: true });
+ /** Messages that a field of this page shows again. Another tab that writes one down did not send it. */
+ const shownAgain = new Set<MessageId>();
++/** The message that this page sent last into each thread. */
++const lastSent = new Map<ThreadId, MessageId>();
+ /** Sends of this page that have not ended, by the field that a failed one comes back to. */
+ const ownSends = new Map<string, Promise<void>>();
+@@ -212,4 +214,5 @@ export function keepFromEnter(
+ ): () => void {
+   const ended = makeSignal();
++  lastSent.set(threadRef.threadId, messageId);
+   // Before other tabs hear of the message: they wait for this one to let go of it.
+   void holdMessage(messageId, () => ended.given);
+@@ -230,4 +233,12 @@ export function keepFromEnter(
+ }
+ 
++/** Whether a restart holds the message that this page sent last, as its run had not begun. */
++export function holdsLastSent(runs: OrchestrationV2ThreadProjection["runs"] | undefined): boolean {
++  return (runs ?? []).some(
++    ({ queueHeld, status, threadId, userMessageId }) =>
++      status === "queued" && queueHeld === true && lastSent.get(threadId) === userMessageId,
++  );
++}
++
+ /**
+  * Keeps a message written down for as long as its field shows it. That is no edit of this tab, nor
+diff --git a/apps/web/test/fakeEnvironment.ts b/apps/web/test/fakeEnvironment.ts
+index df21d19b1a337b32577904704666c2bd67ed27b6..bd5a77b5a311a382e2c90a4aed8c7d38b137a903 100644
+--- a/apps/web/test/fakeEnvironment.ts
++++ b/apps/web/test/fakeEnvironment.ts
+@@ -316,5 +316,6 @@ const parentOf = (thread: FakeThread) =>
+ 
+ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
+-  const latest = thread.runs.at(-1);
++  // Like the server, which leaves a held run out.
++  const latest = thread.runs.findLast((run) => run.queueHeld !== true);
+   const modelSelection = thread.modelSelection ?? MODEL;
+   return {

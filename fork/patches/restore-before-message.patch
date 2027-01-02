@@ -1,0 +1,2067 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 16:44:42 +0000
+Subject: [PATCH] server: "Revert files too" keeps what the person did before
+ the message
+
+Intent: a checkpoint is taken when a turn ends, so "Edit from here" with "Revert files too" went back to the end of the turn before, and what the person had edited or added by hand between that and the message was gone as well, though the question says "to before this message". A message now captures the folder before its turn starts, under a ref of its own, and the restore goes back to that. When the folder is still as the last checkpoint has it, one look says so and that checkpoint only gets a second name. The same capture as for a checkpoint is used, with the same files left out and with submodules, and it overlaps the start of the provider's session, which the turn already waits for. The look and the snapshot together get five seconds, counted from when the message holds the folder's lock; taking back one that was cut off comes on top. The message goes out without a snapshot when that fails or when too much has changed for that time, and a folder in which even the look takes that long is left alone for ten minutes. A run that is started again keeps its first snapshot. The number of a run is never given to another one, not even after a rewind, so the restore looks for exactly the snapshot of the first run that goes, also when that was ready only after the session was. The snapshot stays after a rewind, so that the same rewind can be asked again: the runs it discarded are then the ones that ended together last. Storage cleanup knows the name and takes it with the thread.
+
+Without such a snapshot, as for a turn from before the update, the restore asks the file system, which knows when a file was last changed: one that was last changed before the turn started is as it was before the message. The restore then goes to the checkpoint with those files as they are, and does not even rewrite them. It does the same on top of a snapshot, for what the person edits while the turn is still starting. When no agent was reached at all, such as with an expired sign-in, all of it is the person's. A file that is older than the checkpoint and yet not in it came with a folder that was moved in, or an ignore rule no longer hides it. It stays as well, since nothing else may hold it, unless the checkpoint has it in another folder or its folder was moved or linked after the turn started. When the restore takes an ignore rule back, it also looks at what only that rule hides, because the clean after it would delete the person's files there. If that look fails, such as for more files than Git may list, the edits in the other files are still kept. Each submodule, nested ones too, is looked at in the same way, by its own checkpoint: before, everything that the person had done in such a repository went when there was no snapshot, in the submodules and around them. A submodule in which the files cannot be told apart stays as it is.
+
+What the person edits while the snapshot is being taken, seconds at most, counts as the turn's. As before, only where there is no snapshot: a file that the turn changed too, or only its rights, goes back to the checkpoint, or away when that has none, a file that the person deleted comes back, and the old restore runs when the files cannot be told apart, and when a folder or a file became a link in that time, because only the old restore takes such a link away before it writes or deletes there. The further repositories of a task folder still go back to the end of the turn before. The question before the restore said that all edits since the message are undone and nothing about earlier ones; it now says that those usually stay.
+
+Kind: temporary. Goes when upstream restores the folder as it was when the message was sent.
+
+Upstream: #63727 (closed), in part: a look at the folder when a message is sent.
+
+Check: apps/server/src/orchestration-v2/RestoreBeforeTurn.test.ts, on real repositories, apps/server/src/checkpointing/turnStart.test.ts and apps/server/stories/TurnStart.story.ts.
+Fork-Patch: restore-before-message.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/checkpointing/CheckpointStore.ts b/apps/server/src/checkpointing/CheckpointStore.ts
+index 82703b492fe81d6bbcdaf1a0413b00b47ea12dd7..506e4521329edf3b85af31abe67f11b600744445 100644
+--- a/apps/server/src/checkpointing/CheckpointStore.ts
++++ b/apps/server/src/checkpointing/CheckpointStore.ts
+@@ -8,2 +8,3 @@ import * as Semaphore from "effect/Semaphore";
+ import type { CheckpointStoreError } from "./Errors.ts";
++import { restoreBeforeTurn, type BeforeTurn } from "./restoreBeforeTurn.ts";
+ import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+@@ -45,2 +46,4 @@ export interface RestoreCheckpointInput {
+   readonly prepared?: VcsPreparedRestore;
++  /** Keeps what was edited after the checkpoint and before this turn. */
++  readonly beforeTurn?: BeforeTurn;
+ }
+@@ -255,4 +258,4 @@ export const make = Effect.gen(function* () {
+   )(function* (input) {
+-    const checkpoints = yield* resolveCheckpoints(input.cwd);
+-    return yield* checkpoints.restoreCheckpoint(input);
++    const { driver } = yield* vcsRegistry.resolve({ cwd: input.cwd });
++    return yield* restoreBeforeTurn(driver, input);
+   });
+diff --git a/apps/server/src/checkpointing/restoreBeforeTurn.ts b/apps/server/src/checkpointing/restoreBeforeTurn.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..016d9d647185bdc51ac4b5859169583ce4a8115d
+--- /dev/null
++++ b/apps/server/src/checkpointing/restoreBeforeTurn.ts
+@@ -0,0 +1,468 @@
++// oxlint-disable effecttsgo/node-builtin-import -- Effect's FileSystem has no time of the last change.
++import type * as NodeFS from "node:fs";
++import * as NodeFSP from "node:fs/promises";
++
++import { CheckpointRef } from "@t3tools/contracts/baseSchemas";
++import { VcsCheckpointStorageError } from "@t3tools/contracts/vcs";
++import * as DateTime from "effect/DateTime";
++import * as Effect from "effect/Effect";
++
++import { isEnvFile } from "../vcs/restoreKeepsEnv.ts";
++import * as VcsDriver from "../vcs/VcsDriver.ts";
++import type { ProjectionStoreV2Error } from "../orchestration-v2/ProjectionStore.ts";
++import { turnStartRef } from "./turnStart.ts";
++
++export interface BeforeTurn {
++  /** When the first turn that goes started, in epoch milliseconds. */
++  readonly startedAt: number;
++  /** That turn's run: the folder may have been kept as it found it. */
++  readonly runOrdinal?: number;
++  /** The folder as it is now. Without one, it is captured here. */
++  readonly currentCheckpointRef?: CheckpointRef;
++}
++
++const operation = "CheckpointStore.restoreBeforeTurn";
++
++type Driver = VcsDriver.VcsDriver["Service"];
++type RestoreInput = VcsDriver.VcsRestoreCheckpointInput & { readonly beforeTurn?: BeforeTurn };
++
++type Started = { readonly startedAt: DateTime.Utc | null };
++type Run = Started & {
++  readonly id: string;
++  readonly ordinal: number;
++  readonly status: string;
++  readonly completedAt: DateTime.Utc | null;
++  readonly activeAttemptId: string | null;
++};
++
++/**
++ * When the first turn that goes started, and the run it was. Now when none did: no agent was
++ * reached, so nothing in the folder is a turn's.
++ */
++export const firstStart = Effect.fnUntraced(function* (
++  rewind: {
++    readonly runsToRollback: ReadonlyArray<Run>;
++    readonly providerTurns: ReadonlyArray<Started & { readonly runAttemptId: string | null }>;
++    readonly rolledBackAttemptIds: ReadonlyArray<string>;
++  },
++  checkpoint: {
++    readonly capturedAt: DateTime.Utc;
++    readonly ordinalWithinScope: number;
++    readonly appRunOrdinal: number | null;
++  },
++  /** All of the thread's, in the order of the runs. */
++  records: Effect.Effect<
++    {
++      readonly runs: ReadonlyArray<Run>;
++      readonly attempts: ReadonlyArray<{ readonly id: string; readonly runId: string }>;
++    },
++    ProjectionStoreV2Error
++  >,
++) {
++  const { runsToRollback, providerTurns, rolledBackAttemptIds } = rewind;
++  let runs = runsToRollback;
++  let goes = (attemptId: string) => !rolledBackAttemptIds.includes(attemptId);
++  if (runs.length === 0) {
++    // Asked again. The runs that the last rewind discarded all ended at the same time. It was one
++    // to this checkpoint: one further back would have discarded the checkpoint as well.
++    const all = yield* records;
++    const target = checkpoint.appRunOrdinal ?? checkpoint.ordinalWithinScope;
++    const ended = ({ completedAt }: Run) =>
++      completedAt === null ? 0 : DateTime.toEpochMillis(completedAt);
++    const gone = all.runs.filter((run) => run.status === "rolled_back" && run.ordinal > target);
++    const last = Math.max(...gone.map(ended));
++    runs = gone.filter((run) => ended(run) === last);
++    const ids = new Set(runs.map((run) => run.id));
++    const attempts = new Set(all.attempts.filter((one) => ids.has(one.runId)).map(({ id }) => id));
++    goes = (attemptId) => attempts.has(attemptId);
++  }
++  // A run whose start the server never saw confirmed has none, but can have a turn.
++  const turns = providerTurns.filter(
++    ({ startedAt, runAttemptId }) =>
++      startedAt !== null &&
++      DateTime.isGreaterThanOrEqualTo(startedAt, checkpoint.capturedAt) &&
++      runAttemptId !== null &&
++      goes(runAttemptId),
++  );
++  const starts = [...runs, ...turns].flatMap(({ startedAt }) => startedAt ?? []);
++  const startedAt = Math.min(...[...starts, yield* DateTime.now].map(DateTime.toEpochMillis));
++  // The first by number: a queued run that others overtook gets a new one when it starts.
++  // A later run's snapshot would hold what this one's turn did.
++  const run = runs.find(
++    (one) =>
++      one.startedAt !== null || turns.some((turn) => turn.runAttemptId === one.activeAttemptId),
++  );
++  return { startedAt, ...(run === undefined ? {} : { runOrdinal: run.ordinal }) };
++});
++
++/** A path that differs, with its content in the checkpoint and now. Zeros or empty: Git lists none. */
++interface Entry {
++  readonly path: string;
++  readonly mode: string;
++  readonly blob: string;
++  readonly blobBefore: string;
++}
++
++const isListed = (blob: string) => /[^0]/.test(blob);
++
++/** For `update-index -z --index-info`. */
++const line = ({ mode, blob, path }: Omit<Entry, "blobBefore">) => `${mode} ${blob}\t${path}\0`;
++
++const foldersAbove = (path: string) =>
++  Array.from(path.matchAll(/\//g), ({ index }) => path.slice(0, index));
++
++const changedAt = (info: NodeFS.Stats) => Math.max(info.mtimeMs, info.ctimeMs, info.birthtimeMs);
++
++/**
++ * The files that are as they were before the turn. The system keeps the time of a file's last
++ * change, which a program cannot set. One older than the checkpoint came to its path by a move of
++ * its folder, or no ignore rule hides it any more: nothing else may hold it, so it goes only when
++ * the checkpoint has it in another folder, or its folder was moved or linked after the turn started.
++ */
++const untouchedByTurn = (
++  entries: ReadonlyArray<Entry>,
++  stats: ReadonlyMap<string, NodeFS.Stats | null>,
++  capturedAt: number,
++  startedAt: number,
++) => {
++  const named = (blob: string, path: string) => blob + path.slice(path.lastIndexOf("/"));
++  const inCheckpoint = new Set(
++    entries
++      .filter((entry) => isListed(entry.blobBefore))
++      .map((entry) => named(entry.blobBefore, `/${entry.path}`)),
++  );
++  // What is added to a folder or taken out of it sets both times; a move only the second.
++  const broughtByTurn = (folder: string) => {
++    const info = stats.get(folder);
++    if (info == null || info.ctimeMs < startedAt) return false;
++    return info.ctimeMs > info.mtimeMs || info.isSymbolicLink();
++  };
++  return entries.filter(({ path, blob, blobBefore }) => {
++    const info = stats.get(path);
++    if (info == null || info.isDirectory()) return false;
++    if (changedAt(info) >= startedAt) return false;
++    if (changedAt(info) > capturedAt) return true;
++    return (
++      !isListed(blobBefore) &&
++      !inCheckpoint.has(named(blob, `/${path}`)) &&
++      !foldersAbove(path).some(broughtByTurn)
++    );
++  });
++};
++
++type Folder = Pick<RestoreInput, "cwd" | "checkpointRef" | "excludePaths">;
++
++/**
++ * A commit of the checkpoint with the files that are as they were before the turn. Null when there
++ * is none, or a folder or file became a link in that time. A submodule is a folder of its own.
++ */
++const combine = Effect.fn("restoreBeforeTurn.combine")(function* (
++  driver: Driver,
++  { cwd, checkpointRef, excludePaths = [] }: Folder,
++  startedAt: number,
++  currentCheckpointRef: CheckpointRef,
++  withHidden: boolean,
++) {
++  const git = (args: ReadonlyArray<string>, options?: Partial<Parameters<Driver["execute"]>[0]>) =>
++    driver
++      .execute({
++        operation,
++        cwd,
++        args,
++        maxOutputBytes: VcsDriver.CHECKPOINT_DIFF_MAX_OUTPUT_BYTES,
++        // A list cut short would pass for a complete one.
++        outputMode: "error",
++        ...options,
++      })
++      .pipe(Effect.map(({ stdout }) => stdout.replace(/\n$/, "")));
++  const diffTree = "-c diff.relative=false diff-tree -r -z --raw --no-renames".split(" ");
++  const range = [checkpointRef, currentCheckpointRef, "--", "."];
++  const excluded = excludePaths.map((folder) => `:(exclude,literal)${folder}`);
++  const [paths, checkpoint, diff] = yield* Effect.all(
++    [
++      git(["rev-parse", "--show-toplevel", "--absolute-git-dir"]),
++      git(["log", "--no-walk", "--no-show-signature", "--format=%ct %P%n%B", checkpointRef]),
++      git([...diffTree, ...range, ...excluded]),
++    ],
++    { concurrency: "unbounded" },
++  );
++  const [topLevel = "", gitDirectory] = paths.split("\n");
++  const [committedAt, ...parents] = checkpoint.split("\n", 1)[0]!.trim().split(" ");
++  const capturedAt = Number(
++    /^T3-Captured-At: (\d+)$/m.exec(checkpoint)?.[1] ?? `${committedAt}000`,
++  );
++  const lookAt = (files: Iterable<string>) =>
++    Effect.forEach(
++      files,
++      (file) =>
++        Effect.promise(() => NodeFSP.lstat(`${topLevel}/${file}`).catch(() => null)).pipe(
++          Effect.map((info) => [file, info] as const),
++        ),
++      { concurrency: 32 },
++    ).pipe(Effect.map((found) => new Map(found)));
++  const scratch = <A, E>(use: (directory: string) => Effect.Effect<A, E>) =>
++    Effect.acquireUseRelease(
++      Effect.tryPromise({
++        try: () => NodeFSP.mkdtemp(`${gitDirectory}/t3-before-turn-`),
++        catch: (cause) =>
++          new VcsCheckpointStorageError({ operation, cwd, stage: "isolate", cause }),
++      }),
++      use,
++      (directory) => Effect.promise(() => NodeFSP.rm(directory, { recursive: true, force: true })),
++    );
++  let entries = Array.from(
++    diff.matchAll(/:\d{6} (\d{6}) ([0-9a-f]+) ([0-9a-f]+) [ADMT]\0([^\0]+)\0/g),
++    ([, mode = "", blobBefore = "", blob = "", path = ""]): Entry => ({
++      path,
++      mode,
++      blob,
++      blobBefore,
++    }),
++  );
++  const lookAtAll = (all: ReadonlyArray<Entry>) =>
++    lookAt(new Set(all.flatMap(({ path }) => [path, ...foldersAbove(path)])));
++  const stats = yield* lookAtAll(entries);
++  let kept = untouchedByTurn(entries, stats, capturedAt, startedAt);
++  const isIgnoreFile = ({ path }: Pick<Entry, "path">) => /(?:^|\/)\.gitignore$/i.test(path);
++  if (withHidden && entries.some((entry) => isIgnoreFile(entry) && !kept.includes(entry))) {
++    // Its rules go back, and clean then deletes what only the turn's rules hide.
++    const list = ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--full-name"];
++    const hidden = (yield* git([...list, "--directory", "--", ".", ...excluded]))
++      .split("\0")
++      // A folder that no rule names, but with only ignored content, is followed by its parts.
++      .filter(
++        (path, at, all) => path !== "" && !(path.endsWith("/") && all[at + 1]?.startsWith(path)),
++      );
++    const found = yield* lookAt(hidden);
++    // Not what is new, most of all a node_modules: nothing of the user's is in it.
++    const older = hidden.filter((path) => {
++      const info = found.get(path);
++      if (info == null) return false;
++      return (isIgnoreFile({ path }) ? changedAt(info) : info.birthtimeMs) < startedAt;
++    });
++    // An ignore file in there stays, and what it hides with it, such as a whole .venv. Not one that
++    // the turn wrote: it goes, or back to what it was.
++    const own = yield* lookAt(
++      older.flatMap((path) => (path.endsWith("/") ? `${path}.gitignore` : [])),
++    );
++    for (const [path, info] of own)
++      if (info?.isFile() && changedAt(info) < startedAt) older.push(path);
++    const probed = (path: string) => (path.endsWith("/") ? `${path}t3-probe` : path);
++    const stillHidden = yield* scratch(
++      Effect.fnUntraced(function* (directory) {
++        const env = { GIT_INDEX_FILE: `${directory}/index` };
++        const probe = { GIT_INDEX_FILE: `${directory}/probe` };
++        const { blob } = entries[0]!;
++        yield* git(["read-tree", checkpointRef], { env });
++        const own = kept.filter((entry) => isIgnoreFile(entry) && isListed(entry.blob));
++        yield* git(["update-index", "-z", "--index-info"], { env, stdin: own.map(line).join("") });
++        const rules = yield* git(["ls-files", "-z", "--", ":(top,glob)**/.gitignore"], { env });
++        yield* Effect.promise(() => NodeFSP.mkdir(`${directory}/rules`));
++        const write = ["checkout-index", "-z", "--stdin", `--prefix=${directory}/rules/`];
++        yield* git(write, { cwd: topLevel, env, stdin: rules });
++        for (const path of older.filter((file) => isIgnoreFile({ path: file }))) {
++          const [from, to] = [`${topLevel}/${path}`, `${directory}/rules/${path}`];
++          // One with an exception does not count: clean would delete what it shows.
++          yield* Effect.promise(() =>
++            NodeFSP.readFile(from, "utf8")
++              .then((text) =>
++                /^!/m.test(text) ? NodeFSP.rm(to, { force: true }) : NodeFSP.cp(from, to),
++              )
++              .catch(() => undefined),
++          );
++        }
++        const stdin = older
++          .map((path) =>
++            line({ path: probed(path), mode: "100644", blob: blob.replace(/./g, "1") }),
++          )
++          .join("");
++        yield* git(["update-index", "-z", "--index-info"], { env: probe, stdin });
++        const ignored = ["ls-files", "-z", "--cached", "--ignored", "--exclude-standard"];
++        return yield* git([`--work-tree=${directory}/rules`, ...ignored], { env: probe });
++      }),
++    ).pipe(Effect.map((paths) => new Set(paths.split("\0"))));
++    const exposed = older.filter((path) => !stillHidden.has(probed(path)));
++    // Only these folders: the ignored files of a whole workspace can be too many for one answer.
++    // In portions, since Windows takes no command of more than 32,767 characters.
++    const portions: Array<Array<string>> = [];
++    let length = Infinity;
++    for (const folder of exposed.filter((path) => path.endsWith("/"))) {
++      const pathspec = `:(top,literal)${folder}`;
++      length += pathspec.length + 1;
++      if (length > 8_000) {
++        portions.push([]);
++        length = pathspec.length;
++      }
++      portions.at(-1)!.push(pathspec);
++    }
++    const inside = yield* Effect.forEach(portions, (portion) =>
++      git([...list, "--", ...portion, ...excluded]),
++    );
++    const files = [...exposed, ...inside.flatMap((paths) => paths.split("\0"))];
++    const known = new Set(entries.map(({ path }) => path));
++    const unseen = Array.from(new Set(files))
++      .filter((path) => path !== "" && !path.endsWith("/") && !known.has(path) && !isEnvFile(path))
++      .map((path): Entry => ({ path, mode: "", blob: "", blobBefore: "" }));
++    const unseenStats = yield* lookAtAll(unseen);
++    entries = entries.concat(unseen);
++    kept = kept.concat(untouchedByTurn(unseen, unseenStats, capturedAt, startedAt));
++  }
++  if (kept.length === 0) return null;
++  // The restore removes a link made since the checkpoint before it writes or deletes there. With the
++  // turn's start as the time it would go through this one, out of the folder.
++  const folders = yield* Effect.forEach([checkpointRef, currentCheckpointRef], (ref) =>
++    git(["ls-tree", "-r", "-d", "-z", "--name-only", "--full-tree", ref]),
++  );
++  // Git lists no file at some links, such as an ignored one.
++  const unlisted = entries.filter(({ blob }) => !isListed(blob)).map(({ path }) => path);
++  const linkable = new Set([
++    ...folders.join("\0").split("\0"),
++    ...unlisted.flatMap((path) => [path, ...foldersAbove(path)]),
++  ]);
++  linkable.delete("");
++  // What stays and is itself a link is one in the combined tree too.
++  for (const { blob, blobBefore, path } of kept)
++    if (isListed(blob) || !isListed(blobBefore)) linkable.delete(path);
++  for (const info of (yield* lookAt(linkable)).values()) {
++    if (!info?.isSymbolicLink()) continue;
++    if (info.birthtimeMs >= capturedAt && info.birthtimeMs < startedAt) return null;
++  }
++  // A file that Git does not list is ignored now, or has the name of a listed one but for case.
++  const inode = ({ path }: Entry) => `${stats.get(path)?.dev}:${stats.get(path)?.ino}`;
++  const listed = new Set(entries.filter(({ blob }) => isListed(blob)).map(inode));
++  const fromDisk = (entry: Entry) =>
++    !isListed(entry.blob) && !(isListed(entry.blobBefore) && listed.has(inode(entry)));
++  const identity = {
++    GIT_AUTHOR_NAME: "T3 Code",
++    GIT_AUTHOR_EMAIL: "t3code@users.noreply.github.com",
++    GIT_COMMITTER_NAME: "T3 Code",
++    GIT_COMMITTER_EMAIL: "t3code@users.noreply.github.com",
++  };
++  const tree = yield* scratch(
++    Effect.fnUntraced(function* (directory) {
++      const env = { GIT_INDEX_FILE: `${directory}/index` };
++      const known = kept.filter((entry) => !fromDisk(entry)).map(line);
++      yield* git(["read-tree", checkpointRef], { env });
++      yield* git(["update-index", "-z", "--index-info"], { env, stdin: known.join("") });
++      // As it is on disk, since no snapshot has it, and clean spares what the index lists.
++      const stdin = kept
++        .filter(fromDisk)
++        .map(({ path }) => `${path}\0`)
++        .join("");
++      const add = ["update-index", "--add", "--replace", "-z", "--stdin"];
++      yield* git(add, { cwd: topLevel, env, stdin });
++      return yield* git(["write-tree"], { env });
++    }),
++  );
++  // With the turn's start as its time, the restore does not even rewrite the files that stay.
++  const message = `t3 checkpoint before turn\n\nT3-Captured-At: ${startedAt}`;
++  const commit = yield* git(
++    ["commit-tree", tree, ...parents.flatMap((parent) => ["-p", parent]), "-m", message],
++    { env: identity },
++  );
++  return commit;
++});
++
++/**
++ * Names `combinedRef` what is to be restored, in the folder and in each of its submodules, which
++ * have checkpoints of their own under the same names. False when nothing is to be kept anywhere.
++ */
++const combineAll = Effect.fn("restoreBeforeTurn.combineAll")(function* (
++  driver: Driver,
++  root: Folder,
++  startedAt: number,
++  currentCheckpointRef: CheckpointRef,
++  combinedRef: CheckpointRef,
++) {
++  const git = (cwd: string, args: ReadonlyArray<string>, allowNonZeroExit = false) =>
++    driver
++      .execute({ operation, cwd, args, allowNonZeroExit })
++      .pipe(Effect.map(({ stdout }) => stdout));
++  const combineFolder = (folder: Folder) => {
++    const attempt = (withHidden: boolean) =>
++      combine(driver, folder, startedAt, currentCheckpointRef, withHidden);
++    return attempt(true).pipe(
++      Effect.catch((cause) =>
++        Effect.logWarning("Trying again without the files that the turn hid from Git", cause).pipe(
++          Effect.andThen(attempt(false)),
++        ),
++      ),
++    );
++  };
++  const print = 'printf "%s\\0" "$displaypath"';
++  const listed = yield* git(root.cwd, ["submodule", "foreach", "--quiet", "--recursive", print]);
++  const submodules = listed.split("\0").filter((path) => path !== "" && !path.startsWith("../"));
++  const { checkpointRef } = root;
++  const targets = [{ cwd: root.cwd, commit: yield* combineFolder(root) }];
++  let keeps = targets[0]!.commit !== null;
++  for (const path of submodules) {
++    const cwd = `${root.cwd}/${path}`;
++    // Without a checkpoint there, the restore leaves the submodule alone.
++    const revParse = ["rev-parse", "--verify", "--quiet", `${checkpointRef}^{commit}`];
++    if ((yield* git(cwd, revParse, true)) === "") continue;
++    const commit = yield* combineFolder({ cwd, checkpointRef }).pipe(
++      // And so it does with one in which the files cannot be told apart.
++      Effect.catch((cause) =>
++        Effect.as(Effect.logWarning("A submodule stays as it is", { cwd, cause }), undefined),
++      ),
++    );
++    if (commit !== null) keeps = true;
++    if (commit !== undefined) targets.push({ cwd, commit });
++  }
++  if (!keeps) return false;
++  // In the submodules too. The folder's current snapshot can have this name until here.
++  yield* driver.checkpoints.deleteCheckpointRefs({ cwd: root.cwd, checkpointRefs: [combinedRef] });
++  const updateRef = ["-c", "core.hooksPath=/dev/null", "update-ref", combinedRef];
++  for (const { cwd, commit } of targets) {
++    yield* git(cwd, [...updateRef, commit ?? `${checkpointRef}^{commit}`]);
++  }
++  return true;
++});
++
++/**
++ * A checkpoint is taken when a turn ends, so restoring it also undoes what was edited between
++ * that and the next message. This restores what the turn found instead, when that was captured.
++ * A file that no snapshot has as the turn found it stays unless the turn changed it as well.
++ */
++export const restoreBeforeTurn = Effect.fn("restoreBeforeTurn")(function* (
++  driver: Driver,
++  input: RestoreInput,
++) {
++  const { captureCheckpoint, restoreCheckpoint, deleteCheckpointRefs } = driver.checkpoints;
++  const { cwd, excludePaths, beforeTurn } = input;
++  if (beforeTurn === undefined) return yield* restoreCheckpoint(input);
++  // It stays, for a rewind that is asked twice, until storage cleanup takes the thread's refs.
++  const { runOrdinal } = beforeTurn;
++  const start = turnStartRef(input.checkpointRef, runOrdinal ?? 0);
++  const found =
++    runOrdinal !== undefined &&
++    (yield* driver.checkpoints
++      .hasCheckpointRef({ cwd, checkpointRef: start })
++      .pipe(
++        Effect.catch((cause) =>
++          Effect.as(Effect.logWarning("Could not look for the turn's start", cause), false),
++        ),
++      ));
++  const checkpointRef = found ? start : input.checkpointRef;
++  // Named so that the next rewind deletes it, should the server stop before this one does.
++  const ref = CheckpointRef.make(
++    input.checkpointRef.replace(/(?:ordinal\/)?\d*$/, "pre-rewind-before-turn"),
++  );
++  return yield* Effect.gen(function* () {
++    const { startedAt, currentCheckpointRef: current = ref } = beforeTurn;
++    if (current === ref) {
++      const folder = { cwd, ...(excludePaths === undefined ? {} : { excludePaths }) };
++      yield* captureCheckpoint({ ...folder, checkpointRef: ref, anySize: true });
++    }
++    return yield* combineAll(driver, { ...input, checkpointRef }, startedAt, current, ref);
++  }).pipe(
++    Effect.tapError((cause) =>
++      Effect.logWarning("Could not find edits made before the turn", cause),
++    ),
++    Effect.orElseSucceed(() => false),
++    Effect.flatMap((combined) =>
++      restoreCheckpoint(combined ? { ...input, checkpointRef: ref } : input),
++    ),
++    Effect.ensuring(Effect.ignore(deleteCheckpointRefs({ cwd, checkpointRefs: [ref] }))),
++  );
++});
+diff --git a/apps/server/src/checkpointing/turnStart.test.ts b/apps/server/src/checkpointing/turnStart.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..06e996bfe051322c6f50fe17838983cee8f4c557
+--- /dev/null
++++ b/apps/server/src/checkpointing/turnStart.test.ts
+@@ -0,0 +1,83 @@
++import { assert, it } from "@effect/vitest";
++import { CheckpointRef } from "@t3tools/contracts/baseSchemas";
++import * as Effect from "effect/Effect";
++import * as Fiber from "effect/Fiber";
++import * as TestClock from "effect/testing/TestClock";
++
++import type { CheckpointStore } from "./CheckpointStore.ts";
++import { makeCaptureTurnStart } from "./turnStart.ts";
++
++const message = (store: object) =>
++  makeCaptureTurnStart({
++    hasCheckpointRef: () => Effect.succeed(false),
++    ...store,
++  } as unknown as CheckpointStore["Service"])({
++    cwd: "/folder",
++    checkpointRef: CheckpointRef.make("refs/t3/scope/ordinal/1"),
++    runOrdinal: 2,
++    excludePaths: undefined,
++  });
++
++it.effect("many changes hold up one message, and the next one is captured again", () =>
++  Effect.gen(function* () {
++    let captures = 0;
++    const deleted: Array<string> = [];
++    const send = message({
++      copyCheckpointRefIfUnchanged: () => Effect.succeed(false),
++      captureCheckpoint: () => {
++        captures += 1;
++        return captures === 1 ? Effect.never : Effect.succeed(null);
++      },
++      deleteCheckpointRefs: ({ checkpointRefs }: { checkpointRefs: ReadonlyArray<string> }) =>
++        Effect.sync(() => deleted.push(...checkpointRefs)),
++    });
++    const first = yield* Effect.forkChild(send, { startImmediately: true });
++    yield* TestClock.adjust("5 seconds");
++    yield* Fiber.join(first);
++    assert.deepEqual(deleted, ["refs/t3/scope/ordinal/2-start"]);
++    yield* send;
++    assert.equal(captures, 2);
++    assert.lengthOf(deleted, 1);
++  }),
++);
++
++it.effect("a folder that is too slow holds a message for five seconds, and then rests", () =>
++  Effect.gen(function* () {
++    let looks = 0;
++    const send = message({
++      copyCheckpointRefIfUnchanged: () => {
++        looks += 1;
++        return Effect.never;
++      },
++    });
++    const first = yield* Effect.forkChild(send, { startImmediately: true });
++    yield* TestClock.adjust("4900 millis");
++    assert.isUndefined(first.pollUnsafe());
++    yield* TestClock.adjust("100 millis");
++    yield* Fiber.join(first);
++    yield* send;
++    assert.equal(looks, 1);
++    yield* TestClock.adjust("10 minutes");
++    const later = yield* Effect.forkChild(send, { startImmediately: true });
++    assert.equal(looks, 2);
++    yield* Fiber.interrupt(later);
++  }),
++);
++
++it.effect("a message that is stopped, or whose look fails, leaves the next one its look", () =>
++  Effect.gen(function* () {
++    let looks = 0;
++    const send = message({
++      copyCheckpointRefIfUnchanged: () => {
++        looks += 1;
++        return looks === 1 ? Effect.never : Effect.fail("unreadable");
++      },
++    });
++    const stopped = yield* Effect.forkChild(send, { startImmediately: true });
++    yield* Fiber.interrupt(stopped);
++    yield* send;
++    assert.equal(looks, 2);
++    yield* send;
++    assert.equal(looks, 3);
++  }),
++);
+diff --git a/apps/server/src/checkpointing/turnStart.ts b/apps/server/src/checkpointing/turnStart.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..3704bc8e1c4fb91120c780842ba264fc74d387d7
+--- /dev/null
++++ b/apps/server/src/checkpointing/turnStart.ts
+@@ -0,0 +1,68 @@
++import { CheckpointRef } from "@t3tools/contracts/baseSchemas";
++import * as Clock from "effect/Clock";
++import * as Effect from "effect/Effect";
++
++import type { CheckpointStore } from "./CheckpointStore.ts";
++
++/** Look and snapshot together get no longer than this. Without one the message goes out as well. */
++const BUDGET = "5 seconds";
++/** How long a folder is left alone in which even the look for changes took that long. */
++const REST_MS = 10 * 60_000;
++
++/** The folder as the run with this ordinal found it. Storage cleanup knows the name. */
++export const turnStartRef = (checkpointRef: CheckpointRef, runOrdinal: number) =>
++  CheckpointRef.make(checkpointRef.replace(/\d*$/, `${runOrdinal}-start`));
++
++/**
++ * A checkpoint is taken when a turn ends, so what the user does before the next message is in
++ * none. This keeps the folder as the run finds it. No other run ever gets the same ordinal.
++ */
++export const makeCaptureTurnStart = (store: CheckpointStore["Service"]) => {
++  const restsUntil = new Map<string, number>();
++  return (input: {
++    readonly cwd: string;
++    /** The run's baseline. An unchanged folder only gives it a second name. */
++    readonly checkpointRef: CheckpointRef;
++    readonly runOrdinal: number;
++    readonly excludePaths: ReadonlyArray<string> | undefined;
++  }) =>
++    Effect.suspend(() => {
++      const { cwd, checkpointRef, excludePaths } = input;
++      const startRef = turnStartRef(checkpointRef, input.runOrdinal);
++      const folder = { cwd, ...(excludePaths === undefined ? {} : { excludePaths }) };
++      let looking = false;
++      return Effect.gen(function* () {
++        if ((yield* Clock.currentTimeMillis) < (restsUntil.get(cwd) ?? 0)) return;
++        // The run is started again: what it found the first time counts.
++        if (yield* store.hasCheckpointRef({ cwd, checkpointRef: startRef })) return;
++        looking = true;
++        const unchanged = yield* store.copyCheckpointRefIfUnchanged({
++          ...folder,
++          fromCheckpointRef: checkpointRef,
++          toCheckpointRef: startRef,
++        });
++        looking = false;
++        if (unchanged) return;
++        yield* store.captureCheckpoint({ ...folder, checkpointRef: startRef }).pipe(
++          // Cut off, it can lack a submodule's part.
++          Effect.onError(() =>
++            Effect.ignore(store.deleteCheckpointRefs({ cwd, checkpointRefs: [startRef] })),
++          ),
++        );
++      }).pipe(
++        Effect.timeout(BUDGET),
++        // Many changes only hold up one message: the checkpoint after its turn takes them in.
++        Effect.tapErrorTag("TimeoutError", () =>
++          Effect.map(Clock.currentTimeMillis, (now) => {
++            if (looking) restsUntil.set(cwd, now + REST_MS);
++          }),
++        ),
++        Effect.catch((cause) =>
++          Effect.logWarning("The turn starts without a snapshot of edits made before it", {
++            cwd,
++            cause,
++          }),
++        ),
++      );
++    }).pipe(Effect.withSpan("captureTurnStart"));
++};
+diff --git a/apps/server/src/orchestration-v2/CheckpointRollbackService.ts b/apps/server/src/orchestration-v2/CheckpointRollbackService.ts
+index ba839187c9f4efa491e2e0a5498b9929954e56d5..0512c490a739e21205ba8fb5c783d83867aca753 100644
+--- a/apps/server/src/orchestration-v2/CheckpointRollbackService.ts
++++ b/apps/server/src/orchestration-v2/CheckpointRollbackService.ts
+@@ -25,2 +25,3 @@ import * as Schema from "effect/Schema";
+ 
++import { firstStart } from "../checkpointing/restoreBeforeTurn.ts";
+ import * as GitWorkflowService from "../git/GitWorkflowService.ts";
+@@ -606,2 +607,7 @@ export const layer: Layer.Layer<
+           ...(input.requestedAt === undefined ? {} : { requestedAt: input.requestedAt }),
++          beforeTurn: yield* firstStart(
++            context,
++            checkpoint,
++            projections.getThreadRecords(input.threadId, ["runs", "attempts"]),
++          ),
+         });
+diff --git a/apps/server/src/orchestration-v2/CheckpointService.ts b/apps/server/src/orchestration-v2/CheckpointService.ts
+index 4b396208bdace74b857387085e841536a6ebb5fd..0af386929aa24524abbbfddc90ea2a42ba424778 100644
+--- a/apps/server/src/orchestration-v2/CheckpointService.ts
++++ b/apps/server/src/orchestration-v2/CheckpointService.ts
+@@ -39,2 +39,4 @@ import type { CheckpointStoreError } from "../checkpointing/Errors.ts";
+ import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
++import type { BeforeTurn } from "../checkpointing/restoreBeforeTurn.ts";
++import { makeCaptureTurnStart } from "../checkpointing/turnStart.ts";
+ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+@@ -225,2 +227,4 @@ export interface CheckpointServiceV2Shape {
+     readonly sourceOrdinalWithinScope?: number | undefined;
++    /** The run that starts. With it, the folder is kept as that run finds it as well. */
++    readonly runOrdinal?: number;
+     /**
+@@ -307,2 +311,4 @@ export interface CheckpointServiceV2Shape {
+     readonly requestedAt?: DateTime.Utc;
++    /** The first turn that goes: edits before it stay. */
++    readonly beforeTurn?: BeforeTurn;
+   }) => Effect.Effect<void, CheckpointServiceV2Error>;
+@@ -599,2 +605,4 @@ export const layer: Layer.Layer<
+ 
++    const captureTurnStart = makeCaptureTurnStart(checkpointStore);
++
+     // What this process knows of each repository scope's folder as of a run ordinal. With
+@@ -641,2 +649,16 @@ export const layer: Layer.Layer<
+ 
++    // What the person changed since the baseline, so each message needs it, also with an inherited one.
++    const captureStartLocked = Effect.fnUntraced(function* (input: {
++      readonly scope: OrchestrationV2CheckpointScope;
++      readonly checkpointRef: CheckpointRef;
++      readonly runOrdinal?: number;
++      readonly excludePaths: ReadonlyArray<string> | undefined;
++    }) {
++      const { checkpointRef, runOrdinal, excludePaths } = input;
++      if (runOrdinal === undefined || oversizedScopes.has(input.scope.id)) return;
++      const { cwd } = input.scope;
++      if (yield* FiberMap.has(preparations, cwd)) return;
++      yield* captureTurnStart({ cwd, checkpointRef, runOrdinal, excludePaths });
++    });
++
+     const captureScopeBaselineLocked = (input: {
+@@ -645,2 +667,3 @@ export const layer: Layer.Layer<
+       readonly sourceOrdinalWithinScope?: number | undefined;
++      readonly runOrdinal?: number;
+       readonly excludePaths: ReadonlyArray<string> | undefined;
+@@ -662,4 +685,5 @@ export const layer: Layer.Layer<
+           });
++          const captureStart = captureStartLocked({ ...input, checkpointRef });
+           if (exists) {
+-            return;
++            return yield* captureStart;
+           }
+@@ -680,3 +704,3 @@ export const layer: Layer.Layer<
+               ));
+-          if (copied) return;
++          if (copied) return yield* captureStart;
+ 
+@@ -692,2 +716,3 @@ export const layer: Layer.Layer<
+           ).pipe(
++            Effect.andThen(captureStart),
+             Effect.catchTags({
+@@ -1316,2 +1341,11 @@ export const layer: Layer.Layer<
+                   ...(prepared === undefined ? {} : { prepared }),
++                  ...(input.beforeTurn === undefined
++                    ? {}
++                    : {
++                        beforeTurn: {
++                          ...input.beforeTurn,
++                          // A kept snapshot is of an earlier rewind, not of the folder as it is now.
++                          ...(kept ? {} : { currentCheckpointRef: preRewindRef }),
++                        },
++                      }),
+                 });
+@@ -1614,5 +1648,18 @@ export const layer: Layer.Layer<
+       );
++      const captureRoot = (excludePaths: ReadonlyArray<string> | undefined) =>
++        inherited
++          ? Effect.flatMap(
++              checkpointRefFor({
++                scopeId: input.scope.id,
++                ordinalWithinScope: input.ordinalWithinScope,
++              }),
++              (checkpointRef) =>
++                withWorkspaceLock(
++                  input.scope.cwd,
++                  captureStartLocked({ ...input, checkpointRef, excludePaths }),
++                ),
++            )
++          : captureScopeBaseline({ ...input, excludePaths });
+       if (repositories.length === 0) {
+-        if (inherited) return;
+-        return yield* captureScopeBaseline({ ...input, excludePaths: undefined });
++        return yield* captureRoot(undefined);
+       }
+@@ -1623,7 +1670,3 @@ export const layer: Layer.Layer<
+         [
+-          inherited
+-            ? Effect.succeed(Exit.void)
+-            : Effect.exit(
+-                captureScopeBaseline({ ...input, excludePaths: nested.get(input.scope.id) }),
+-              ),
++          Effect.exit(captureRoot(nested.get(input.scope.id))),
+           captureRepositoryBaselines({
+diff --git a/apps/server/src/orchestration-v2/RestoreBeforeTurn.test.ts b/apps/server/src/orchestration-v2/RestoreBeforeTurn.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..29b26f8696066f79a464362dfdf47a3763ac0d83
+--- /dev/null
++++ b/apps/server/src/orchestration-v2/RestoreBeforeTurn.test.ts
+@@ -0,0 +1,1049 @@
++// oxlint-disable effecttsgo/node-builtin-import -- Effect's FileSystem has no time of the last change.
++import * as NodeFSP from "node:fs/promises";
++
++import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
++import * as NodeServices from "@effect/platform-node/NodeServices";
++import { assert, expect, it } from "@effect/vitest";
++import {
++  CheckpointId,
++  CheckpointScopeId,
++  EventId,
++  NodeId,
++  ProjectId,
++  ProviderSessionId,
++  ProviderThreadId,
++  ProviderTurnId,
++  RunAttemptId,
++  RunId,
++  ThreadId,
++} from "@t3tools/contracts/baseSchemas";
++import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
++import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
++import * as DateTime from "effect/DateTime";
++import * as Effect from "effect/Effect";
++import * as FileSystem from "effect/FileSystem";
++import * as Layer from "effect/Layer";
++import * as Path from "effect/Path";
++
++import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
++import type { BeforeTurn } from "../checkpointing/restoreBeforeTurn.ts";
++import * as ServerConfig from "../config.ts";
++import * as GitWorkflowService from "../git/GitWorkflowService.ts";
++import * as SqlitePersistence from "../persistence/Sqlite.ts";
++import * as ServerSettings from "../serverSettings.ts";
++import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
++import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
++import * as VcsProcess from "../vcs/VcsProcess.ts";
++import * as CheckpointRollbackService from "./CheckpointRollbackService.ts";
++import * as CheckpointService from "./CheckpointService.ts";
++import * as EventSink from "./EventSink.ts";
++import * as ProjectStore from "./ProjectStore.ts";
++import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
++import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
++import {
++  checkpointCapturedEvent,
++  checkpointScopeCreatedEvent,
++  makeCheckpoint,
++  makeCheckpointScope,
++  makeRollbackAdapter,
++  workspaceFoldersTestLayer,
++} from "../../testkit/CheckpointFixtures.ts";
++import {
++  makeProviderThread,
++  makeRun,
++  makeThread,
++  providerThreadUpdatedEvent,
++  runEvent,
++  threadCreatedEvent,
++} from "../../testkit/PersistenceFixtures.ts";
++import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
++import { layerNoTaskFolders } from "../../testkit/ProviderTurnStartFixtures.ts";
++
++const driver = ProviderDriverKind.make("codex");
++const instanceId = ProviderInstanceId.make("before-turn-instance");
++const threadId = ThreadId.make("before-turn");
++const providerThreadId = ProviderThreadId.make("before-turn-provider");
++const scopeId = CheckpointScopeId.make("before-turn-scope");
++
++const makeLayer = (worktreesDir: string) => {
++  const databaseLayer = SqlitePersistence.layerMemory;
++  const configLayer = Layer.effect(
++    ServerConfig.ServerConfig,
++    Effect.map(ServerConfig.ServerConfig, (config) => ({ ...config, worktreesDir })),
++  ).pipe(Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-before-turn-" })));
++  const vcsLayer = Layer.fresh(VcsDriverRegistry.layer).pipe(Layer.provide(VcsProcess.layer));
++  const checkpointsLayer = Layer.fresh(CheckpointService.layer).pipe(
++    Layer.provide(
++      Layer.mergeAll(
++        IdAllocator.layer,
++        Layer.fresh(CheckpointStore.layer).pipe(Layer.provide(vcsLayer)),
++        workspaceFoldersTestLayer(),
++      ),
++    ),
++  );
++  const projectsLayer = ProjectStore.layer.pipe(Layer.provide(databaseLayer));
++  const runtimeLayer = ProviderReplayHarness.layerWithRegistry(
++    { name: "restore-before-turn" },
++    ProviderAdapterRegistry.layerFromAdapters([makeRollbackAdapter({ instanceId, driver })]),
++    {
++      databaseLayer,
++      runEffectWorker: false,
++      settings: { providerInstances: { [instanceId]: { driver, enabled: true } } },
++    },
++  );
++  const services = Layer.mergeAll(projectsLayer, runtimeLayer, checkpointsLayer);
++  return Layer.mergeAll(
++    services,
++    VcsProcess.layer,
++    Layer.fresh(CheckpointRollbackService.layer).pipe(
++      Layer.provide(
++        Layer.mergeAll(
++          services,
++          configLayer,
++          ServerSettings.layerTest(),
++          ThreadCommandExecutor.layer,
++          IdAllocator.layer,
++          layerNoTaskFolders,
++          GitWorkflowService.layerGitOnly.pipe(
++            Layer.provide(vcsLayer),
++            Layer.provide(GitVcsDriver.layer.pipe(Layer.provide(configLayer))),
++          ),
++        ),
++      ),
++    ),
++  ).pipe(Layer.provideMerge(Layer.merge(NodeCrypto.layer, NodeServices.layer)));
++};
++
++/** A thread in a worktree of its own, with the first snapshot taken. */
++const withWorktree = <A, E, R>(
++  use: (worktree: {
++    readonly cwd: string;
++    readonly repoDir: string;
++    readonly scope: ReturnType<typeof makeCheckpointScope>;
++    readonly git: (...args: ReadonlyArray<string>) => Effect.Effect<string>;
++    readonly write: (file: string, contents: string) => Effect.Effect<void>;
++    /** The contents of every file, by path. */
++    readonly files: Effect.Effect<Record<string, string>>;
++  }) => Effect.Effect<A, E, R>,
++) =>
++  Effect.gen(function* () {
++    const fs = yield* FileSystem.FileSystem;
++    const path = yield* Path.Path;
++    const parent = yield* fs.realPath(
++      yield* fs.makeTempDirectoryScoped({ prefix: "t3-before-turn-" }),
++    );
++    const repoDir = path.join(parent, "repo");
++    const worktreesDir = path.join(parent, "worktrees");
++    const cwd = path.join(worktreesDir, "worktree");
++    yield* Effect.gen(function* () {
++      const vcsProcess = yield* VcsProcess.VcsProcess;
++      const git = (...args: ReadonlyArray<string>) =>
++        vcsProcess
++          .run({
++            operation: "RestoreBeforeTurn.test",
++            command: "git",
++            cwd: args[0]!,
++            args: args.slice(1),
++          })
++          .pipe(
++            Effect.map(({ stdout }) => stdout),
++            Effect.orDie,
++          );
++      const write = (file: string, contents: string) =>
++        fs
++          .makeDirectory(path.dirname(path.join(cwd, file)), { recursive: true })
++          .pipe(Effect.andThen(fs.writeFileString(path.join(cwd, file), contents)), Effect.orDie);
++      yield* fs.makeDirectory(worktreesDir);
++      yield* git(parent, "init", "-b", "main", repoDir);
++      yield* git(repoDir, "config", "user.email", "test@example.test");
++      yield* git(repoDir, "config", "user.name", "Test");
++      yield* fs.writeFileString(path.join(repoDir, "app.py"), "start\n");
++      yield* fs.writeFileString(path.join(repoDir, "both.py"), "start\n");
++      yield* git(repoDir, "add", ".");
++      yield* git(repoDir, "commit", "-m", "initial");
++      yield* git(repoDir, "worktree", "add", "-b", "feature", cwd);
++      const scope = makeCheckpointScope(threadId, scopeId, yield* DateTime.now, {
++        providerThreadId,
++        cwd,
++      });
++      const checkpoints = yield* CheckpointService.CheckpointServiceV2;
++      yield* checkpoints.captureBaseline({ scope, ordinalWithinScope: 0 });
++      yield* pause;
++      yield* use({
++        cwd,
++        repoDir,
++        scope,
++        git: (...args) => git(cwd, ...args),
++        write,
++        files: git(cwd, "ls-files", "-z", "--cached", "--others", "--deduplicate").pipe(
++          Effect.flatMap((list) =>
++            Effect.forEach(list.split("\0").filter(Boolean), (file) =>
++              fs.readFileString(path.join(cwd, file)).pipe(
++                Effect.map((contents) => [[file, contents.trim()] as const]),
++                Effect.orElseSucceed(() => []),
++              ),
++            ),
++          ),
++          Effect.map((entries) => Object.fromEntries(entries.flat())),
++        ),
++      });
++    }).pipe(Effect.provide(makeLayer(worktreesDir)));
++  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
++
++const changedAt = (file: string) =>
++  Effect.promise(() => NodeFSP.stat(file).then((info) => info.ctimeMs));
++
++/** Until a new file gets a time that much later: file systems are some milliseconds behind. */
++const waitFor = Effect.fnUntraced(
++  function* (milliseconds: number) {
++    const fs = yield* FileSystem.FileSystem;
++    const probe = yield* fs.makeTempFileScoped({ prefix: "t3-before-turn-" });
++    const touch = () =>
++      NodeFSP.writeFile(probe, "probe")
++        .then(() => NodeFSP.stat(probe))
++        .then((info) => info.ctimeMs);
++    const now = DateTime.toEpochMillis(yield* DateTime.now);
++    const touched = expect.poll(touch, { interval: 2, timeout: 5_000 });
++    yield* Effect.promise(() => touched.toBeGreaterThan(now + milliseconds));
++  },
++  Effect.scoped,
++  Effect.orDie,
++);
++const pause = waitFor(1);
++
++const capture = Effect.fnUntraced(function* (
++  scope: ReturnType<typeof makeCheckpointScope>,
++  ordinal: number,
++) {
++  const checkpoints = yield* CheckpointService.CheckpointServiceV2;
++  const checkpoint = yield* checkpoints.capture({
++    scope,
++    runId: RunId.make(`run-${ordinal}`),
++    nodeId: NodeId.make(`node-${ordinal}`),
++    ordinalWithinScope: ordinal,
++    appRunOrdinal: ordinal,
++    capturedAt: yield* DateTime.now,
++  });
++  yield* pause;
++  return checkpoint;
++});
++
++/** Between what the user did before a message and what its turn does. */
++const turnStart = Effect.gen(function* () {
++  yield* pause;
++  const startedAt = DateTime.toEpochMillis(yield* DateTime.now);
++  yield* pause;
++  return startedAt;
++});
++
++/**
++ * A message, in the server's order: its run is noted as started when the session is ready, and the
++ * turn then waits for the snapshot, which can still be on its way.
++ */
++const send = Effect.fnUntraced(function* (
++  scope: ReturnType<typeof makeCheckpointScope>,
++  ordinal: number,
++  meanwhile: ReturnType<typeof waitFor> = pause,
++) {
++  const checkpoints = yield* CheckpointService.CheckpointServiceV2;
++  const startedAt = yield* turnStart;
++  yield* meanwhile;
++  yield* checkpoints.captureBaseline({
++    scope,
++    ordinalWithinScope: ordinal - 1,
++    runOrdinal: ordinal,
++  });
++  yield* pause;
++  return { startedAt, runOrdinal: ordinal };
++});
++
++it.live.each([
++  { name: "asked twice", first: true, turn: "started" as const, found: false },
++  { name: "after the chat alone was", first: false, turn: "started" as const, found: false },
++  { name: "when no agent was reached", first: true, turn: "none" as const, found: false },
++  { name: "never confirmed as started", first: true, turn: "unconfirmed" as const, found: false },
++  { name: "captured and asked twice", first: true, turn: "started" as const, found: true },
++  { name: "captured, after the chat", first: false, turn: "started" as const, found: true },
++  { name: "captured, not confirmed", first: true, turn: "unconfirmed" as const, found: true },
++])("Edit from here keeps what the user did before the message, $name", ({ first, turn, found }) =>
++  withWorktree(({ cwd, repoDir, scope, git, write, files }) =>
++    Effect.gen(function* () {
++      const checkpointId = CheckpointId.make("before-turn-checkpoint");
++
++      yield* write("app.py", "mine\n");
++      yield* write("notes/mine.txt", "mine\n");
++      yield* write("odd [n]*me.txt", "mine\n");
++      yield* write("both.py", "mine\n");
++      const before = yield* changedAt(`${cwd}/app.py`);
++      yield* pause;
++      const startedAt = yield* DateTime.now;
++      yield* (yield* CheckpointService.CheckpointServiceV2).captureBaseline({
++        scope,
++        ordinalWithinScope: 0,
++        ...(found ? { runOrdinal: 1 } : {}),
++      });
++      yield* pause;
++      if (turn !== "none") {
++        yield* write("two.txt", "turn\n");
++        yield* write("notes/turn.txt", "turn\n");
++        yield* write("both.py", "turn\n");
++      }
++
++      const modelSelection = { instanceId, model: "test" };
++      yield* (yield* ProjectStore.ProjectStoreV2).apply({
++        sequence: 0,
++        eventId: EventId.make("before-turn:project"),
++        aggregateKind: "project",
++        aggregateId: ProjectId.make("before-turn-project"),
++        occurredAt: DateTime.formatIso(startedAt),
++        commandId: null,
++        causationEventId: null,
++        correlationId: null,
++        metadata: {},
++        type: "project.created",
++        payload: {
++          projectId: ProjectId.make("before-turn-project"),
++          title: "Project",
++          workspaceRoot: repoDir,
++          defaultModelSelection: null,
++          scripts: [],
++          createdAt: DateTime.formatIso(startedAt),
++          updatedAt: DateTime.formatIso(startedAt),
++        },
++      });
++      yield* (yield* EventSink.EventSinkV2).write({
++        events: [
++          threadCreatedEvent(
++            "before-turn:thread",
++            makeThread(threadId, startedAt, {
++              projectId: ProjectId.make("before-turn-project"),
++              providerInstanceId: instanceId,
++              modelSelection,
++              worktreePath: cwd,
++              branch: "feature",
++              activeProviderThreadId: providerThreadId,
++            }),
++          ),
++          providerThreadUpdatedEvent(
++            "before-turn:provider-thread",
++            makeProviderThread(threadId, providerThreadId, startedAt, {
++              driver,
++              providerInstanceId: instanceId,
++              providerSessionId: ProviderSessionId.make("before-turn-session"),
++              nativeThreadRef: { driver, nativeId: "before-turn-native", strength: "strong" },
++            }),
++          ),
++          checkpointScopeCreatedEvent("before-turn:scope", scope),
++          checkpointCapturedEvent(
++            "before-turn:checkpoint",
++            makeCheckpoint(threadId, scopeId, 0, startedAt, {
++              id: checkpointId,
++              ref: yield* CheckpointService.checkpointRefForScopeOrdinal({
++                scopeId,
++                ordinalWithinScope: 0,
++              }),
++            }),
++          ),
++          runEvent(
++            "before-turn:run",
++            "run.created",
++            makeRun(threadId, RunId.make("before-turn-run"), startedAt, {
++              ordinal: 1,
++              providerInstanceId: instanceId,
++              modelSelection,
++              providerThreadId,
++              activeAttemptId: RunAttemptId.make("before-turn-attempt"),
++              ...(turn === "started" ? {} : { status: "failed", startedAt: null }),
++            }),
++          ),
++          {
++            id: EventId.make("before-turn:attempt"),
++            type: "run-attempt.created",
++            threadId,
++            runId: RunId.make("before-turn-run"),
++            providerInstanceId: instanceId,
++            occurredAt: startedAt,
++            payload: {
++              id: RunAttemptId.make("before-turn-attempt"),
++              runId: RunId.make("before-turn-run"),
++              attemptOrdinal: 1,
++              rootNodeId: NodeId.make("before-turn-node"),
++              providerInstanceId: instanceId,
++              providerThreadId,
++              providerTurnId: null,
++              reason: "initial",
++              status: "completed",
++              startedAt: null,
++              completedAt: null,
++            },
++          },
++        ],
++      });
++      if (turn !== "none") {
++        yield* (yield* EventSink.EventSinkV2).write({
++          events: [
++            {
++              id: EventId.make("before-turn:provider-turn"),
++              type: "provider-turn.updated",
++              threadId,
++              providerInstanceId: instanceId,
++              occurredAt: startedAt,
++              payload: {
++                id: ProviderTurnId.make("before-turn-provider-turn"),
++                providerThreadId,
++                nodeId: NodeId.make("before-turn-node"),
++                runAttemptId: RunAttemptId.make("before-turn-attempt"),
++                nativeTurnRef: null,
++                ordinal: 1,
++                status: "completed",
++                startedAt,
++                completedAt: startedAt,
++              },
++            },
++          ],
++        });
++      }
++
++      const service = yield* CheckpointRollbackService.CheckpointRollbackServiceV2;
++      const rewind = { threadId, providerThreadId, checkpointId, scopeId };
++      yield* service.execute({ ...rewind, restoreFiles: first });
++      // The run is rolled back by now, as when a second device still shows the question.
++      yield* service.execute({ ...rewind, restoreFiles: true });
++      const beforeMessage = {
++        "app.py": "mine",
++        "notes/mine.txt": "mine",
++        "odd [n]*me.txt": "mine",
++        // A turn wrote over it. Only a snapshot has what was there before.
++        "both.py": found || turn === "none" ? "mine" : "start",
++      };
++      assert.deepEqual(yield* files, beforeMessage);
++      // Not even written anew: a second try would take it for the turn's.
++      assert.equal(yield* changedAt(`${cwd}/app.py`), before);
++      const refs = yield* git("for-each-ref");
++      assert.notInclude(refs, "pre-rewind");
++      assert[found ? "include" : "notInclude"](refs, "/1-start");
++      if (!found) return;
++      // Asked again after changes by hand, in place and as a new file: none of them goes missing.
++      for (const file of ["both.py", "notes/mine.txt"]) {
++        yield* pause;
++        yield* write(file, "by hand\n");
++        yield* write("copy.tmp", "by hand\n");
++        yield* Effect.promise(() => NodeFSP.rename(`${cwd}/copy.tmp`, `${cwd}/app.py`));
++        yield* pause;
++        yield* service.execute({ ...rewind, restoreFiles: true });
++        assert.deepEqual(yield* files, beforeMessage);
++      }
++    }),
++  ),
++);
++
++it.live.each(["lib/a.txt", "lib"])("a revert does not go through a link made where %s was", (was) =>
++  withWorktree(({ cwd, repoDir, scope, git, write, files }) =>
++    Effect.gen(function* () {
++      const fs = yield* FileSystem.FileSystem;
++      const checkpoints = yield* CheckpointService.CheckpointServiceV2;
++      yield* write(was, "start\n");
++      yield* pause;
++      const checkpoint = yield* capture(scope, 1);
++      // Ignored, it is no file to Git, as a junction on Windows is none.
++      const outside = `${repoDir}/../outside`;
++      yield* fs.makeDirectory(outside);
++      yield* fs.writeFileString(`${outside}/a.txt`, "outside\n");
++      yield* fs.writeFileString(`${repoDir}/.git/info/exclude`, "lib\n");
++      yield* fs.remove(`${cwd}/lib`, { recursive: true });
++      yield* fs.symlink(outside, `${cwd}/lib`);
++      yield* write("app.py", "mine\n");
++      const turnStartedAt = yield* turnStart;
++      yield* checkpoints.restore({
++        targets: [{ scope, checkpoint }],
++        scopes: [scope],
++        beforeTurn: { startedAt: turnStartedAt },
++      });
++      assert.equal(yield* fs.readFileString(`${outside}/a.txt`), "outside\n");
++      const now = yield* Effect.promise(() => NodeFSP.lstat(`${cwd}/lib`));
++      assert.isFalse(now.isSymbolicLink());
++      assert.equal(yield* fs.readFileString(`${cwd}/${was}`), "start\n");
++      // The old restore, which takes the link away first, also undoes this.
++      assert.equal((yield* files)["app.py"], "start");
++      assert.notInclude(yield* git("for-each-ref"), "-start");
++    }),
++  ),
++);
++
++it.live("a second revert further back undoes what the first one kept", () =>
++  withWorktree(({ scope, git, write, files }) =>
++    Effect.gen(function* () {
++      const checkpoints = yield* CheckpointService.CheckpointServiceV2;
++      const turn = Effect.fnUntraced(function* (ordinal: number, edits: Effect.Effect<void>) {
++        const startedAt = yield* turnStart;
++        yield* edits;
++        return { startedAt, checkpoint: yield* capture(scope, ordinal) };
++      });
++      const start = yield* checkpoints.materializeBaselineCheckpoint({
++        scope,
++        ordinalWithinScope: 0,
++        nodeId: NodeId.make("node-0"),
++        capturedAt: yield* DateTime.now,
++      });
++
++      yield* write("first.txt", "mine\n");
++      const first = yield* turn(1, write("lib/a.txt", "turn 1\n"));
++      yield* write("second.txt", "mine\n");
++      yield* write("app.py", "mine\n");
++      const renames = git("mv", "both.py", "renamed.py").pipe(
++        Effect.andThen(git("add", "lib")),
++        Effect.andThen(git("mv", "lib", "moved")),
++        Effect.andThen(write("two.txt", "turn 2\n")),
++      );
++      const second = yield* turn(2, renames);
++
++      const targets = [{ scope, checkpoint: first.checkpoint }];
++      yield* checkpoints.restore({ targets, scopes: [scope], beforeTurn: second });
++      const beforeSecond = {
++        "app.py": "mine",
++        "both.py": "start",
++        "first.txt": "mine",
++        "lib/a.txt": "turn 1",
++        "second.txt": "mine",
++      };
++      assert.deepEqual(yield* files, beforeSecond);
++      // Again, as when the server stopped before it noted the first one.
++      yield* checkpoints.restore({ targets, scopes: [scope], beforeTurn: second });
++      assert.deepEqual(yield* files, beforeSecond);
++
++      yield* checkpoints.restore({
++        targets: [{ scope, checkpoint: start }],
++        scopes: [scope],
++        beforeTurn: first,
++      });
++      assert.deepEqual(yield* files, {
++        "app.py": "start",
++        "both.py": "start",
++        "first.txt": "mine",
++      });
++    }),
++  ),
++);
++
++it.live("older files stay when a folder came with them, or a rule no longer hides them", () =>
++  withWorktree(({ cwd, repoDir, scope, write, files }) =>
++    Effect.gen(function* () {
++      const fs = yield* FileSystem.FileSystem;
++      const outside = `${repoDir}/../outside`;
++      yield* fs.makeDirectory(`${outside}/assets/deep`, { recursive: true });
++      yield* fs.writeFileString(`${outside}/assets/deep/a.txt`, "mine\n");
++      yield* fs.makeDirectory(`${outside}/vendor`);
++      yield* fs.writeFileString(`${outside}/vendor/v.txt`, "vendor\n");
++      yield* write("lib/a.txt", "a\n");
++      yield* write("lib/b.txt", "b\n");
++      yield* write(".gitignore", "local.cfg\n");
++      yield* write("local.cfg", "mine\n");
++      yield* pause;
++      const checkpoint = yield* capture(scope, 1);
++
++      yield* fs.rename(`${outside}/assets`, `${cwd}/assets`);
++      yield* write(".gitignore", "\n");
++      const turnStartedAt = yield* turnStart;
++      yield* write("assets/turn.txt", "turn\n");
++      yield* fs.rename(`${outside}/vendor`, `${cwd}/vendor`);
++      yield* fs.rename(`${cwd}/lib`, `${cwd}/moved`);
++      // As an editor saves, which leaves the folder's times as an added file does.
++      yield* write("moved/a.tmp", "turn\n");
++      yield* fs.rename(`${cwd}/moved/a.tmp`, `${cwd}/moved/a.txt`);
++
++      yield* (yield* CheckpointService.CheckpointServiceV2).restore({
++        targets: [{ scope, checkpoint }],
++        scopes: [scope],
++        beforeTurn: { startedAt: turnStartedAt },
++      });
++      assert.deepEqual(yield* files, {
++        ".gitignore": "",
++        "app.py": "start",
++        "both.py": "start",
++        "assets/deep/a.txt": "mine",
++        "lib/a.txt": "a",
++        "lib/b.txt": "b",
++        "local.cfg": "mine",
++      });
++    }),
++  ),
++);
++
++it.live.each(["left", "changed"])(
++  "a file stays that the user edited and hid from Git, with the rule %s by the turn",
++  (rule) =>
++    withWorktree(({ scope, write, files }) =>
++      Effect.gen(function* () {
++        yield* write("data.txt", "turn 1\n");
++        const checkpoint = yield* capture(scope, 1);
++        yield* write(".gitignore", "data.txt\n");
++        yield* write("data.txt", "mine\n");
++        const turnStartedAt = yield* turnStart;
++        yield* write("two.txt", "turn\n");
++        if (rule === "changed") yield* write(".gitignore", "data.txt\nbuild\n");
++        yield* (yield* CheckpointService.CheckpointServiceV2).restore({
++          targets: [{ scope, checkpoint }],
++          scopes: [scope],
++          beforeTurn: { startedAt: turnStartedAt },
++        });
++        assert.deepEqual(yield* files, {
++          ...(rule === "changed" ? {} : { ".gitignore": "data.txt" }),
++          "app.py": "start",
++          "both.py": "start",
++          "data.txt": "mine",
++        });
++      }),
++    ),
++);
++
++it.live("a rewind keeps them also when the one before it was cut off", () =>
++  withWorktree(({ scope, git, write, files }) =>
++    Effect.gen(function* () {
++      const checkpoint = yield* capture(scope, 1);
++      yield* write("app.py", "earlier\n");
++      const earlier = yield* capture(scope, 2);
++      yield* git("update-ref", checkpoint.ref.replace(/ordinal\/1$/, "pre-rewind"), earlier.ref);
++      yield* write("app.py", "mine\n");
++      const turnStartedAt = yield* turnStart;
++      yield* write("both.py", "turn\n");
++      yield* write("two.txt", "turn\n");
++      yield* (yield* CheckpointService.CheckpointServiceV2).restore({
++        targets: [{ scope, checkpoint }],
++        scopes: [scope],
++        beforeTurn: { startedAt: turnStartedAt },
++      });
++      assert.deepEqual(yield* files, { "app.py": "mine", "both.py": "start" });
++      const refs = yield* git("for-each-ref");
++      assert.notInclude(refs, "-start");
++      assert.notInclude(refs, "pre-rewind");
++    }),
++  ),
++);
++
++it.live("files stay that the turn hid from Git, and what the turn made there goes", () =>
++  withWorktree(({ cwd, scope, git, write }) =>
++    Effect.gen(function* () {
++      const fs = yield* FileSystem.FileSystem;
++      yield* write(".gitignore", "cache\n");
++      yield* write("cache/old.txt", "cache\n");
++      // Hidden before and after, by its own ignore file or as all that a folder holds.
++      const unread = [".venv/lib/a.py", ".tool/lib/b.py", "old/cache/c.txt"];
++      for (const file of unread) yield* write(file, `unread ${file}\n`);
++      yield* write(".venv/.gitignore", "*\n");
++      yield* write(".tool/.gitignore", "*\n");
++      yield* write("edited/.gitignore", "*.log\n");
++      yield* write("named/.gitignore", "*.log\n");
++      const checkpoint = yield* capture(scope, 1);
++      yield* write("notes.tmp", "mine\n");
++      yield* write("data/deep/a.txt", "mine\n");
++      yield* fs.symlink("deep/a.txt", `${cwd}/data/link`);
++      yield* write("cache/new.txt", "cache\n");
++      yield* write("edited/a.txt", "mine\n");
++      yield* write("named/a.txt", "mine\n");
++      yield* write("own/.gitignore", "*\n!README.md\n");
++      yield* write("own/README.md", "mine\n");
++      yield* write("own/big.csv", "mine\n");
++      const before = yield* changedAt(`${cwd}/notes.tmp`);
++      const turnStartedAt = yield* turnStart;
++      yield* write(".gitignore", "cache\nnotes.tmp\ndata/\nbuild\n.venv\nnamed/\nown/\n");
++      // The turn's own ignore files, new or written over, count for nothing.
++      yield* write("data/.gitignore", "*\n!.gitignore\n");
++      yield* write("edited/.gitignore", "*\n");
++      yield* write("named/.gitignore", "*\n");
++      yield* write("data/turn.txt", "turn\n");
++      yield* write("build/out.txt", "turn\n");
++      yield* (yield* CheckpointService.CheckpointServiceV2).restore({
++        targets: [{ scope, checkpoint }],
++        scopes: [scope],
++        beforeTurn: { startedAt: turnStartedAt },
++      });
++      assert.equal(yield* fs.readFileString(`${cwd}/.gitignore`), "cache\n");
++      assert.equal(yield* fs.readFileString(`${cwd}/notes.tmp`), "mine\n");
++      assert.equal(yield* changedAt(`${cwd}/notes.tmp`), before);
++      assert.equal(yield* fs.readLink(`${cwd}/data/link`), "deep/a.txt");
++      const all = yield* fs.readDirectory(cwd, { recursive: true });
++      assert.deepEqual(
++        all.filter((file) => /^(notes|data|build|cache|edited|named|own)/.test(file)).toSorted(),
++        [
++          "cache",
++          "cache/new.txt",
++          "cache/old.txt",
++          "data",
++          "data/deep",
++          "data/deep/a.txt",
++          "data/link",
++          "edited",
++          "edited/.gitignore",
++          "edited/a.txt",
++          "named",
++          "named/.gitignore",
++          "named/a.txt",
++          "notes.tmp",
++          "own",
++          "own/.gitignore",
++          "own/README.md",
++          "own/big.csv",
++        ],
++      );
++      assert.equal(yield* fs.readFileString(`${cwd}/edited/.gitignore`), "*.log\n");
++      assert.equal(yield* fs.readFileString(`${cwd}/named/.gitignore`), "*.log\n");
++      // A whole .venv or node_modules is not read into the repository.
++      const objects = yield* git("cat-file", "--batch-all-objects", "--batch-check=%(objectname)");
++      for (const file of unread) {
++        assert.equal(yield* fs.readFileString(`${cwd}/${file}`), `unread ${file}\n`);
++        assert.notInclude(objects, (yield* git("hash-object", file)).trim());
++      }
++      // What the checkpoint's own rules hide is none of the restore's business.
++      assert.notInclude(
++        yield* git("ls-files", "--cached", "--others", "--exclude-standard"),
++        "cache/",
++      );
++      assert.notInclude(yield* git("for-each-ref"), "-start");
++    }),
++  ),
++);
++
++it.live.each(["beside them", "among them"])(
++  "files stay that the turn hid from Git, with more %s than Git may list",
++  (where) =>
++    withWorktree(({ cwd, scope, write }) =>
++      Effect.gen(function* () {
++        const fs = yield* FileSystem.FileSystem;
++        yield* write(".gitignore", "node_modules\n");
++        // Together more than ten million characters of paths.
++        const deep = Array.from({ length: 4 }, () => "d".repeat(200)).join("/");
++        const folder = `${where === "beside them" ? "node_modules" : "mine"}/${deep}`;
++        const big = Effect.forEach(
++          Array.from({ length: 13_000 }, (_, index) => `${folder}/${index}.js`),
++          (file) => write(file, ""),
++          { concurrency: 32, discard: true },
++        );
++        if (where === "beside them") yield* big;
++        const checkpoint = yield* capture(scope, 1);
++        yield* write("app.py", "mine\n");
++        // Names that are patterns, and too many for one command.
++        const names = Array.from(
++          { length: 60 },
++          (_, index) => `:o*d [n] ${index} ${"o".repeat(200)}`,
++        );
++        for (const name of names) yield* write(`${name}/a.txt`, "mine\n");
++        if (where === "among them") yield* big;
++        const turnStartedAt = yield* turnStart;
++        yield* write(".gitignore", "node_modules\nmine\n:o*\n");
++        yield* write("two.txt", "turn\n");
++        yield* (yield* CheckpointService.CheckpointServiceV2).restore({
++          targets: [{ scope, checkpoint }],
++          scopes: [scope],
++          beforeTurn: { startedAt: turnStartedAt },
++        });
++        // Also when what is hidden cannot be listed, and goes as it did before.
++        assert.equal(yield* fs.readFileString(`${cwd}/app.py`), "mine\n");
++        assert.equal(yield* fs.readFileString(`${cwd}/.gitignore`), "node_modules\n");
++        const all = yield* fs.readDirectory(cwd);
++        assert.notInclude(all, "two.txt");
++        assert.sameMembers(
++          all.filter((name) => name.startsWith(":")),
++          where === "beside them" ? names : [],
++        );
++      }),
++    ),
++);
++
++const startRef = (ordinal: number) =>
++  CheckpointService.checkpointRefForScopeOrdinal({ scopeId, ordinalWithinScope: ordinal }).pipe(
++    Effect.map((ref) => `${ref}-start`),
++  );
++
++const rewindTo = Effect.fnUntraced(function* (
++  scope: ReturnType<typeof makeCheckpointScope>,
++  ordinal: number,
++  beforeTurn: BeforeTurn,
++) {
++  const checkpoints = yield* CheckpointService.CheckpointServiceV2;
++  const checkpoint = yield* checkpoints.materializeBaselineCheckpoint({
++    scope,
++    ordinalWithinScope: ordinal,
++    nodeId: NodeId.make(`node-${ordinal}`),
++    capturedAt: yield* DateTime.now,
++  });
++  yield* checkpoints.restore({ targets: [{ scope, checkpoint }], scopes: [scope], beforeTurn });
++});
++
++it.live("a revert gives back what the user had in a file that the turn changed too", () =>
++  withWorktree(({ cwd, scope, git, write, files }) =>
++    Effect.gen(function* () {
++      const fs = yield* FileSystem.FileSystem;
++      const inFolder = (file: string) => `${cwd}/${file}`;
++      const own = {
++        "app.py": "mine",
++        "both.py": "mine",
++        "committed.txt": "mine",
++        "deleted.txt": "mine",
++        "locked.sh": "mine",
++        "moved.txt": "mine",
++        "notes.txt": "mine",
++        "opened.txt": "mine",
++        "renamed over.txt": "mine",
++      };
++      for (const [file, text] of Object.entries(own)) yield* write(file, `${text}\n`);
++      yield* fs.chmod(inFolder("opened.txt"), 0o600);
++      const turn = yield* send(scope, 1);
++
++      for (const file of ["both.py", "notes.txt"]) yield* write(file, "mine\nturn\n");
++      // Only the rights: the time of the last change is then the turn's, and the text is not.
++      yield* fs.chmod(inFolder("locked.sh"), 0o755);
++      yield* fs.chmod(inFolder("opened.txt"), 0o644);
++      yield* fs.remove(inFolder("deleted.txt"));
++      yield* git("mv", "-f", "app.py", "elsewhere.py");
++      yield* fs.rename(inFolder("moved.txt"), inFolder("by the turn.txt"));
++      yield* write("copy.tmp", "turn\n");
++      yield* fs.rename(inFolder("copy.tmp"), inFolder("renamed over.txt"));
++      yield* git("add", "committed.txt");
++      yield* git("commit", "-m", "turn");
++      // As out of an archive, with a time from long before.
++      yield* write("unpacked.txt", "turn\n");
++      yield* fs.utimes(inFolder("unpacked.txt"), 1_000_000, 1_000_000);
++
++      yield* rewindTo(scope, 0, turn);
++      assert.deepEqual(yield* files, own);
++    }),
++  ),
++);
++
++it.live("a revert undoes a checkout that the turn made over what the user did", () =>
++  withWorktree(({ cwd, scope, git, write, files }) =>
++    Effect.gen(function* () {
++      yield* write("app.py", "mine\n");
++      yield* (yield* FileSystem.FileSystem).remove(`${cwd}/both.py`);
++      const turn = yield* send(scope, 1);
++      yield* git("checkout", "--", "app.py", "both.py");
++      yield* rewindTo(scope, 0, turn);
++      assert.deepEqual(yield* files, { "app.py": "mine" });
++    }),
++  ),
++);
++
++it.live("what the user edits while the turn is still starting stays too", () =>
++  withWorktree(({ scope, write, files }) =>
++    Effect.gen(function* () {
++      const checkpoints = yield* CheckpointService.CheckpointServiceV2;
++      yield* write("both.py", "mine\n");
++      yield* checkpoints.captureBaseline({ scope, ordinalWithinScope: 0, runOrdinal: 1 });
++      yield* pause;
++      yield* write("app.py", "mine\n");
++      const startedAt = yield* turnStart;
++      yield* write("both.py", "turn\n");
++      yield* rewindTo(scope, 0, { startedAt, runOrdinal: 1 });
++      assert.deepEqual(yield* files, { "app.py": "mine", "both.py": "mine" });
++    }),
++  ),
++);
++
++it.live("a revert keeps the user's files in a repository with a submodule", () =>
++  withWorktree(({ cwd, repoDir, scope, git, write }) =>
++    Effect.gen(function* () {
++      const fs = yield* FileSystem.FileSystem;
++      const library = `${repoDir}/../library`;
++      yield* git("init", "-b", "main", library);
++      const identity = ["-c", "user.name=Test", "-c", "user.email=test@example.test"];
++      yield* fs.writeFileString(`${library}/a.txt`, "start\n");
++      yield* git("-C", library, "add", ".");
++      yield* git("-C", library, ...identity, "commit", "-m", "library");
++      const allowed = ["-c", "protocol.file.allow=always"];
++      yield* git(...allowed, "submodule", "add", library, "lib");
++      yield* git("commit", "-m", "with a library");
++      yield* capture(scope, 1);
++
++      yield* send(scope, 2);
++      // An unchanged folder is no second snapshot, only a second name for the first.
++      const start = yield* startRef(2);
++      const checkpoint = start.replace(/2-start$/, "1");
++      for (const folder of [".", "lib"]) {
++        const [named, taken] = [start, checkpoint].map((ref) =>
++          git("-C", folder, "rev-parse", ref),
++        );
++        assert.equal(yield* named!, yield* taken!);
++      }
++      yield* capture(scope, 2);
++      yield* write("own.txt", "mine\n");
++      yield* write("lib/own.txt", "mine\n");
++      yield* write("lib/a.txt", "mine\n");
++      const turn = yield* send(scope, 3);
++      yield* write("lib/a.txt", "turn\n");
++      yield* write("lib/turn.txt", "turn\n");
++      yield* write("turn.txt", "turn\n");
++      yield* rewindTo(scope, 2, turn);
++      const text = (file: string) => fs.readFileString(`${cwd}/${file}`);
++      assert.equal(yield* text("own.txt"), "mine\n");
++      assert.equal(yield* text("lib/own.txt"), "mine\n");
++      assert.equal(yield* text("lib/a.txt"), "mine\n");
++      assert.isFalse(yield* fs.exists(`${cwd}/turn.txt`));
++      assert.isFalse(yield* fs.exists(`${cwd}/lib/turn.txt`));
++    }),
++  ),
++);
++
++it.live("a revert keeps the user's files around and in submodules also without a snapshot", () =>
++  withWorktree(({ cwd, repoDir, scope, git, write }) =>
++    Effect.gen(function* () {
++      const fs = yield* FileSystem.FileSystem;
++      const [library, inner] = [`${repoDir}/../library`, `${repoDir}/../inner`];
++      const identity = ["-c", "user.name=Test", "-c", "user.email=test@example.test"];
++      const allowed = ["-c", "protocol.file.allow=always"];
++      for (const repository of [inner, library]) {
++        yield* git("init", "-b", "main", repository);
++        yield* fs.writeFileString(`${repository}/a.txt`, "start\n");
++        yield* fs.writeFileString(`${repository}/both.txt`, "start\n");
++        if (repository === library)
++          yield* git("-C", library, ...allowed, "submodule", "add", inner, "inner");
++        yield* git("-C", repository, "add", ".");
++        yield* git("-C", repository, ...identity, "commit", "-m", "library");
++      }
++      yield* git(...allowed, "submodule", "add", library, "lib");
++      yield* git(...allowed, "submodule", "update", "--init", "--recursive");
++      yield* git("commit", "-m", "with a library");
++      yield* capture(scope, 1);
++
++      const folders = ["", "lib/", "lib/inner/"];
++      for (const folder of folders) {
++        yield* write(`${folder}own/new.txt`, "mine\n");
++        yield* write(`${folder}${folder === "" ? "app.py" : "a.txt"}`, "mine\n");
++      }
++      // As on a machine too busy for it.
++      const common = (yield* git("rev-parse", "--path-format=absolute", "--git-common-dir")).trim();
++      const lock = `${common}/${yield* startRef(2)}.lock`;
++      yield* fs.makeDirectory(lock.slice(0, lock.lastIndexOf("/")), { recursive: true });
++      yield* fs.writeFileString(lock, "");
++      const turn = yield* send(scope, 2);
++      yield* fs.remove(lock);
++      assert.notInclude(yield* git("for-each-ref"), "-start");
++      for (const folder of folders) {
++        yield* write(`${folder}turn.txt`, "turn\n");
++        yield* write(`${folder}${folder === "" ? "both.py" : "both.txt"}`, "turn\n");
++      }
++
++      yield* rewindTo(scope, 1, turn);
++      const text = (file: string) => fs.readFileString(`${cwd}/${file}`);
++      for (const folder of folders) {
++        assert.equal(yield* text(`${folder}own/new.txt`), "mine\n");
++        assert.equal(yield* text(`${folder}${folder === "" ? "app.py" : "a.txt"}`), "mine\n");
++        assert.equal(yield* text(`${folder}${folder === "" ? "both.py" : "both.txt"}`), "start\n");
++        assert.isFalse(yield* fs.exists(`${cwd}/${folder}turn.txt`));
++        assert.notInclude(yield* git("-C", `./${folder}`, "for-each-ref"), "before-turn");
++      }
++    }),
++  ),
++);
++
++it.live("a message after a rewind has a snapshot of its own, and never uses another run's", () =>
++  withWorktree(({ cwd, scope, git, write, files }) =>
++    Effect.gen(function* () {
++      yield* write("app.py", "first\n");
++      yield* write("given up.txt", "first\n");
++      const first = yield* send(scope, 1);
++      yield* write("both.py", "turn\n");
++      yield* rewindTo(scope, 0, first);
++      yield* write("app.py", "second\n");
++      yield* (yield* FileSystem.FileSystem).remove(`${cwd}/given up.txt`);
++
++      // Run 1 is gone, and its checkpoint with it, so run 2 takes its baseline anew.
++      const second = yield* send(scope, 2);
++      yield* write("app.py", "turn\n");
++      yield* rewindTo(scope, 0, second);
++      assert.deepEqual(yield* files, { "app.py": "second", "both.py": "start" });
++
++      // As when no snapshot could be taken. Only the first run's still has the file given up.
++      yield* git("update-ref", "-d", yield* startRef(2));
++      const startedAt = yield* turnStart;
++      yield* write("both.py", "turn\n");
++      yield* rewindTo(scope, 0, { startedAt, runOrdinal: 2 });
++      assert.deepEqual(yield* files, { "app.py": "second", "both.py": "start" });
++    }),
++  ),
++);
++
++it.live("a run that is started again keeps the snapshot of its first start", () =>
++  withWorktree(({ scope, write, files }) =>
++    Effect.gen(function* () {
++      yield* write("app.py", "mine\n");
++      const turn = yield* send(scope, 1);
++      yield* write("app.py", "turn\n");
++      yield* write("two.txt", "turn\n");
++      yield* send(scope, 1);
++      yield* rewindTo(scope, 0, turn);
++      assert.deepEqual(yield* files, { "app.py": "mine", "both.py": "start" });
++    }),
++  ),
++);
++
++it.live("a snapshot that is ready a second after the session is the one restored", () =>
++  withWorktree(({ scope, write, files }) =>
++    Effect.gen(function* () {
++      yield* write("app.py", "mine\n");
++      const turn = yield* send(scope, 1, waitFor(1_000));
++      yield* write("app.py", "turn\n");
++      yield* rewindTo(scope, 0, turn);
++      assert.deepEqual(yield* files, { "app.py": "mine", "both.py": "start" });
++    }),
++  ),
++);
++
++it.live("a message goes out without its snapshot when that fails, and older files still stay", () =>
++  withWorktree(({ cwd, scope, git, write, files }) =>
++    Effect.gen(function* () {
++      const fs = yield* FileSystem.FileSystem;
++      yield* write("app.py", "mine\n");
++      yield* write("both.py", "mine\n");
++      const common = (yield* git("rev-parse", "--git-common-dir")).trim();
++      const lock = `${common.startsWith("/") ? common : `${cwd}/${common}`}/${yield* startRef(1)}.lock`;
++      yield* fs.writeFileString(lock, "");
++      const turn = yield* send(scope, 1);
++      yield* fs.remove(lock);
++      assert.notInclude(yield* git("for-each-ref"), "-start");
++      yield* write("both.py", "turn\n");
++      yield* rewindTo(scope, 0, turn);
++      assert.deepEqual(yield* files, { "app.py": "mine", "both.py": "start" });
++    }),
++  ),
++);
++
++it.live("a file that nobody could read at the message stays when the turn opened it", () =>
++  withWorktree(({ cwd, scope, write }) =>
++    Effect.gen(function* () {
++      const fs = yield* FileSystem.FileSystem;
++      const locked = `${cwd}/locked.txt`;
++      yield* write("locked.txt", "mine\n");
++      yield* write("both.py", "mine\n");
++      yield* fs.chmod(locked, 0);
++      // Windows and most root users read a file whatever its mode.
++      const readable = fs.readFileString(locked).pipe(Effect.as(true));
++      if (yield* readable.pipe(Effect.orElseSucceed(() => false))) return;
++      const turn = yield* send(scope, 1);
++      yield* fs.chmod(locked, 0o644);
++      yield* write("locked.txt", "mine\nturn\n");
++      yield* write("both.py", "turn\n");
++      yield* rewindTo(scope, 0, turn);
++      // No snapshot has it without what the turn wrote.
++      assert.equal(yield* fs.readFileString(locked), "mine\nturn\n");
++      assert.equal(yield* fs.readFileString(`${cwd}/both.py`), "mine\n");
++    }),
++  ),
++);
++
++it.live("a message in a folder that is no repository leaves nothing there", () =>
++  withWorktree(({ repoDir, scope }) =>
++    Effect.gen(function* () {
++      const fs = yield* FileSystem.FileSystem;
++      const checkpoints = yield* CheckpointService.CheckpointServiceV2;
++      const cwd = `${repoDir}/../plain`;
++      yield* fs.makeDirectory(cwd);
++      yield* fs.writeFileString(`${cwd}/notes.txt`, "mine\n");
++      yield* checkpoints.captureBaseline({
++        scope: { ...scope, cwd },
++        ordinalWithinScope: 0,
++        runOrdinal: 1,
++      });
++      assert.deepEqual(yield* fs.readDirectory(cwd), ["notes.txt"]);
++    }),
++  ),
++);
+diff --git a/apps/server/src/orchestration-v2/RunExecutionService.ts b/apps/server/src/orchestration-v2/RunExecutionService.ts
+index 054f9e17877b47416b38ca7c683c19c87c004c09..8addacc79544b6b1abf39959848284d675c3fb57 100644
+--- a/apps/server/src/orchestration-v2/RunExecutionService.ts
++++ b/apps/server/src/orchestration-v2/RunExecutionService.ts
+@@ -1540,2 +1540,3 @@ export const layer: Layer.Layer<
+           sourceOrdinalWithinScope: input.sourceOrdinalWithinScope,
++          runOrdinal: input.run.ordinal,
+           thread: input.appThread,
+diff --git a/apps/server/stories/TurnStart.story.ts b/apps/server/stories/TurnStart.story.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..eb26a1aefd8102597b039d8bc9d6f1492172aa7e
+--- /dev/null
++++ b/apps/server/stories/TurnStart.story.ts
+@@ -0,0 +1,192 @@
++// oxlint-disable effecttsgo/node-builtin-import -- A story's steps are not effects.
++import * as NodeChildProcess from "node:child_process";
++import * as NodeFS from "node:fs";
++
++import * as NodeServices from "@effect/platform-node/NodeServices";
++import { assert, describe, it } from "@effect/vitest";
++import type { ThreadId } from "@t3tools/contracts/baseSchemas";
++import * as Effect from "effect/Effect";
++import * as FileSystem from "effect/FileSystem";
++
++import { Provider, Story, type Steps, Thread } from "../testkit/story/Story.ts";
++
++// A story's clock stands still, long before the time Git gives a snapshot. So each snapshot here is
++// ready only after its run was noted as started, as with a session that is alive already.
++const story = Story.make({ name: "turn-start" });
++
++/** A thread in a repository of its own, whose first turn wrote `notes.txt`. */
++const afterFirstTurn = Effect.fnUntraced(function* (
++  t1: ThreadId,
++  duringFirst: ReadonlyArray<Steps> = [],
++) {
++  const fs = yield* FileSystem.FileSystem;
++  const worktreePath = yield* fs.makeTempDirectoryScoped({ prefix: "turn-start-story-" });
++  const git = (...args: ReadonlyArray<string>) =>
++    NodeChildProcess.execFileSync("git", ["-C", worktreePath, ...args], { encoding: "utf8" });
++  git("init", "-b", "main");
++  const identity = ["-c", "user.name=Test", "-c", "user.email=test@example.test"];
++  git(...identity, "commit", "--allow-empty", "-m", "initial");
++  const write = (text: string, file = "notes.txt") =>
++    Story.projection(t1, () => NodeFS.writeFileSync(`${worktreePath}/${file}`, text));
++  const starts = () =>
++    git("for-each-ref", "--format=%(refname)")
++      .split("\n")
++      .filter((ref) => ref.endsWith("-start"));
++  return {
++    write,
++    starts,
++    first: [
++      Story.when(Thread.create(t1, { worktreePath })),
++      Story.when(Thread.send(t1, "one")),
++      ...Story.turnStarts(t1, "one"),
++      write("turn 1\n"),
++      ...duringFirst,
++      Story.emit(Provider.turnCompleted(t1)),
++    ],
++    /** A message, whose run has this number, and a turn that writes over the user's text. */
++    message: (ordinal: number, text: string, found: string) => [
++      Story.advance("1 minute"),
++      Story.when(Thread.send(t1, text)),
++      ...Story.turnStarts(t1, text),
++      Story.projection(t1, () => {
++        const start = starts().find((ref) => ref.endsWith(`/ordinal/${ordinal}-start`));
++        assert.equal(git("show", `${start}:notes.txt`), found);
++      }),
++      write(`turn ${ordinal}\n`),
++      write(`turn ${ordinal}\n`, "turn.txt"),
++      Story.emit(Provider.turnCompleted(t1)),
++    ],
++    /** "Edit from here" on the message after the first turn, with the files. */
++    rewind: [
++      Story.when(Thread.rollback(t1, 1)),
++      Story.call(Provider.rollbackThread, { threadId: t1 }),
++      Story.succeed(Provider.rollbackThread),
++    ],
++    /** Asked again, as from a device that still shows the message. */
++    again: [Story.advance("1 minute"), Story.when(Thread.rollback(t1, 1))],
++    holds: (files: Record<string, string>) =>
++      Story.projection(t1, () => {
++        const names = NodeFS.readdirSync(worktreePath).filter((name) => name !== ".git");
++        const text = (name: string) => NodeFS.readFileSync(`${worktreePath}/${name}`, "utf8");
++        assert.deepEqual(Object.fromEntries(names.map((name) => [name, text(name)])), files);
++      }),
++  };
++});
++
++describe("Spec: the folder as a message found it", () => {
++  it.effect("a rewind gives back what the user wrote before the message", () =>
++    Effect.gen(function* () {
++      const t1 = Thread.ref("turn-start");
++      const { first, write, message, rewind, again, holds } = yield* afterFirstTurn(t1);
++      yield* story(
++        ...first,
++        write("mine\n"),
++        write("mine\n", "own.txt"),
++        ...message(2, "two", "mine\n"),
++        ...rewind,
++        Story.runs(t1, ["completed", "rolled_back"]),
++        holds({ "notes.txt": "mine\n", "own.txt": "mine\n" }),
++        ...again,
++        holds({ "notes.txt": "mine\n", "own.txt": "mine\n" }),
++      );
++    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
++  );
++
++  it.effect("so does the rewind of the message that came after a rewind, asked twice", () =>
++    Effect.gen(function* () {
++      const t1 = Thread.ref("turn-start-after-rewind");
++      const { first, write, message, rewind, again, holds } = yield* afterFirstTurn(t1);
++      yield* story(
++        ...first,
++        write("mine\n"),
++        write("mine\n", "given up.txt"),
++        ...message(2, "two", "mine\n"),
++        ...rewind,
++        write("mine, second\n"),
++        write("mine, second\n", "given up.txt"),
++        ...message(3, "three", "mine, second\n"),
++        ...rewind,
++        Story.runs(t1, ["completed", "rolled_back", "rolled_back"]),
++        holds({ "notes.txt": "mine, second\n", "given up.txt": "mine, second\n" }),
++        ...again,
++        holds({ "notes.txt": "mine, second\n", "given up.txt": "mine, second\n" }),
++      );
++    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
++  );
++
++  it.effect("so does the rewind after a queued message that joined the turn before", () =>
++    Effect.gen(function* () {
++      const t1 = Thread.ref("turn-start-joined");
++      const { first, write, message, rewind, again, holds } = yield* afterFirstTurn(t1, [
++        Story.when(Thread.queue(t1, "two")),
++        Story.when(Thread.promoteQueued(t1)),
++        Story.call(Provider.steerTurn, { threadId: t1, text: "two" }),
++        Story.succeed(Provider.steerTurn),
++      ]);
++      yield* story(
++        ...first,
++        write("mine\n"),
++        ...message(3, "three", "mine\n"),
++        ...rewind,
++        holds({ "notes.txt": "mine\n" }),
++        ...again,
++        holds({ "notes.txt": "mine\n" }),
++      );
++    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
++  );
++
++  it.effect("a rewind takes back two queued messages that ran in the other order", () =>
++    Effect.gen(function* () {
++      const t1 = Thread.ref("turn-start-reordered");
++      const { first, write, rewind, again, holds } = yield* afterFirstTurn(t1, [
++        Story.when(Thread.queue(t1, "two")),
++        Story.when(Thread.queue(t1, "three")),
++        Story.when(Thread.reorderQueued(t1, 1, 0)),
++      ]);
++      yield* story(
++        ...first,
++        ...Story.turnStarts(t1, "three"),
++        // Run numbers follow the order of the starts: the message left behind gets a new one.
++        Story.projection(t1, ({ runs }) =>
++          assert.deepEqual(
++            runs.map(({ ordinal, status }) => `${ordinal} ${status}`),
++            ["1 completed", "2 queued", "3 running"],
++          ),
++        ),
++        write("turn three\n"),
++        write("turn three\n", "three.txt"),
++        Story.emit(Provider.turnCompleted(t1)),
++        Story.advance("1 minute"),
++        ...Story.turnStarts(t1, "two"),
++        Story.projection(t1, ({ runs }) =>
++          assert.deepEqual(
++            runs.map(({ ordinal, status }) => `${ordinal} ${status}`),
++            ["1 completed", "3 completed", "4 running"],
++          ),
++        ),
++        write("turn two\n"),
++        write("turn two\n", "two.txt"),
++        Story.emit(Provider.turnCompleted(t1)),
++        ...rewind,
++        holds({ "notes.txt": "turn 1\n" }),
++        ...again,
++        holds({ "notes.txt": "turn 1\n" }),
++      );
++    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
++  );
++
++  it.effect("a message sent into the running turn takes no snapshot of its own", () =>
++    Effect.gen(function* () {
++      const t1 = Thread.ref("turn-start-steered");
++      const { first, starts } = yield* afterFirstTurn(t1, [
++        Story.when(Thread.steer(t1, "more")),
++        Story.call(Provider.steerTurn, { threadId: t1, text: /more/ }),
++        Story.succeed(Provider.steerTurn),
++      ]);
++      yield* story(
++        ...first,
++        Story.projection(t1, () => assert.lengthOf(starts(), 1)),
++      );
++    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
++  );
++});
+diff --git a/apps/web/src/components/chat/ChatOverlayHosts.tsx b/apps/web/src/components/chat/ChatOverlayHosts.tsx
+index 60b3ed0cf3e75dfc5f732e2f986ad9ed5c0130b9..9dc3b0d7319cbd69a5efb89a92acfde888f911b9 100644
+--- a/apps/web/src/components/chat/ChatOverlayHosts.tsx
++++ b/apps/web/src/components/chat/ChatOverlayHosts.tsx
+@@ -274,3 +274,4 @@ export function RevertConfirmHost(props: {
+                 Rewind chat to before this message. Your prompt and attachments return to the
+-                composer. “Revert files too” also undoes your own edits.
++                composer. “Revert files too” also undoes your own edits since this message. Earlier
++                ones usually stay.
+               </T>

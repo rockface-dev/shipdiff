@@ -1,0 +1,753 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 23:46:38 +0000
+Subject: [PATCH] server: "Revert files too" leaves files alone that Git could
+ not read
+
+Intent: a checkpoint is made with git add, which leaves out a file that it cannot read, such as one that another program has locked or one without read permission, and keeps the committed text of a tracked one. Of a folder that it cannot open or enter it takes nothing new and only warns. Nobody wrote that down, so once such a file could be read again, "Revert files too" took it for one that the turn had made and deleted it, or put the committed text over the edits in it, and reported success. The checkpoint now names these paths at the end of its message, so they are known after a restart too, and a restore leaves alone those that are there: git restore and the reset pass over them, and git clean gets a pattern for each, because it removes a folder with only untracked files as a whole, also what a pathspec excludes. One that is gone comes back as far as the checkpoint has it.
+
+The same holds for what cannot be read when the revert is asked, whoever locked or made it: the snapshot of the folder as it is now has no copy of it either, so nothing could bring it back, also when it was locked after the message, in a submodule, or when the edits before the message cannot be told apart. So a file of the turn that nobody can read stays too. When it lies in a folder that was a file or a link at the checkpoint, that one does not come back either, since Git would remove the folder for it. A folder that Git cannot open no longer counts as nothing changed, which would have used HEAD or the checkpoint before in place of a new one, and one that is still closed no longer makes the restore fail.
+
+Not covered: checkpoints made before this restore as they did. What the turn itself changed in a file that was locked at the checkpoint stays, since there is no earlier copy. A file name that is not UTF-8, and a Git that answers in another language because LC_ALL is set, are not recognised.
+
+Kind: temporary. #68831 uses the same record in the message, but covers only files, and only what the checkpoint could not read. This goes when upstream also covers folders and what cannot be read at the revert.
+
+Upstream: #68831.
+
+Check: apps/server/src/vcs/restoreKeepsUnreadable.test.ts, on a real repository.
+
+Fork-Patch: revert-keeps-unreadable.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/checkpointing/restoreBeforeTurn.ts b/apps/server/src/checkpointing/restoreBeforeTurn.ts
+index 016d9d647185bdc51ac4b5859169583ce4a8115d..32562e7de1dfe48d2905896c8d86036b5834afea 100644
+--- a/apps/server/src/checkpointing/restoreBeforeTurn.ts
++++ b/apps/server/src/checkpointing/restoreBeforeTurn.ts
+@@ -10,2 +10,3 @@ import * as Effect from "effect/Effect";
+ import { isEnvFile } from "../vcs/restoreKeepsEnv.ts";
++import { readSkipped, skippedTrailers } from "../vcs/restoreKeepsUnreadable.ts";
+ import * as VcsDriver from "../vcs/VcsDriver.ts";
+@@ -180,6 +181,8 @@ const combine = Effect.fn("restoreBeforeTurn.combine")(function* (
+   const excluded = excludePaths.map((folder) => `:(exclude,literal)${folder}`);
+-  const [paths, checkpoint, diff] = yield* Effect.all(
++  const readCommit = ["log", "--no-walk", "--no-show-signature", "--format=%ct %P%n%B"];
++  const [paths, checkpoint, current, diff] = yield* Effect.all(
+     [
+-      git(["rev-parse", "--show-toplevel", "--absolute-git-dir"]),
+-      git(["log", "--no-walk", "--no-show-signature", "--format=%ct %P%n%B", checkpointRef]),
++      git(["rev-parse", "--show-toplevel", "--absolute-git-dir", "--show-prefix"]),
++      git([...readCommit, checkpointRef]),
++      git([...readCommit, currentCheckpointRef]),
+       git([...diffTree, ...range, ...excluded]),
+@@ -188,3 +191,3 @@ const combine = Effect.fn("restoreBeforeTurn.combine")(function* (
+   );
+-  const [topLevel = "", gitDirectory] = paths.split("\n");
++  const [topLevel = "", gitDirectory, prefix = ""] = paths.split("\n");
+   const [committedAt, ...parents] = checkpoint.split("\n", 1)[0]!.trim().split(" ");
+@@ -221,2 +224,5 @@ const combine = Effect.fn("restoreBeforeTurn.combine")(function* (
+   );
++  // The restore leaves these alone, and Git could not add them to a tree.
++  const unreadable = new Set(readSkipped(current).map((path) => prefix + path));
++  entries = entries.filter(({ path }) => !unreadable.has(path));
+   const lookAtAll = (all: ReadonlyArray<Entry>) =>
+@@ -357,6 +363,8 @@ const combine = Effect.fn("restoreBeforeTurn.combine")(function* (
+   // With the turn's start as its time, the restore does not even rewrite the files that stay.
+-  const message = `t3 checkpoint before turn\n\nT3-Captured-At: ${startedAt}`;
++  // It takes the place of the checkpoint, so it says what either could not read.
++  const skipped = skippedTrailers(readSkipped(`${checkpoint}\n${current}`));
++  const message = `t3 checkpoint before turn\n\nT3-Captured-At: ${startedAt}${skipped}`;
+   const commit = yield* git(
+-    ["commit-tree", tree, ...parents.flatMap((parent) => ["-p", parent]), "-m", message],
+-    { env: identity },
++    ["commit-tree", tree, ...parents.flatMap((parent) => ["-p", parent]), "-F", "-"],
++    { env: identity, stdin: message },
+   );
+@@ -412,3 +420,3 @@ const combineAll = Effect.fn("restoreBeforeTurn.combineAll")(function* (
+   if (!keeps) return false;
+-  // In the submodules too. The folder's current snapshot can have this name until here.
++  // In the submodules too, where a server that was stopped can have left one.
+   yield* driver.checkpoints.deleteCheckpointRefs({ cwd: root.cwd, checkpointRefs: [combinedRef] });
+@@ -450,7 +458,9 @@ export const restoreBeforeTurn = Effect.fn("restoreBeforeTurn")(function* (
+   );
++  // By a name of its own, since the restore asks it what Git cannot read now, in submodules too.
++  const { startedAt, currentCheckpointRef: current = CheckpointRef.make(`${ref}-now`) } =
++    beforeTurn;
+   return yield* Effect.gen(function* () {
+-    const { startedAt, currentCheckpointRef: current = ref } = beforeTurn;
+-    if (current === ref) {
++    if (current !== beforeTurn.currentCheckpointRef) {
+       const folder = { cwd, ...(excludePaths === undefined ? {} : { excludePaths }) };
+-      yield* captureCheckpoint({ ...folder, checkpointRef: ref, anySize: true });
++      yield* captureCheckpoint({ ...folder, checkpointRef: current, anySize: true });
+     }
+@@ -463,5 +473,16 @@ export const restoreBeforeTurn = Effect.fn("restoreBeforeTurn")(function* (
+     Effect.flatMap((combined) =>
+-      restoreCheckpoint(combined ? { ...input, checkpointRef: ref } : input),
++      restoreCheckpoint({
++        ...input,
++        unreadableIn: current,
++        checkpointRef: combined ? ref : checkpointRef,
++      }),
++    ),
++    Effect.ensuring(
++      Effect.ignore(
++        deleteCheckpointRefs({
++          cwd,
++          checkpointRefs: current === beforeTurn.currentCheckpointRef ? [ref] : [ref, current],
++        }),
++      ),
+     ),
+-    Effect.ensuring(Effect.ignore(deleteCheckpointRefs({ cwd, checkpointRefs: [ref] }))),
+   );
+diff --git a/apps/server/src/vcs/GitVcsDriver.test.ts b/apps/server/src/vcs/GitVcsDriver.test.ts
+index e70dda8352aa16356e03b2d19412db76abbfca6b..76ca4a8de1f327139728c80e4186bb7f6b9e9434 100644
+--- a/apps/server/src/vcs/GitVcsDriver.test.ts
++++ b/apps/server/src/vcs/GitVcsDriver.test.ts
+@@ -3445,3 +3445,3 @@ it.effect(
+ 
+-      // 5. Unreadable modified file forces `--ignore-errors` recovery capture, which must fall back.
++      // 5. An unreadable modified file is in no capture, so a restore could not give it back: it stays.
+       const platform = yield* HostProcess.Platform;
+@@ -3454,3 +3454,3 @@ it.effect(
+         );
+-        assert.strictEqual(yield* fileSystem.readFileString(swapPath), "file-version\n");
++        assert.strictEqual(yield* fileSystem.readFileString(swapPath), "unreadable-edit\n");
+       }
+diff --git a/apps/server/src/vcs/GitVcsDriver.ts b/apps/server/src/vcs/GitVcsDriver.ts
+index 1c76a374819cf097cd524aaec9dac64a60687a17..71f554649d85f4a61fa3376a7a651fb83531537c 100644
+--- a/apps/server/src/vcs/GitVcsDriver.ts
++++ b/apps/server/src/vcs/GitVcsDriver.ts
+@@ -78,2 +78,3 @@ import * as CheckpointTargetedRestore from "./checkpointTargetedRestore.ts";
+ import { findEnvFilesToKeep, isEnvFile, KEEP_ENV_FILES } from "./restoreKeepsEnv.ts";
++import * as RestoreKeepsUnreadable from "./restoreKeepsUnreadable.ts";
+ import { releaseIndexLock } from "./gitIndexLock.ts";
+@@ -3062,2 +3063,6 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
+         let captureIncomplete = false;
++        let skipped: ReadonlyArray<string> = [];
++        const noteSkipped = (stderr: string) => {
++          skipped = RestoreKeepsUnreadable.findSkipped(stderr, prefix);
++        };
+         const addFiles = (exclusions: ReadonlyArray<string>, ignoreErrors: boolean) =>
+@@ -3087,5 +3092,8 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
+             {
+-              env: commitEnv,
++              // Not LC_ALL, which would also change how a clean filter reads its input.
++              env: { ...commitEnv, LC_MESSAGES: "C" },
++              maxOutputBytes: WORKSPACE_FILES_MAX_OUTPUT_BYTES,
+               ...(preparing ? { timeoutMs: CHECKPOINT_PREPARATION_TIMEOUT_MS } : {}),
+               classifyFailure: (stderr) => {
++                noteSkipped(stderr);
+                 if (isNulFileFailure(stderr, hostPlatform)) nulFileFolders.add(input.cwd);
+@@ -3094,3 +3102,3 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
+             },
+-          );
++          ).pipe(Effect.tap(({ stderr }) => Effect.sync(() => noteSkipped(stderr))));
+         const stageFiles = (exclusions: ReadonlyArray<string>, ignoreErrors = false) =>
+@@ -3402,3 +3410,3 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
+           headMark === undefined ? "" : `\n${HEAD_MARK_TRAILER}: ${headMark}`
+-        }`;
++        }${RestoreKeepsUnreadable.skippedTrailers(skipped)}`;
+         // Git before 2.31 leaves `head` unread; a range names the parent the commit got.
+@@ -3425,5 +3433,6 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
+                 ...(turnStart === null ? [] : ["-p", turnStart.commit]),
+-                "-m",
+-                message,
++                "-F",
++                "-",
+               ],
++              stdin: `${message}\n`,
+               env: commitEnv,
+@@ -3989,3 +3998,4 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
+       });
+-      if (status.stdoutTruncated) return null;
++      // Git only warns about a folder it cannot read, and HEAD would not say that it was there.
++      if (status.stdoutTruncated || status.stderr !== "") return null;
+       const lines = status.stdout.split("\n").filter((line) => line.length > 0);
+@@ -4252,4 +4262,23 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
+ 
+-    restoreCheckpoint: Effect.fn("GitVcsDriver.checkpoints.restoreCheckpoint")(function* (input) {
++    restoreCheckpoint: Effect.fn("GitVcsDriver.checkpoints.restoreCheckpoint")(function* (asked) {
+       const operation = "GitVcsDriver.checkpoints.restoreCheckpoint";
++      const { cwd, checkpointRef, unreadableIn = asked.currentCheckpointRef } = asked;
++      const skipped = yield* RestoreKeepsUnreadable.findSkippedToKeep(
++        fileSystem,
++        cwd,
++        execute({
++          operation,
++          cwd,
++          // Passes over a ref that does not exist.
++          args: [
++            "for-each-ref",
++            "--format=%(contents)",
++            checkpointRef,
++            unreadableIn ?? checkpointRef,
++          ],
++          maxOutputBytes: WORKSPACE_FILES_MAX_OUTPUT_BYTES,
++          outputMode: "error",
++        }),
++      );
++      const input = { ...asked, excludePaths: [...(asked.excludePaths ?? []), ...skipped] };
+       const excludeKey = (input.excludePaths ?? []).join("\0");
+@@ -4278,4 +4307,13 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
+       }
++      const blocked = yield* RestoreKeepsUnreadable.findFilesAbove(skipped, (folders) =>
++        execute({
++          operation,
++          cwd,
++          args: ["ls-tree", "-z", commitOid, "--", ...folders],
++          maxOutputBytes: WORKSPACE_FILES_MAX_OUTPUT_BYTES,
++          outputMode: "error",
++        }),
++      );
+       // Folders with checkpoints of their own are another restore's to change.
+-      const scope = [".", ...excludedPathspecs(input.excludePaths)];
++      const scope = [".", ...excludedPathspecs([...input.excludePaths, ...blocked])];
+ 
+@@ -4390,2 +4428,3 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
+                     checkpointRef: input.checkpointRef,
++                    unreadableIn,
+                     fallbackToHead: false,
+@@ -4407,3 +4446,4 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
+       const checkpointIgnores = yield* Effect.cached(
+-        listIgnoredAtCheckpoint(operation, input.cwd, commitOid, input.excludePaths, prepared),
++        // Also by an ignore file that is left alone: one that is locked now hides nothing.
++        listIgnoredAtCheckpoint(operation, input.cwd, commitOid, asked.excludePaths, prepared),
+       );
+@@ -4469,3 +4509,4 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
+           diff?.stdoutTruncated ||
+-          keptEnvFiles.size > 0
++          keptEnvFiles.size > 0 ||
++          skipped.length > 0
+             ? undefined
+@@ -4780,2 +4821,9 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
+       // new file, now or at the next restore. So env files stay, even one that the turn made.
++      const keepUntracked = [
++        ...KEEP_ENV_FILES,
++        ...RestoreKeepsUnreadable.keepWhenCleaning(skipped, prepared?.prefix),
++        "--",
++        ".",
++        ...excludedPathspecs(asked.excludePaths),
++      ];
+       const clean = execute({
+@@ -4783,3 +4831,3 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
+         cwd: input.cwd,
+-        args: [...longPaths, "clean", "-fd", ...keepDeviceFiles, ...KEEP_ENV_FILES, "--", ...scope],
++        args: [...longPaths, "clean", "-fd", ...keepDeviceFiles, ...keepUntracked],
+         env: { LC_ALL: "C" },
+@@ -4802,11 +4850,3 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
+           cwd: input.cwd,
+-          args: [
+-            ...longPaths,
+-            "clean",
+-            "-dn",
+-            ...keepDeviceFiles,
+-            ...KEEP_ENV_FILES,
+-            "--",
+-            ...scope,
+-          ],
++          args: [...longPaths, "clean", "-dn", ...keepDeviceFiles, ...keepUntracked],
+           env: { LC_ALL: "C" },
+diff --git a/apps/server/src/vcs/VcsDriver.ts b/apps/server/src/vcs/VcsDriver.ts
+index 1c734b2707a4e4f13cbd60219e1009bdcd0d56a9..f68a1cde76010de23e6f121bf7dcb75db6ded66b 100644
+--- a/apps/server/src/vcs/VcsDriver.ts
++++ b/apps/server/src/vcs/VcsDriver.ts
+@@ -79,2 +79,4 @@ export interface VcsRestoreCheckpointInput {
+   readonly currentCheckpointRef?: CheckpointRef;
++  /** A snapshot of the workspace as it is now, for what it could not read. Default: the one above. */
++  readonly unreadableIn?: CheckpointRef | undefined;
+   /** Read-only workspace probe collected under the same lock by `prepareRestore`. */
+diff --git a/apps/server/src/vcs/checkpointCaptureIndex.ts b/apps/server/src/vcs/checkpointCaptureIndex.ts
+index 40cd8283bddbe4630d284455cff1fea3f7e33f70..95c72bb1c4bf49d56ae6e5349709309fa465db16 100644
+--- a/apps/server/src/vcs/checkpointCaptureIndex.ts
++++ b/apps/server/src/vcs/checkpointCaptureIndex.ts
+@@ -629,3 +629,4 @@ export const make = (
+       });
+-      if (status.stdoutTruncated) return false;
++      // A folder that Git cannot read is only in a warning; the capture notes it.
++      if (status.stdoutTruncated || status.stderr !== "") return false;
+       let head: string | undefined;
+diff --git a/apps/server/src/vcs/restoreKeepsUnreadable.test.ts b/apps/server/src/vcs/restoreKeepsUnreadable.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..913535e1f65fa3c477386a5975ee7d70b875f736
+--- /dev/null
++++ b/apps/server/src/vcs/restoreKeepsUnreadable.test.ts
+@@ -0,0 +1,388 @@
++// oxlint-disable effecttsgo/node-builtin-import -- whether a lock works is asked before any test runs.
++import * as NodeFS from "node:fs";
++import * as NodeOS from "node:os";
++import * as NodePath from "node:path";
++
++import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
++import * as NodeServices from "@effect/platform-node/NodeServices";
++import { CheckpointRef } from "@t3tools/contracts/baseSchemas";
++import { assert, expect, it } from "@effect/vitest";
++import * as DateTime from "effect/DateTime";
++import * as Effect from "effect/Effect";
++import * as FileSystem from "effect/FileSystem";
++import * as Layer from "effect/Layer";
++import * as Path from "effect/Path";
++
++import { restoreBeforeTurn } from "../checkpointing/restoreBeforeTurn.ts";
++import * as ServerConfig from "../config.ts";
++import * as GitVcsDriver from "./GitVcsDriver.ts";
++import {
++  findFilesAbove,
++  findSkipped,
++  keepWhenCleaning,
++  readSkipped,
++  skippedTrailers,
++} from "./restoreKeepsUnreadable.ts";
++import * as VcsProcess from "./VcsProcess.ts";
++
++const layerTest = Layer.mergeAll(GitVcsDriver.layerVcs, GitVcsDriver.layer).pipe(
++  Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "restore-unreadable-" })),
++  Layer.provideMerge(VcsProcess.layer),
++  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
++);
++
++// Windows and most root users read a file whatever its mode.
++const canLock = (() => {
++  const folder = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "restore-unreadable-"));
++  const probe = NodePath.join(folder, "probe");
++  try {
++    NodeFS.writeFileSync(probe, "", { mode: 0 });
++    NodeFS.readFileSync(probe);
++    return false;
++  } catch {
++    return true;
++  } finally {
++    NodeFS.rmSync(folder, { recursive: true, force: true });
++  }
++})();
++
++/** Until a new file gets a later time than now: file systems are some milliseconds behind. */
++const pause = Effect.gen(function* () {
++  const fs = yield* FileSystem.FileSystem;
++  const probe = yield* fs.makeTempFileScoped({ prefix: "restore-unreadable-" });
++  const touch = () => {
++    NodeFS.writeFileSync(probe, "probe");
++    return NodeFS.statSync(probe).ctimeMs;
++  };
++  const now = DateTime.toEpochMillis(yield* DateTime.now);
++  yield* Effect.promise(() => expect.poll(touch, { interval: 2 }).toBeGreaterThan(now + 1));
++}).pipe(Effect.scoped);
++
++const makeWorkspace = Effect.fnUntraced(function* (folder: string) {
++  const fs = yield* FileSystem.FileSystem;
++  const path = yield* Path.Path;
++  const top = yield* fs.realPath(
++    yield* fs.makeTempDirectoryScoped({ prefix: "restore-unreadable-" }),
++  );
++  const cwd = path.join(top, folder);
++  yield* fs.makeDirectory(cwd, { recursive: true });
++  const driver = yield* GitVcsDriver.makeVcsDriverShape();
++  const git = (...args: ReadonlyArray<string>) =>
++    driver
++      .execute({ operation: "restore-unreadable-test", cwd, args })
++      .pipe(Effect.map(({ stdout }) => stdout));
++  yield* git("init");
++  yield* git("config", "user.email", "test@example.test");
++  yield* git("config", "user.name", "Test");
++  const locked = new Set<string>();
++  const chmod = (file: string, mode: number) => fs.chmod(path.join(cwd, file), mode);
++  const unlock = Effect.suspend(() =>
++    Effect.forEach(locked, (file) => chmod(file, 0o755).pipe(Effect.ignore), { discard: true }),
++  );
++  yield* Effect.addFinalizer(() => unlock);
++  const ref = (name: string) =>
++    CheckpointRef.make(`refs/t3/checkpoints/restore-unreadable/${name}`);
++  return {
++    cwd,
++    driver,
++    fs,
++    git,
++    ref,
++    unlock,
++    path: (file: string) => path.join(cwd, file),
++    lock: Effect.fnUntraced(function* (...files: ReadonlyArray<string>) {
++      for (const file of files) {
++        locked.add(file);
++        yield* chmod(file, 0);
++      }
++    }),
++    read: (file: string) => fs.readFileString(path.join(cwd, file)),
++    write: Effect.fnUntraced(function* (file: string, contents: string) {
++      yield* fs.makeDirectory(path.dirname(path.join(cwd, file)), { recursive: true });
++      yield* fs.writeFileString(path.join(cwd, file), contents);
++    }),
++    capture: (name: string) =>
++      driver.checkpoints.captureCheckpoint({ cwd, checkpointRef: ref(name), anySize: true }),
++    /** As the app rewinds, by a server that has just started: a snapshot, then the restore. */
++    rewind: Effect.fnUntraced(function* (name: string) {
++      const { checkpoints } = yield* GitVcsDriver.makeVcsDriverShape();
++      const input = { cwd, checkpointRef: ref(name) };
++      const currentCheckpointRef = ref("pre-rewind");
++      yield* checkpoints.captureCheckpoint({ cwd, checkpointRef: currentCheckpointRef });
++      const prepared = yield* checkpoints.prepareRestore!(input);
++      assert.isDefined(prepared);
++      assert.isTrue(
++        yield* checkpoints.restoreCheckpoint({ ...input, currentCheckpointRef, prepared }),
++      );
++    }),
++  };
++});
++
++it.effect.each(canLock ? ["", "apps/w[e]b"] : [])(
++  "restores leave alone what Git could not read at the checkpoint, in '%s'",
++  (folder) =>
++    Effect.gen(function* () {
++      const at = yield* makeWorkspace(folder);
++      for (const file of [
++        "file.txt",
++        "locked.txt",
++        "gone.txt",
++        "closed/tracked.txt",
++        "barred/deep/tracked.txt",
++      ]) {
++        yield* at.write(file, "committed\n");
++      }
++      yield* at.git("add", ".");
++      yield* at.git("commit", "-m", "initial");
++      const mine = [
++        "locked.txt",
++        "drafts/se[c]ret *'1'.txt",
++        "drafts/two\nlines ü.txt",
++        "alone/only.txt",
++        "closed/tracked.txt",
++        "closed/deep/new.txt",
++        "barred/deep/tracked.txt",
++      ];
++      for (const file of [...mine, "gone.txt"]) yield* at.write(file, "MINE\n");
++      yield* at.fs.makeDirectory(at.path("closed/empty"));
++      yield* at.lock("closed", "gone.txt", ...mine.slice(0, 4));
++      // It can be listed, but nothing in it can be looked at.
++      yield* at.lock("barred/deep");
++      yield* at.fs.chmod(at.path("barred/deep"), 0o644);
++      for (const turn of ["1", "2", "3"]) {
++        yield* at.write("file.txt", `${turn}\n`);
++        yield* at.write(`drafts/turn-${turn}.txt`, "turn\n");
++        if (turn !== "3") yield* at.capture(turn);
++      }
++      yield* at.unlock;
++      yield* at.fs.remove(at.path("gone.txt"));
++
++      // Further back the second time, and the same one again.
++      for (const turn of ["2", "1", "1"]) {
++        yield* at.rewind(turn);
++        for (const file of mine) assert.equal(yield* at.read(file), "MINE\n", `${turn}: ${file}`);
++        assert.isTrue(yield* at.fs.exists(at.path("closed/empty")));
++        assert.equal(yield* at.read("file.txt"), `${turn}\n`);
++        assert.isFalse(yield* at.fs.exists(at.path(`drafts/turn-${Number(turn) + 1}.txt`)));
++        // One that is gone comes back as far as the checkpoint has it.
++        assert.equal(yield* at.read("gone.txt"), "committed\n");
++        assert.equal(yield* at.git("diff", "--cached", "--name-only"), "");
++      }
++
++      // A checkpoint of before has no such record, and restores as it did.
++      const tree = (yield* at.git("rev-parse", `${at.ref("1")}^{tree}`)).trim();
++      const old = (yield* at.git("commit-tree", tree, "-p", "HEAD", "-m", "t3 checkpoint")).trim();
++      yield* at.git("update-ref", at.ref("old"), old);
++      yield* at.rewind("old");
++      assert.equal(yield* at.read("locked.txt"), "committed\n");
++      assert.isFalse(yield* at.fs.exists(at.path("closed/deep")));
++    }).pipe(Effect.scoped, Effect.provide(layerTest)),
++);
++
++it.effect.skipIf(!canLock)("a folder that Git still cannot read does not stop a restore", () =>
++  Effect.gen(function* () {
++    const at = yield* makeWorkspace("");
++    yield* at.write("file.txt", "committed\n");
++    yield* at.git("add", ".");
++    yield* at.git("commit", "-m", "initial");
++    const { checkpoints } = at.driver;
++    assert.isNotNull(yield* checkpoints.resolveCleanHead(at.cwd));
++    yield* at.capture("0");
++    yield* at.write("data/kept.txt", "MINE\n");
++    yield* at.lock("data");
++    // Nothing else changed, but neither HEAD nor the checkpoint before says that it is there.
++    assert.isNull(yield* checkpoints.resolveCleanHead(at.cwd));
++    assert.isFalse(
++      yield* checkpoints.copyCheckpointRefIfUnchanged({
++        cwd: at.cwd,
++        fromCheckpointRef: at.ref("0"),
++        toCheckpointRef: at.ref("1"),
++      }),
++    );
++    yield* at.capture("1");
++    yield* at.write("file.txt", "turn\n");
++    yield* at.rewind("1");
++    assert.equal(yield* at.read("file.txt"), "committed\n");
++    yield* at.unlock;
++    assert.equal(yield* at.read("data/kept.txt"), "MINE\n");
++  }).pipe(Effect.scoped, Effect.provide(layerTest)),
++);
++
++it.live.each(
++  !canLock
++    ? []
++    : [
++        { locked: "before", folder: "app", submodule: false },
++        { locked: "after", folder: "app", submodule: false },
++        { locked: "after", folder: "", submodule: true },
++      ],
++)(
++  "a restore keeps what is locked $locked the turn starts, submodule: $submodule",
++  ({ locked, folder, submodule }) =>
++    Effect.gen(function* () {
++      const at = yield* makeWorkspace(folder);
++      for (const file of ["file.txt", "locked.txt", "edited.txt"]) {
++        yield* at.write(file, "committed\n");
++      }
++      yield* at.git("add", ".");
++      yield* at.git("commit", "-m", "initial");
++      const mine = ["locked.txt", "new/locked.txt", "old.txt"];
++      if (submodule) {
++        const inner = yield* makeWorkspace("");
++        yield* inner.write("inner.txt", "committed\n");
++        yield* inner.git("add", ".");
++        yield* inner.git("commit", "-m", "inner");
++        const add = ["submodule", "add", inner.cwd, "module"];
++        yield* at.git("-c", "protocol.file.allow=always", ...add);
++        yield* at.git("commit", "-m", "module");
++        mine.push("module/inner.txt", "module/new/locked.txt");
++      }
++      yield* at.write("old.txt", "in the checkpoint\n");
++      yield* at.capture("1");
++      yield* pause;
++      for (const file of [...mine, "edited.txt"]) yield* at.write(file, "MINE\n");
++      if (locked === "before") yield* at.lock(...mine);
++      yield* pause;
++      const startedAt = DateTime.toEpochMillis(yield* DateTime.now);
++      yield* pause;
++      if (locked === "after") yield* at.lock(...mine);
++      yield* at.write("file.txt", "turn\n");
++      yield* at.write("new/turn.txt", "turn\n");
++      // Twice, since the same rewind can be asked again; then as the app does it, and without a time.
++      for (const beforeTurn of [{ startedAt }, { startedAt }, "app", undefined] as const) {
++        const input = { cwd: at.cwd, checkpointRef: at.ref("1") };
++        const currentCheckpointRef = at.ref("pre-rewind");
++        if (typeof beforeTurn === "object") {
++          assert.isTrue(yield* restoreBeforeTurn(at.driver, { ...input, beforeTurn }));
++        } else {
++          yield* at.capture("pre-rewind");
++          const now = { ...input, currentCheckpointRef };
++          const turn = beforeTurn && { beforeTurn: { startedAt, currentCheckpointRef } };
++          assert.isTrue(yield* restoreBeforeTurn(at.driver, { ...now, ...turn }));
++        }
++        assert.equal(yield* at.read("file.txt"), "committed\n");
++        assert.isFalse(yield* at.fs.exists(at.path("new/turn.txt")));
++        // Only the restore without a time takes back what was edited before the message.
++        const edited = beforeTurn === undefined ? "committed\n" : "MINE\n";
++        assert.equal(yield* at.read("edited.txt"), edited);
++        // Nobody can read them now, but their size tells which text they hold.
++        for (const file of mine) {
++          const { size } = yield* at.fs.stat(at.path(file));
++          assert.equal(Number(size), 5, `${JSON.stringify(beforeTurn)}: ${file}`);
++        }
++      }
++      yield* at.unlock;
++      for (const file of mine) assert.equal(yield* at.read(file), "MINE\n", file);
++    }).pipe(Effect.scoped, Effect.provide(layerTest)),
++);
++
++it.effect.skipIf(!canLock)("a file does not come back over a folder with an unreadable file", () =>
++  Effect.gen(function* () {
++    const at = yield* makeWorkspace("app");
++    for (const file of ["file.txt", "output", "a", "folder/in.txt"]) {
++      yield* at.write(file, "committed\n");
++    }
++    yield* at.fs.symlink("file.txt", at.path("link"));
++    yield* at.git("add", ".");
++    yield* at.git("commit", "-m", "initial");
++    yield* at.capture("1");
++    for (const file of ["output", "a", "link", "folder"]) {
++      yield* at.fs.remove(at.path(file), { recursive: true });
++    }
++    // The last one the other way round: a file where the checkpoint has a folder.
++    const unreadable = ["output/notes", "a/b/notes", "link/notes", "folder"];
++    for (const file of unreadable) yield* at.write(file, "MINE\n");
++    yield* at.write("output/turn.txt", "turn\n");
++    yield* at.write("file.txt", "turn\n");
++    yield* at.lock(...unreadable);
++    yield* at.rewind("1");
++    yield* at.unlock;
++    for (const file of unreadable) assert.equal(yield* at.read(file), "MINE\n", file);
++    assert.equal(yield* at.read("file.txt"), "committed\n");
++    assert.isFalse(yield* at.fs.exists(at.path("output/turn.txt")));
++    assert.equal(yield* at.git("diff", "--cached", "--name-only"), "");
++
++    // Now the snapshot before the restore has them, so all is as in the checkpoint.
++    yield* at.rewind("1");
++    for (const file of ["output", "a", "link", "folder/in.txt"]) {
++      assert.equal(yield* at.read(file), "committed\n", file);
++    }
++  }).pipe(Effect.scoped, Effect.provide(layerTest)),
++);
++
++it.effect.skipIf(!canLock)("what is beside a folder with an unreadable file comes back", () =>
++  Effect.gen(function* () {
++    const at = yield* makeWorkspace("app");
++    const beside = ["x.txt", "a/x.txt", "a/b/y.txt", "a/b/c/z.txt"];
++    for (const file of beside) yield* at.write(file, "committed\n");
++    yield* at.git("add", ".");
++    yield* at.git("commit", "-m", "initial");
++    yield* at.capture("1");
++    for (const file of beside) yield* at.write(file, "turn\n");
++    yield* at.write("a/b/c/notes", "MINE\n");
++    yield* at.lock("a/b/c/notes");
++    yield* at.rewind("1");
++    yield* at.unlock;
++    assert.equal(yield* at.read("a/b/c/notes"), "MINE\n");
++    for (const file of beside) assert.equal(yield* at.read(file), "committed\n", file);
++
++    // Each depth by itself, so that Git's answer does not grow with what is beside them.
++    const asked: Array<ReadonlyArray<string>> = [];
++    yield* findFilesAbove(["a/b/notes", "a/c/notes", "d/notes", "top"], (folders) => {
++      asked.push(folders);
++      return Effect.succeed({ stdout: "" });
++    });
++    assert.deepEqual(asked, [
++      [":(literal)a", ":(literal)d"],
++      [":(literal)a/b", ":(literal)a/c"],
++    ]);
++  }).pipe(Effect.scoped, Effect.provide(layerTest)),
++);
++
++it.effect.each(canLock ? ["locked", "overruled"] : [])(
++  "what the ignore file named at the checkpoint stays when the turn has %s it",
++  (how) =>
++    Effect.gen(function* () {
++      const at = yield* makeWorkspace("");
++      yield* at.write(".gitignore", "*.log\n");
++      yield* at.write("file.txt", "committed\n");
++      yield* at.git("add", ".");
++      yield* at.git("commit", "-m", "initial");
++      const mine = ["my.log", "data/beside.log", "data/locked.log"];
++      for (const file of mine) yield* at.write(file, "MINE\n");
++      yield* at.capture("1");
++      yield* at.write("file.txt", "turn\n");
++      yield* at.write("turn.txt", "turn\n");
++      yield* at.lock("data/locked.log");
++      if (how === "locked") yield* at.lock(".gitignore");
++      else yield* at.write("data/.gitignore", "!*.log\n");
++      yield* at.rewind("1");
++      yield* at.unlock;
++      for (const file of mine) assert.equal(yield* at.read(file), "MINE\n", file);
++      assert.equal(yield* at.read(".gitignore"), "*.log\n");
++      assert.isFalse(yield* at.fs.exists(at.path("data/.gitignore")));
++      assert.equal(yield* at.read("file.txt"), "committed\n");
++      assert.isFalse(yield* at.fs.exists(at.path("turn.txt")));
++      assert.equal(yield* at.git("ls-files"), ".gitignore\nfile.txt\n");
++    }).pipe(Effect.scoped, Effect.provide(layerTest)),
++);
++
++it("finds the skipped paths in Git's messages, and again in a checkpoint's", () => {
++  const stderr = [
++    "warning: could not open directory 'app/data/': Permission denied",
++    "warning: could not open directory 'other/': Permission denied",
++    'error: open("app/it\'s.txt"): Permission denied',
++    "error: unable to index file 'app/it's.txt'",
++    "error: unable to index file 'app/it's.txt'",
++    "app/barred/deep/a: b.txt: Permission denied",
++    "app/top.txt: Permission denied",
++    "fatal: updating files failed",
++    "",
++  ].join("\n");
++  const skipped = findSkipped(stderr, "app/");
++  assert.deepEqual(skipped, ["data", "it's.txt", "barred/deep"]);
++  const odd = [...skipped, 'a "b"\n\\c ', "ü\u2028x"];
++  assert.deepEqual(readSkipped(`t3 checkpoint${skippedTrailers(odd)}\n`), odd);
++  assert.deepEqual(readSkipped("t3 checkpoint ref=1\n\nT3-Captured-At: 1\n"), []);
++  assert.deepEqual(keepWhenCleaning(["a*b"], undefined), ["-e", "**/a\\*b"]);
++});
+diff --git a/apps/server/src/vcs/restoreKeepsUnreadable.ts b/apps/server/src/vcs/restoreKeepsUnreadable.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..1f2f07bd3a310ed4d927ea0dfca8cfdaf68ddaaf
+--- /dev/null
++++ b/apps/server/src/vcs/restoreKeepsUnreadable.ts
+@@ -0,0 +1,85 @@
++import { quoteGitPatchPath, unquoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
++import * as Effect from "effect/Effect";
++import type * as FileSystem from "effect/FileSystem";
++
++/**
++ * What `git add` left out, by its English messages. For a file it fails, or goes on with
++ * --ignore-errors; for a whole folder it only warns and ends with 0. A tracked file that it cannot
++ * even look at is in a folder that nobody may enter: that one counts, with all that is in it.
++ */
++export const findSkipped = (stderr: string, prefix: string): ReadonlyArray<string> => {
++  const messages =
++    /^(?:error: unable to index file|warning: could not open directory) '([\s\S]+?)\/?'(?:$|: )/gm;
++  const barred =
++    /^(?!error: |warning: |fatal: )(.+)\/[^/\n]+: (?:Permission denied|Operation not permitted)$/gm;
++  const paths = [messages, barred].flatMap((pattern) =>
++    Array.from(stderr.matchAll(pattern), ([, file = ""]) => file),
++  );
++  return Array.from(new Set(paths))
++    .filter((file) => file.startsWith(prefix) && file.length > prefix.length)
++    .map((file) => file.slice(prefix.length));
++};
++
++/** Ends a checkpoint's message, so that a restore knows them after a restart too. */
++export const skippedTrailers = (paths: ReadonlyArray<string>) =>
++  paths.map((file) => `\nT3-Skipped: ${quoteGitPatchPath(file)}`).join("");
++
++/** Of one checkpoint's message or of several. */
++export const readSkipped = (message: string): ReadonlyArray<string> => {
++  const quoted = Array.from(message.matchAll(/^T3-Skipped: ([^\n]+)/gm), ([, file = ""]) => file);
++  return Array.from(new Set(quoted), (file) => unquoteGitPatchPath(file));
++};
++
++/**
++ * The paths a restore leaves alone, given the messages of the checkpoint and of the snapshot of
++ * how the folder is now. The one has no copy of them to restore, or only the committed one, and
++ * the other none to undo the restore with. What is gone comes back as the checkpoint has it.
++ */
++export const findSkippedToKeep = <E>(
++  fileSystem: Pick<FileSystem.FileSystem, "exists">,
++  cwd: string,
++  messages: Effect.Effect<{ readonly stdout: string }, E>,
++) =>
++  Effect.flatMap(messages, ({ stdout }) =>
++    Effect.filter(
++      readSkipped(stdout),
++      (file) => fileSystem.exists(`${cwd}/${file}`).pipe(Effect.orElseSucceed(() => true)),
++      { concurrency: 32 },
++    ),
++  );
++
++/**
++ * The files and links of a checkpoint that are folders now, with one of these paths in them. To
++ * bring one back, Git would first remove that folder with all that is in it. Asks for each depth
++ * by itself: given a folder and one inside it, `git ls-tree` lists all that is beside the latter.
++ */
++export const findFilesAbove = <E>(
++  paths: ReadonlyArray<string>,
++  listTree: (pathspecs: ReadonlyArray<string>) => Effect.Effect<{ readonly stdout: string }, E>,
++) => {
++  const depths: Array<Set<string>> = [];
++  for (const file of paths) {
++    for (const [depth, { index }] of Array.from(file.matchAll(/\//g)).entries()) {
++      (depths[depth] ??= new Set()).add(file.slice(0, index));
++    }
++  }
++  return Effect.forEach(depths, (folders) =>
++    Effect.map(listTree(Array.from(folders, (folder) => `:(literal)${folder}`)), ({ stdout }) =>
++      stdout
++        .split("\0")
++        .map((entry) => /^\d+ blob \w+\t([\s\S]+)$/.exec(entry)?.[1] ?? "")
++        .filter((file) => folders.has(file)),
++    ),
++  ).pipe(Effect.map((found) => found.flat()));
++};
++
++/**
++ * Makes `git clean` pass over these paths. Do not exclude them by a pathspec as well: clean then
++ * removes a folder with only untracked files as a whole, these too. Without a prefix, the same
++ * path in any folder.
++ */
++export const keepWhenCleaning = (paths: ReadonlyArray<string>, prefix: string | undefined) =>
++  paths.flatMap((file) => [
++    "-e",
++    (prefix === undefined ? "**/" : "/") + `${prefix ?? ""}${file}`.replace(/[[\]*?\\ ]/g, "\\$&"),
++  ]);

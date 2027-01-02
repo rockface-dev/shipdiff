@@ -1,0 +1,201 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 21:04:07 +0000
+Subject: [PATCH] web: a message that ran in a wider access mode than the
+ thread's says so
+
+Intent: a message that waits on the server starts when the turn before it ends. When "Supervised" was chosen during that turn and the line was gone, the server had not heard of it, and the message ran with full access. The page said "not saved yet" until then, but afterwards only "Supervised", and nothing about that message. The message whose turn started last now has the words "Full access" beside its time when that turn started in a wider mode than the thread has now, also while more messages wait behind it, and whatever order they were queued in. That is the server's own record, so it is there after a reload and in another window too. It also stands there when the stricter mode was chosen after an ordinary turn, where it is just as true, and goes with the next message that starts. A turn that was taken back does not count. Not covered: the phone apps.
+
+Kind: temporary. Goes together with stricter-choice-holds.patch, or when upstream shows the mode a turn ran in.
+
+Upstream: #64276 and #65302 are about the choice itself.
+
+Check: apps/web/src/components/chat/startedWiderMode.browser.test.tsx.
+Fork-Patch: wider-turn-says-so.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/components/chat/StartedWiderMode.tsx b/apps/web/src/components/chat/StartedWiderMode.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..650ce98de8f88cf422880d718189f29e9922f794
+--- /dev/null
++++ b/apps/web/src/components/chat/StartedWiderMode.tsx
+@@ -0,0 +1,50 @@
++import { useAtomValue } from "@effect/atom-react";
++import {
++  chosenRuntimeMode,
++  type EnvironmentThreadState,
++} from "@t3tools/client-runtime/state/threads";
++import type { MessageId } from "@t3tools/contracts/baseSchemas";
++import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import { isRuntimeModeAbove, type RuntimeMode } from "@t3tools/contracts/providerPolicy";
++import { useMessages } from "gt-react";
++import * as Option from "effect/Option";
++
++import { environmentThreadDetails } from "../../state/threads";
++import { runtimeModeConfig } from "./runtimeModeConfig";
++
++/** The mode that the thread's newest turn started in, when it began with this message. */
++function startedWider(state: EnvironmentThreadState, messageId: MessageId): RuntimeMode | null {
++  const projection = Option.getOrNull(state.data);
++  if (projection === null) return null;
++  const { thread, runs, attempts } = projection;
++  const undone = new Set(runs.flatMap((run) => (run.status === "rolled_back" ? [run.id] : [])));
++  // By when it started: runs stand in the order they were queued in, and a message that still waits
++  // has an attempt too, only without a start.
++  let newest: (typeof attempts)[number] | undefined;
++  let last = -Infinity;
++  for (const attempt of attempts) {
++    const startedAt = attempt.startedAt?.epochMilliseconds ?? -Infinity;
++    if (startedAt < last || attempt.startedAt === null || undone.has(attempt.runId)) continue;
++    newest = attempt;
++    last = startedAt;
++  }
++  if (runs.find((run) => run.id === newest?.runId)?.userMessageId !== messageId) return null;
++  const started = newest?.startedModes?.runtimeMode;
++  return started !== undefined && isRuntimeModeAbove(started, chosenRuntimeMode(thread))
++    ? started
++    : null;
++}
++
++/**
++ * Names the access mode of the newest turn when it is wider than the thread's own: a message that
++ * waited on the server can start before a stricter choice arrives, and only the choice is shown then.
++ */
++export function StartedWiderMode(props: { threadRef: ScopedThreadRef; messageId: MessageId }) {
++  const { threadRef, messageId } = props;
++  const m = useMessages();
++  const mode = useAtomValue(environmentThreadDetails.stateAtom(threadRef), (state) =>
++    startedWider(state, messageId),
++  );
++  if (mode === null) return null;
++  return <p className="text-muted-foreground text-xs">{m(runtimeModeConfig[mode].label)}</p>;
++}
+diff --git a/apps/web/src/components/chat/TimelineUserMessageRow.tsx b/apps/web/src/components/chat/TimelineUserMessageRow.tsx
+index 8e0738f001334e3420245896bee8224adfa2ce08..c9921b71c4a4b9a1a2de38d1cf3607e3f2cb4ec2 100644
+--- a/apps/web/src/components/chat/TimelineUserMessageRow.tsx
++++ b/apps/web/src/components/chat/TimelineUserMessageRow.tsx
+@@ -61,2 +61,3 @@ import { TimelineSystemDivider } from "./TimelineSystemDivider";
+ import { FreshSessionRow, useModelSwitchNote } from "./V2LifecycleRow";
++import { StartedWiderMode } from "./StartedWiderMode";
+ import { useAssetUrlRefresh, useAssetUrls, useAssetUrlState } from "../../assets/assetUrls";
+@@ -1142,2 +1143,3 @@ function UserTimelineRow({
+     >
++      {ctx.threadRef && <StartedWiderMode threadRef={ctx.threadRef} messageId={row.message.id} />}
+       <SharedTooltipTrigger
+diff --git a/apps/web/src/components/chat/startedWiderMode.browser.test.tsx b/apps/web/src/components/chat/startedWiderMode.browser.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..c13666b4da28e90f3c81127d976d31d1e12942bb
+--- /dev/null
++++ b/apps/web/src/components/chat/startedWiderMode.browser.test.tsx
+@@ -0,0 +1,111 @@
++import { EventId, NodeId, ProviderThreadId, RunAttemptId } from "@t3tools/contracts/baseSchemas";
++import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
++import type * as Context from "effect/Context";
++import * as DateTime from "effect/DateTime";
++import { expect, it, vi } from "vite-plus/test";
++import { page } from "vite-plus/test/browser";
++
++// Loads the lazy chat route before the test's own time starts.
++import "~/components/ChatView";
++import {
++  ENVIRONMENT_ID,
++  installFakeEnvironment,
++  pushThreadEvent,
++  threadWithHistory,
++  type FakeDriver,
++  type FakeThread,
++} from "../../../test/fakeEnvironment";
++import { openApp } from "../../../test/openApp";
++
++// The socket is the only fake layer, as in upstream's own tests of the whole app.
++// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- the fake environment is reached only so.
++vi.mock(
++  "../../../../../packages/client-runtime/src/connection/driver.ts",
++  async (importOriginal) => {
++    const [actual, { fakeDriver }, Layer] = await Promise.all([
++      importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
++      import("../../../test/fakeEnvironment"),
++      import("effect/Layer"),
++    ]);
++    return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
++  },
++);
++
++/** An attempt at the run of one of the thread's turns, waiting or started after so many minutes. */
++function pushAttempt(thread: FakeThread, turn: number, minutes: number | null, mode?: RuntimeMode) {
++  const run = thread.runs[turn]!;
++  const startedAt = minutes === null ? null : DateTime.add(run.requestedAt, { minutes });
++  pushThreadEvent({
++    id: EventId.make(`event-${turn}-${minutes}-${mode}`),
++    type: "run-attempt.updated",
++    threadId: thread.id,
++    occurredAt: run.requestedAt,
++    payload: {
++      id: RunAttemptId.make(`attempt-${turn}`),
++      runId: run.id,
++      attemptOrdinal: 1,
++      rootNodeId: NodeId.make("node"),
++      providerInstanceId: run.providerInstanceId,
++      providerThreadId: ProviderThreadId.make("provider-thread"),
++      providerTurnId: null,
++      reason: "initial",
++      status: startedAt === null ? "pending" : "completed",
++      startedAt,
++      completedAt: startedAt,
++      ...(mode && { startedModes: { runtimeMode: mode, interactionMode: "default" } }),
++    },
++  } as never);
++}
++
++/** The thread's own mode is the strict one by now. */
++const strictThread = (name: string): FakeThread => ({
++  ...threadWithHistory(name, 2),
++  nextRuntimeMode: "approval-required",
++});
++const said = page.getByText("Full access", { exact: true });
++
++it("names the mode a message ran in while the thread's own is stricter by now", async () => {
++  const thread = strictThread("ran-wider");
++  using _environment = installFakeEnvironment([thread]);
++  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
++  await expect.element(page.getByText(`Answer 1 for ${thread.id}.`)).toBeVisible();
++  expect(said.query()).toBeNull();
++
++  pushAttempt(thread, 1, 0, "full-access");
++  await expect.element(said).toBeVisible();
++  pushAttempt(thread, 1, 0, "approval-required");
++  await expect.element(said).not.toBeInTheDocument();
++});
++
++it("goes on naming it while another message waits behind that one", async () => {
++  const thread = strictThread("ran-wider-waiting");
++  using _environment = installFakeEnvironment([thread]);
++  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
++  await expect.element(page.getByText(`Answer 1 for ${thread.id}.`)).toBeVisible();
++  // The server makes the attempt together with the waiting message.
++  pushAttempt(thread, 1, null);
++  pushAttempt(thread, 0, 0, "full-access");
++  await expect.element(said).toBeVisible();
++});
++
++it("names the mode of the message that started last, not of the one queued last", async () => {
++  const thread = strictThread("ran-wider-reordered");
++  using _environment = installFakeEnvironment([thread]);
++  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
++  await expect.element(page.getByText(`Answer 1 for ${thread.id}.`)).toBeVisible();
++  pushAttempt(thread, 1, 0, "full-access");
++  await expect.element(said).toBeVisible();
++  // The message before it was moved behind it, and starts in the strict mode.
++  pushAttempt(thread, 0, 1, "approval-required");
++  await expect.element(said).not.toBeInTheDocument();
++  // Taken back, it is no message of the thread any more.
++  const run = { ...thread.runs[0]!, status: "rolled_back" as const };
++  pushThreadEvent({
++    id: EventId.make("event-taken-back"),
++    type: "run.updated",
++    threadId: thread.id,
++    occurredAt: run.requestedAt,
++    payload: run,
++  } as never);
++  await expect.element(said).toBeVisible();
++});

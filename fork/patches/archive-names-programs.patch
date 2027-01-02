@@ -1,0 +1,1004 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 19:41:13 +0000
+Subject: [PATCH] web, mobile: archiving or deleting a thread names the
+ programs it stops
+
+Intent: Archiving or deleting a thread ends what runs in its terminals, a dev server or a long job, and Undo does not start it again. Archive said nothing, and the question before a deletion spoke of the conversation only. Archive now asks before it stops a program, also when archive confirmation is off, unless the person turned terminal close confirmation off; with archive confirmation on, its one question names the program. Every question before threads are deleted on the web (one, several, a side chat, a whole project) names it too. An archive counts the side chats it takes along, as the server does. What the thread's agent left running in the background is named on a line of its own, as something that may be stopped: most agents end it with the thread, some let it run on, and the server does not say which. A terminal that only waits at its prompt is not named, nor a subagent or a pull request watch, and without a running program nothing changes. What the agent left running stands in the thread's row already; for the rest the page keeps every connected computer's terminal list, so no question waits. Both phone apps ask before an archive, for one thread and for several, and read the list then, for at most a second and a half; without an answer they name only what the agent runs, or archive as before. Their question before a deletion already says that the terminal history goes, and is unchanged.
+
+Kind: temporary. Goes when upstream asks, or lets the program run.
+
+Upstream: #68020 (closed).
+
+Check: apps/web/src/components/stoppedPrograms.browser.test.tsx, in the whole app, confirm-archive.test.ts (apps/mobile), confirmArchive.test.ts (apps/mobile-nitro) and runningPrograms.test.ts (client-runtime); without the lines the first three fail.
+Fork-Patch: archive-names-programs.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/mobile-nitro/src/features/home/confirmArchive.test.ts b/apps/mobile-nitro/src/features/home/confirmArchive.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..db7d88d5a9b64c7e3bd077d60f3a28ff55e0eec7
+--- /dev/null
++++ b/apps/mobile-nitro/src/features/home/confirmArchive.test.ts
+@@ -0,0 +1,76 @@
++// oxlint-disable t3code/no-mock-soup-in-tests -- the native window and the connection exist only in the app.
++import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
++import { expect, it, vi } from "vite-plus/test";
++
++const state = vi.hoisted(() => ({
++  shells: [] as unknown[],
++  running: "",
++  confirm: vi.fn(async (_dialog: { readonly message: string }) => false),
++}));
++
++vi.mock("../../ui/uikit.ts", () => ({ confirm: state.confirm }));
++vi.mock("../../state/server.ts", () => ({ readEnvironmentScope: () => true }));
++vi.mock("../../state/registry.ts", async () => ({
++  appAtomRegistry: (await import("effect/reactivity")).AtomRegistry.make(),
++}));
++vi.mock("../../state/terminal.ts", async () => {
++  const { AsyncResult, Atom } = await import("effect/reactivity");
++  const terminals = () => [{ threadId: state.running, label: "vite", hasRunningSubprocess: true }];
++  return {
++    terminalEnvironment: { metadata: () => Atom.make(AsyncResult.success(terminals())) },
++  };
++});
++vi.mock("../../state/threads.ts", async () => {
++  const { Atom } = await import("effect/reactivity");
++  return {
++    environmentThreadShells: {
++      get threadShellsAtom() {
++        return Atom.make(state.shells);
++      },
++    },
++  };
++});
++
++import { confirmArchive } from "./confirmArchive.ts";
++
++const shell = (id: string, lineage: object = {}) =>
++  ({
++    environmentId: "here",
++    id,
++    title: id,
++    runtime: null,
++    archivedAt: null,
++    pendingBackgroundTasks: [],
++    lineage,
++  }) as unknown as EnvironmentThreadShell;
++
++it("names what the thread or its side chat runs, and asks nothing when neither does", async () => {
++  const thread = shell("site");
++  state.shells = [thread, shell("side", { parentThreadId: "site", sideChat: true })];
++  for (const running of ["site", "side"]) {
++    state.running = running;
++    expect(await confirmArchive([thread])).toBe(false);
++    expect(state.confirm.mock.lastCall?.[0].message).toBe(
++      "Still running in a terminal, will be stopped: vite",
++    );
++  }
++  state.confirm.mockClear();
++  state.running = "another thread";
++  expect(await confirmArchive([thread])).toBe(true);
++  expect(state.confirm).not.toHaveBeenCalled();
++});
++
++it("names what the agent left running, below what runs in a terminal", async () => {
++  const task = { kind: "command", taskId: "task", description: "Watch the build" };
++  const thread = { ...shell("agent"), pendingBackgroundTasks: [task] } as EnvironmentThreadShell;
++  state.shells = [thread];
++  const line = "Still running in the background, may be stopped: Watch the build";
++  state.running = "";
++  expect(await confirmArchive([thread])).toBe(false);
++  expect(state.confirm.mock.lastCall?.[0].message).toBe(line);
++  state.running = "agent";
++  expect(await confirmArchive([thread])).toBe(false);
++  expect(state.confirm.mock.lastCall?.[0].message).toBe(
++    `Still running in a terminal, will be stopped: vite\n${line}`,
++  );
++});
+diff --git a/apps/mobile-nitro/src/features/home/confirmArchive.ts b/apps/mobile-nitro/src/features/home/confirmArchive.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..bda27acfd5346874c8ee8408ad8472ad4e24c479
+--- /dev/null
++++ b/apps/mobile-nitro/src/features/home/confirmArchive.ts
+@@ -0,0 +1,60 @@
++import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
++import {
++  agentProgramNames,
++  archivedSideChats,
++  listPrograms,
++  readWithin,
++  runningProgramNames,
++} from "@t3tools/client-runtime/state/running-programs";
++import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
++import { AuthTerminalReadScope } from "@t3tools/contracts/auth";
++import { msg } from "gt-i18n";
++
++import { m } from "../../i18n/messages.ts";
++import { appAtomRegistry } from "../../state/registry.ts";
++import { readEnvironmentScope } from "../../state/server.ts";
++import { terminalEnvironment } from "../../state/terminal.ts";
++import { environmentThreadShells } from "../../state/threads.ts";
++import { confirm } from "../../ui/uikit.ts";
++
++/**
++ * Archiving ends what runs in a thread's terminals, with most agents also what they left running, and
++ * unarchiving does not start it again. Asks first when something runs; a server that does not name
++ * its terminals in time is not waited for.
++ */
++export async function confirmArchive(
++  threads: ReadonlyArray<EnvironmentThreadShell>,
++): Promise<boolean> {
++  const shells = appAtomRegistry.get(environmentThreadShells.threadShellsAtom);
++  const archived = threads
++    // A working thread is not archived, so nothing of it stops.
++    .filter(({ runtime }) => threadRuntimeCanArchive(runtime))
++    .flatMap((thread) => [thread, ...archivedSideChats(thread.environmentId, thread.id, shells)]);
++  const running = await Promise.all(
++    archived.map(async ({ environmentId, id }) => {
++      if (!readEnvironmentScope(environmentId, AuthTerminalReadScope)) return [];
++      const terminals = terminalEnvironment.metadata({ environmentId, input: null });
++      return runningProgramNames((await readWithin(appAtomRegistry, terminals, 1_500)) ?? [], id);
++    }),
++  );
++  const names = running.flat();
++  const agents = archived.flatMap(agentProgramNames);
++  const lines = [
++    ...(names.length === 0
++      ? []
++      : [`${m(msg("Still running in a terminal, will be stopped:"))} ${listPrograms(names)}`]),
++    ...(agents.length === 0
++      ? []
++      : [`${m(msg("Still running in the background, may be stopped:"))} ${listPrograms(agents)}`]),
++  ];
++  if (lines.length === 0) return true;
++  return confirm({
++    title:
++      threads.length === 1
++        ? m(msg`Archive thread "${{ title: threads[0]!.title }}"?`)
++        : m(msg`Archive (${{ count: threads.length }})`),
++    message: lines.join("\n"),
++    confirmText: m(msg({ context: "verb, thread action" })`Archive`),
++    destructive: true,
++  });
++}
+diff --git a/apps/mobile-nitro/src/features/home/threadListActions.ts b/apps/mobile-nitro/src/features/home/threadListActions.ts
+index 8ae750161fe2d9edfaab30a9151568053a4c3f40..de31a4cbcbcd4ca164e1c32e092680d6b13ac4af 100644
+--- a/apps/mobile-nitro/src/features/home/threadListActions.ts
++++ b/apps/mobile-nitro/src/features/home/threadListActions.ts
+@@ -41,4 +41,5 @@ import {
+ } from "../../state/threads.ts";
+ import { alert, chooseOption, confirm, impactHaptic, pickDate, prompt } from "../../ui/uikit.ts";
++import { confirmArchive } from "./confirmArchive.ts";
+ import { showThreadUndoNotice } from "./threadUndoNotice.ts";
+ 
+@@ -340,6 +341,6 @@ function offerBulkUndo(
+ }
+ 
+-export function archiveThread(thread: Thread) {
+-  return executeAction("archive", liveThread(thread));
++export async function archiveThread(thread: Thread) {
++  return (await confirmArchive([thread])) && executeAction("archive", liveThread(thread));
+ }
+ 
+@@ -1486,4 +1487,5 @@ export async function markThreadsUnread(inputThreads: ReadonlyArray<Thread>): Pr
+ 
+ export async function archiveThreads(inputThreads: ReadonlyArray<Thread>): Promise<number> {
++  if (!(await confirmArchive(inputThreads))) return 0;
+   const threads = deduplicateLiveThreads(inputThreads);
+   if (threads.length === 0) return 0;
+diff --git a/apps/mobile/src/features/home/confirm-archive.test.ts b/apps/mobile/src/features/home/confirm-archive.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..d7e203d708cf15da4cc47ed2241ce387b717fb43
+--- /dev/null
++++ b/apps/mobile/src/features/home/confirm-archive.test.ts
+@@ -0,0 +1,102 @@
++// oxlint-disable t3code/no-mock-soup-in-tests -- the native window and the connection exist only in the app.
++import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
++import { ThreadId } from "@t3tools/contracts/baseSchemas";
++import { mSource } from "gt-react-native";
++import { beforeEach, expect, it, vi } from "vite-plus/test";
++
++import { makeThreadShellFixture } from "../../test-fixtures";
++
++const state = vi.hoisted(() => ({
++  shells: [] as unknown[],
++  terminals: [] as { threadId: string; label: string; hasRunningSubprocess: boolean }[],
++  dialogs: [] as {
++    title: string;
++    message: string;
++    onConfirm: () => void;
++    onCancel: () => void;
++  }[],
++}));
++
++vi.mock("../../components/ui/Dialog", () => ({
++  confirm: (dialog: (typeof state.dialogs)[number]) => state.dialogs.push(dialog),
++}));
++vi.mock("../../state/session", () => ({ readEnvironmentScope: () => true }));
++vi.mock("../../state/atom-registry", async () => ({
++  appAtomRegistry: (await import("effect/reactivity")).AtomRegistry.make(),
++}));
++vi.mock("../../state/terminal", async () => {
++  const { AsyncResult, Atom } = await import("effect/reactivity");
++  return {
++    terminalEnvironment: { metadata: () => Atom.make(AsyncResult.success(state.terminals)) },
++  };
++});
++vi.mock("../../state/threads", async () => {
++  const { Atom } = await import("effect/reactivity");
++  return {
++    environmentThreadShells: {
++      get threadShellsAtom() {
++        return Atom.make(state.shells);
++      },
++    },
++  };
++});
++
++import { confirmArchive } from "./confirm-archive";
++
++const thread: EnvironmentThreadShell = makeThreadShellFixture({ title: "Site" });
++
++beforeEach(() => {
++  state.dialogs = [];
++  state.shells = [thread];
++  state.terminals = [{ threadId: thread.id, label: "vite", hasRunningSubprocess: true }];
++});
++
++it("names what an archive stops, and Cancel archives nothing", async () => {
++  for (const [press, answer] of [
++    ["onCancel", false],
++    ["onConfirm", true],
++  ] as const) {
++    const asked = confirmArchive([thread], mSource);
++    await vi.waitFor(() => expect(state.dialogs).toHaveLength(1));
++    const dialog = state.dialogs.pop()!;
++    expect(dialog.title).toBe('Archive thread "Site"?');
++    expect(dialog.message).toBe("Still running in a terminal, will be stopped: vite");
++    dialog[press]();
++    expect(await asked).toBe(answer);
++  }
++});
++
++it("names what a side chat runs, which the archive takes along", async () => {
++  const side = makeThreadShellFixture({
++    id: ThreadId.make("side"),
++    lineage: { ...thread.lineage, parentThreadId: thread.id, sideChat: true },
++  });
++  state.shells = [thread, side];
++  state.terminals = [{ threadId: side.id, label: "node", hasRunningSubprocess: true }];
++  const asked = confirmArchive([thread], mSource);
++  await vi.waitFor(() => expect(state.dialogs).toHaveLength(1));
++  expect(state.dialogs[0]!.message).toBe("Still running in a terminal, will be stopped: node");
++  state.dialogs[0]!.onCancel();
++  expect(await asked).toBe(false);
++});
++
++it("asks nothing when no program runs", async () => {
++  state.terminals[0]!.hasRunningSubprocess = false;
++  expect(await confirmArchive([thread], mSource)).toBe(true);
++  expect(state.dialogs).toEqual([]);
++});
++
++it("names what the agent left running in the background", async () => {
++  state.terminals = [];
++  const working: EnvironmentThreadShell = {
++    ...thread,
++    pendingBackgroundTasks: [{ kind: "command", taskId: "task", description: "Watch the build" }],
++  };
++  const asked = confirmArchive([working], mSource);
++  await vi.waitFor(() => expect(state.dialogs).toHaveLength(1));
++  expect(state.dialogs[0]!.message).toBe(
++    "Still running in the background, may be stopped: Watch the build",
++  );
++  state.dialogs[0]!.onCancel();
++  expect(await asked).toBe(false);
++});
+diff --git a/apps/mobile/src/features/home/confirm-archive.ts b/apps/mobile/src/features/home/confirm-archive.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..42e5a3c94942656f9765160ee7b35532964b3fc1
+--- /dev/null
++++ b/apps/mobile/src/features/home/confirm-archive.ts
+@@ -0,0 +1,64 @@
++import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
++import {
++  agentProgramNames,
++  archivedSideChats,
++  listPrograms,
++  readWithin,
++  runningProgramNames,
++} from "@t3tools/client-runtime/state/running-programs";
++import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
++import { AuthTerminalReadScope } from "@t3tools/contracts/auth";
++import { type M, msg } from "gt-react-native";
++
++import * as Dialog from "../../components/ui/Dialog";
++import { appAtomRegistry } from "../../state/atom-registry";
++import { readEnvironmentScope } from "../../state/session";
++import { terminalEnvironment } from "../../state/terminal";
++import { environmentThreadShells } from "../../state/threads";
++
++/**
++ * Archiving ends what runs in a thread's terminals, with most agents also what they left running, and
++ * unarchiving does not start it again. Asks first when something runs; a server that does not name
++ * its terminals in time is not waited for.
++ */
++export async function confirmArchive(
++  threads: ReadonlyArray<EnvironmentThreadShell>,
++  m: M,
++): Promise<boolean> {
++  const shells = appAtomRegistry.get(environmentThreadShells.threadShellsAtom);
++  const archived = threads
++    // A working thread is not archived, so nothing of it stops.
++    .filter(({ runtime }) => threadRuntimeCanArchive(runtime))
++    .flatMap((thread) => [thread, ...archivedSideChats(thread.environmentId, thread.id, shells)]);
++  const running = await Promise.all(
++    archived.map(async ({ environmentId, id }) => {
++      if (!readEnvironmentScope(environmentId, AuthTerminalReadScope)) return [];
++      const terminals = terminalEnvironment.metadata({ environmentId, input: null });
++      return runningProgramNames((await readWithin(appAtomRegistry, terminals, 1_500)) ?? [], id);
++    }),
++  );
++  const names = running.flat();
++  const agents = archived.flatMap(agentProgramNames);
++  const lines = [
++    ...(names.length === 0
++      ? []
++      : [`${m(msg("Still running in a terminal, will be stopped:"))} ${listPrograms(names)}`]),
++    ...(agents.length === 0
++      ? []
++      : [`${m(msg("Still running in the background, may be stopped:"))} ${listPrograms(agents)}`]),
++  ];
++  if (lines.length === 0) return true;
++  return new Promise((resolve) => {
++    void Dialog.confirm({
++      title:
++        threads.length === 1
++          ? m(msg`Archive thread "${{ title: threads[0]!.title }}"?`)
++          : m(msg`Archive (${{ count: threads.length }})`),
++      message: lines.join("\n"),
++      confirmText: m(msg({ context: "verb, thread action" })`Archive`),
++      destructive: true,
++      onConfirm: () => resolve(true),
++      onCancel: () => resolve(false),
++    });
++  });
++}
+diff --git a/apps/mobile/src/features/home/useThreadListActions.test.ts b/apps/mobile/src/features/home/useThreadListActions.test.ts
+index d09aac610c4d556336cda61064487adc82a8b7c6..30dd0c114c6e0037dd6fa66e1b16cff20d2aed04 100644
+--- a/apps/mobile/src/features/home/useThreadListActions.test.ts
++++ b/apps/mobile/src/features/home/useThreadListActions.test.ts
+@@ -36,4 +36,5 @@ const state = vi.hoisted(() => ({
+   }[],
+   afterRequest: undefined as (() => void) | undefined,
++  whileAsked: undefined as (() => void) | undefined,
+   unsettleValue: undefined as unknown,
+   heldActions: new Map<string, Promise<void>>(),
+@@ -66,4 +67,10 @@ vi.mock("../../components/ui/Dialog", () => ({
+   confirm: (dialog: { onConfirm: () => void; onCancel?: () => void }) => state.dialogs.push(dialog),
+ }));
++vi.mock("./confirm-archive", () => ({
++  confirmArchive: async () => {
++    state.whileAsked?.();
++    return true;
++  },
++}));
+ vi.mock("../archive/useArchivedThreadSnapshots", () => ({
+   refreshArchivedThreadsForEnvironment: (environmentId: string) => {
+@@ -263,4 +270,5 @@ beforeEach(() => {
+   state.alerts = [];
+   state.afterRequest = undefined;
++  state.whileAsked = undefined;
+   state.unsettleValue = undefined;
+   state.heldActions = new Map();
+@@ -542,4 +550,12 @@ describe("thread archive guard", () => {
+     expect(await useThreadListActions().archiveThread(makeThread())).toBe(false);
+     expect(state.requests).toEqual([]);
++
++    // The run starts while the question about a program is open.
++    state.shells = [makeThread()];
++    state.whileAsked = () => {
++      state.shells = [thread];
++    };
++    expect(await useThreadListActions().archiveThread(makeThread())).toBe(false);
++    expect(state.requests).toEqual([]);
+   });
+ });
+diff --git a/apps/mobile/src/features/home/useThreadListActions.ts b/apps/mobile/src/features/home/useThreadListActions.ts
+index 1d6b4125ff5bd611ef9685c12f05c834a0b792f6..3562ece8f63f59b81c194a75a14e81d0be31fc94 100644
+--- a/apps/mobile/src/features/home/useThreadListActions.ts
++++ b/apps/mobile/src/features/home/useThreadListActions.ts
+@@ -43,4 +43,5 @@ import {
+   threadDropLifecycle,
+ } from "../threads/threadOrder";
++import { confirmArchive } from "./confirm-archive";
+ import { threadCanArchive } from "./threadArchive";
+ import { resolveThreadTitleRename } from "../threads/thread-title-rename";
+@@ -349,5 +350,7 @@ export function useThreadListActions(): {
+   const bulkDeleteInFlight = useRef(false);
+ 
+-  const archiveThread = (thread: EnvironmentThreadShell) => executeAction("archive", thread);
++  // The thread can start to work while the question is open, so the guard reads its row afterwards.
++  const archiveThread = async (thread: EnvironmentThreadShell) =>
++    (await confirmArchive([thread], m)) && executeAction("archive", liveThread(thread));
+   const runUndoPlan = async (
+     thread: EnvironmentThreadShell,
+@@ -1578,4 +1581,5 @@ export function useThreadListActions(): {
+ 
+   const archiveThreads = async (inputThreads: ReadonlyArray<EnvironmentThreadShell>) => {
++    if (!(await confirmArchive(inputThreads, m))) return 0;
+     const threads = deduplicateLiveThreads(inputThreads);
+     if (threads.length === 0) return 0;
+diff --git a/apps/web/src/components/Sidebar.tsx b/apps/web/src/components/Sidebar.tsx
+index 4d2bd80e52aec92cb922eddd0ef1ebd6daf90e01..219e0deaf5366fa9510245a368d4c53e0a1bdd87 100644
+--- a/apps/web/src/components/Sidebar.tsx
++++ b/apps/web/src/components/Sidebar.tsx
+@@ -201,5 +201,5 @@ import { isLatestPendingTriage, threadEnvironment } from "../state/threads";
+ import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "../state/olderSettledShelf";
+ import { useThreadSearch } from "../state/queries";
+-import { deletedTaskLines } from "../state/deletedTasks";
++import { archivedProgramLines, asksBeforeStopping, deletedTaskLines } from "../state/deletedTasks";
+ import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
+ import {
+@@ -3854,7 +3854,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+             return;
+           case "archive": {
+-            if (confirmThreadArchive) {
++            const stopped = archivedProgramLines(threadRef, messages);
++            if (confirmThreadArchive || asksBeforeStopping(stopped)) {
+               const confirmed = await settlePromise(() =>
+-                api.dialogs.confirm(gt`Archive thread "${{ title: thread.title }}"?`),
++                api.dialogs.confirm(
++                  [gt`Archive thread "${{ title: thread.title }}"?`, ...stopped].join("\n"),
++                ),
+               );
+               if (confirmed._tag === "Failure" || !confirmed.value) return;
+diff --git a/apps/web/src/components/stoppedPrograms.browser.test.tsx b/apps/web/src/components/stoppedPrograms.browser.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..5bc8c34182b0c0eaa50ce9b3a413183986119820
+--- /dev/null
++++ b/apps/web/src/components/stoppedPrograms.browser.test.tsx
+@@ -0,0 +1,174 @@
++import { WS_METHODS } from "@t3tools/contracts/rpc";
++import type { TerminalMetadataStreamEvent } from "@t3tools/contracts/terminal";
++import type * as Context from "effect/Context";
++import * as Stream from "effect/Stream";
++import { expect, it, vi } from "vite-plus/test";
++import { page, userEvent } from "vite-plus/test/browser";
++
++// Loads the lazy chat route before the test's own time starts.
++import "~/components/ChatView";
++import "~/index.css";
++import { __setClientSettingsForTests, getClientSettings } from "~/hooks/useSettings";
++import { appAtomRegistry } from "~/rpc/atomRegistry";
++import { knownTerminalSessionsAtom } from "~/state/terminalSessions";
++import {
++  ENVIRONMENT_ID,
++  answerRpc,
++  dispatchedCommands,
++  installFakeEnvironment,
++  threadWithHistory,
++  type FakeDriver,
++  type FakeThread,
++} from "../../test/fakeEnvironment";
++import { openApp } from "../../test/openApp";
++
++// The socket is the only fake layer, as in upstream's own tests of the whole app.
++// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- the fake environment is reached only so.
++vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (importOriginal) => {
++  const [actual, { fakeDriver }, Layer] = await Promise.all([
++    importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
++    import("../../test/fakeEnvironment"),
++    import("effect/Layer"),
++  ]);
++  return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
++});
++
++const LINE = /Still running in a terminal, will be stopped: vite/;
++const IDLE = "stops-idle";
++const FAMILY = "stops-family";
++const AGENT = "stops-agent";
++
++const terminal = (threadId: string) => ({
++  threadId,
++  terminalId: "term-1",
++  cwd: "/workspace/render",
++  worktreePath: null,
++  status: "running" as const,
++  pid: 123,
++  exitCode: null,
++  exitSignal: null,
++  hasRunningSubprocess: ![IDLE, FAMILY, AGENT].includes(threadId),
++  label: threadId.endsWith("-subagent") ? "node" : "vite",
++  updatedAt: "2026-01-01T00:00:00.000Z",
++});
++// One list for all tests: the app keeps its feed for a while after a test has closed it.
++const snapshot: TerminalMetadataStreamEvent = {
++  type: "snapshot",
++  terminals: [
++    "stops-archive",
++    "stops-unasked",
++    "stops-delete",
++    IDLE,
++    FAMILY,
++    AGENT,
++    `${FAMILY}-side`,
++    `${FAMILY}-subagent`,
++  ].map(terminal),
++};
++
++/** Opens the app beside a thread whose terminal runs `vite`, or only waits at its prompt. */
++async function openBeside(
++  name: string,
++  nested: ReadonlyArray<FakeThread> = [],
++  over: Partial<FakeThread> = {},
++) {
++  const thread: FakeThread = { ...threadWithHistory(name, 1), ...over };
++  const shown = threadWithHistory(`${name}-shown`, 1);
++  const cleanup = new AsyncDisposableStack();
++  cleanup.use(installFakeEnvironment([thread, shown, ...nested], { acceptCommands: true }));
++  cleanup.use(
++    answerRpc(WS_METHODS.subscribeTerminalMetadata, () =>
++      Stream.concat(Stream.make(snapshot), Stream.never),
++    ),
++  );
++  await page.viewport(1400, 900);
++  const screen = cleanup.use(await openApp(`/${ENVIRONMENT_ID}/${shown.id}`));
++  const row = screen.getByText(thread.title).first();
++  await expect.element(row).toBeVisible();
++  await vi.waitFor(() =>
++    expect(appAtomRegistry.get(knownTerminalSessionsAtom(ENVIRONMENT_ID, thread.id))).toHaveLength(
++      1,
++    ),
++  );
++  const choose = async (action: string) => {
++    await userEvent.click(row, { button: "right" });
++    await userEvent.click(page.getByRole("menuitem", { name: action, exact: true }));
++  };
++  const archived = () =>
++    dispatchedCommands().filter((command) => command.type === "thread.archive").length;
++  return { cleanup, choose, archived };
++}
++
++const question = page.getByRole("alertdialog");
++async function answer(name: "Cancel" | "Confirm") {
++  await userEvent.click(question.getByRole("button", { name }));
++  await expect.element(question).not.toBeInTheDocument();
++}
++
++it("asks before an archive that stops a program, and Cancel archives nothing", async () => {
++  const { cleanup, choose, archived } = await openBeside("stops-archive");
++  await using _cleanup = cleanup;
++  await choose("Archive");
++  await expect.element(question).toMatchTextContent(/Archive thread/);
++  await expect.element(question).toMatchTextContent(LINE);
++  await answer("Cancel");
++  expect(archived()).toBe(0);
++  await choose("Archive");
++  await answer("Confirm");
++  await vi.waitFor(() => expect(archived()).toBe(1));
++});
++
++it("archives without a word when no program runs", async () => {
++  const { cleanup, choose, archived } = await openBeside(IDLE);
++  await using _cleanup = cleanup;
++  await choose("Archive");
++  await vi.waitFor(() => expect(archived()).toBe(1));
++});
++
++it("archives without a word when terminals close without one", async () => {
++  const { cleanup, choose, archived } = await openBeside("stops-unasked");
++  await using _cleanup = cleanup;
++  await choose("Archive");
++  await expect.element(question).toMatchTextContent(LINE);
++  await answer("Cancel");
++  __setClientSettingsForTests({ ...getClientSettings(), confirmTerminalClose: false });
++  await choose("Archive");
++  await vi.waitFor(() => expect(archived()).toBe(1));
++});
++
++it("names what a side chat runs, which the archive takes along, and not what a subagent runs", async () => {
++  const parent = threadWithHistory(FAMILY, 1).id;
++  const { cleanup, choose, archived } = await openBeside(FAMILY, [
++    { ...threadWithHistory(`${FAMILY}-side`, 1), sideChatOf: parent },
++    { ...threadWithHistory(`${FAMILY}-subagent`, 1), providerSubagentOf: parent },
++  ]);
++  await using _cleanup = cleanup;
++  await choose("Archive");
++  await expect.element(question).toMatchTextContent(LINE);
++  await expect.element(question).not.toMatchTextContent(/node/);
++  await answer("Cancel");
++  expect(archived()).toBe(0);
++});
++
++it("names the program in the one question before a deletion", async () => {
++  const { cleanup, choose } = await openBeside("stops-delete");
++  await using _cleanup = cleanup;
++  await choose("Delete…");
++  await expect.element(question).toMatchTextContent(/This permanently clears conversation history/);
++  await expect.element(question).toMatchTextContent(LINE);
++  await answer("Cancel");
++});
++
++it("asks before an archive that may stop what the agent left running", async () => {
++  const { cleanup, choose, archived } = await openBeside(AGENT, [], {
++    pendingBackgroundTasks: [{ kind: "command", taskId: "task-1", description: "Watch the build" }],
++  });
++  await using _cleanup = cleanup;
++  await choose("Archive");
++  await expect
++    .element(question)
++    .toMatchTextContent(/Still running in the background, may be stopped: Watch the build/);
++  await expect.element(question).not.toMatchTextContent(/in a terminal/);
++  await answer("Cancel");
++  expect(archived()).toBe(0);
++});
+diff --git a/apps/web/src/hooks/useThreadActionMenu.ts b/apps/web/src/hooks/useThreadActionMenu.ts
+index 771a1513f1b921cb8fc5796826ce8e80be2fad7d..3a929314cbbd89a50c902bbe2dda923153253b98 100644
+--- a/apps/web/src/hooks/useThreadActionMenu.ts
++++ b/apps/web/src/hooks/useThreadActionMenu.ts
+@@ -57,5 +57,5 @@ import {
+ } from "../state/entities";
+ import { usePrimaryEnvironmentId } from "../state/environments";
+-import { deletedTaskLines } from "../state/deletedTasks";
++import { archivedProgramLines, asksBeforeStopping, deletedTaskLines } from "../state/deletedTasks";
+ import { readLocalApi } from "../localApi";
+ import { settleAndAdvance, snoozeAndAdvance } from "../settleAndAdvance";
+@@ -476,7 +476,10 @@ export function useThreadActionMenu(input: {
+           return;
+         case "archive": {
+-          if (confirmThreadArchive) {
++          const stopped = archivedProgramLines(threadRef, m);
++          if (confirmThreadArchive || asksBeforeStopping(stopped)) {
+             const confirmed = await settlePromise(() =>
+-              api.dialogs.confirm(m(msg`Archive thread "${{ title: thread.title }}"?`)),
++              api.dialogs.confirm(
++                [m(msg`Archive thread "${{ title: thread.title }}"?`), ...stopped].join("\n"),
++              ),
+             );
+             if (confirmed._tag === "Failure" || !confirmed.value) return;
+diff --git a/apps/web/src/hooks/useThreadActions.permissions.test.ts b/apps/web/src/hooks/useThreadActions.permissions.test.ts
+index 3f932f4e72c30647b08bca0fbd385ff0f86a9bd2..af401de0cac4cf8ed74c117bec9f2d6a49775d8f 100644
+--- a/apps/web/src/hooks/useThreadActions.permissions.test.ts
++++ b/apps/web/src/hooks/useThreadActions.permissions.test.ts
+@@ -39,4 +39,5 @@ const state = vi.hoisted(() => ({
+     session: { status: "ready" | "stopped" } | null;
+     runtime?: null;
++    pendingBackgroundTasks?: never[];
+     latestTurn: null;
+   }[],
+@@ -383,4 +384,5 @@ beforeEach(() => {
+       lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: target.threadId },
+       session: null,
++      pendingBackgroundTasks: [],
+       latestTurn: null,
+     },
+diff --git a/apps/web/src/state/deletedTasks.ts b/apps/web/src/state/deletedTasks.ts
+index fd5c604d521d152fec6433b9a02eccb1d0b85004..d8908b1d547e441c3f2a46b598f0bafed6f7ef23 100644
+--- a/apps/web/src/state/deletedTasks.ts
++++ b/apps/web/src/state/deletedTasks.ts
+@@ -1,4 +1,15 @@
+ import { useAtomMount } from "@effect/atom-react";
+-import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
++import {
++  parseScopedThreadKey,
++  scopedThreadKey,
++  scopeThreadRef,
++} from "@t3tools/client-runtime/environment";
++import {
++  agentProgramNames,
++  archivedSideChats,
++  listPrograms,
++  runningProgramNames,
++} from "@t3tools/client-runtime/state/running-programs";
++import { AuthTerminalReadScope } from "@t3tools/contracts/auth";
+ import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+@@ -8,19 +19,27 @@ import * as Atom from "effect/reactivity/Atom";
+ import { type M, msg } from "gt-react";
+ 
++import { getClientSettings } from "../hooks/useSettings";
+ import { appAtomRegistry } from "../rpc/atomRegistry";
+-import { readThreadShells } from "./entities";
++import { readThreadShell, readThreadShells } from "./entities";
+ import { environmentSummaries } from "./presentation";
+ import { serverEnvironment } from "./server";
++import { environmentSession, readEnvironmentScope, sessionHasScope } from "./session";
++import { terminalEnvironment } from "./terminal";
+ 
+ const tasksAtom = (environmentId: EnvironmentId) =>
+   serverEnvironment.scheduledTasksLive({ environmentId, input: {} });
+ 
++const terminalsAtom = (environmentId: EnvironmentId) =>
++  terminalEnvironment.metadata({ environmentId, input: null });
++
+ const keptTasksAtom = Atom.make((get) => {
+   for (const environmentId of get(environmentSummaries.connectedEnvironmentIdsAtom)) {
+     get(tasksAtom(environmentId));
++    const session = get(environmentSession.sessionStateAtom(environmentId));
++    if (sessionHasScope(session, AuthTerminalReadScope)) get(terminalsAtom(environmentId));
+   }
+ }).pipe(Atom.withLabel("web-kept-scheduled-tasks"));
+ 
+-/** Keeps every connected computer's task list, so that no question has to wait for one. */
++/** Keeps every connected computer's tasks and terminals, so that no question waits for them. */
+ export function ScheduledTaskListKeeper() {
+   useAtomMount(keptTasksAtom);
+@@ -44,5 +63,43 @@ function taskLines(
+ }
+ 
+-/** The scheduled tasks the server deletes with these threads, as a line for the question. */
++/** What runs in these threads' terminals, and what their agents left running, a line for each. */
++function stoppedProgramLines(threads: ReadonlyArray<ScopedThreadRef>, m: M): string[] {
++  const names = threads.flatMap(({ environmentId, threadId }) =>
++    readEnvironmentScope(environmentId, AuthTerminalReadScope)
++      ? runningProgramNames(
++          AsyncResult.getOrElse(appAtomRegistry.get(terminalsAtom(environmentId)), () => []),
++          threadId,
++        )
++      : [],
++  );
++  const agents = threads.flatMap((thread) => {
++    const shell = readThreadShell(thread);
++    return shell === null ? [] : agentProgramNames(shell);
++  });
++  return [
++    ...(names.length === 0
++      ? []
++      : [`${m(msg("Still running in a terminal, will be stopped:"))} ${listPrograms(names)}`]),
++    ...(agents.length === 0
++      ? []
++      : [`${m(msg("Still running in the background, may be stopped:"))} ${listPrograms(agents)}`]),
++  ];
++}
++
++/** The programs that an archive of this thread ends, its side chats' too. */
++export function archivedProgramLines(thread: ScopedThreadRef, m: M): string[] {
++  const { environmentId, threadId } = thread;
++  const sideChats = archivedSideChats(environmentId, threadId, readThreadShells());
++  return stoppedProgramLines(
++    [thread, ...sideChats.map(({ id }) => scopeThreadRef(environmentId, id))],
++    m,
++  );
++}
++
++/** An archive asks nothing by default. It does before it ends a program, as closing a terminal does. */
++export const asksBeforeStopping = (stopped: ReadonlyArray<string>) =>
++  stopped.length > 0 && getClientSettings().confirmTerminalClose;
++
++/** What the server ends and deletes with these threads, as lines for the question. */
+ export function deletedTaskLines(threads: ReadonlyArray<ScopedThreadRef>, m: M): string[] {
+   // Side chats and subagents are deleted with their parent.
+@@ -59,10 +116,16 @@ export function deletedTaskLines(threads: ReadonlyArray<ScopedThreadRef>, m: M):
+     }
+   }
+-  return taskLines(
+-    threads.map((thread) => thread.environmentId),
+-    (environmentId, { threadId }) =>
+-      threadId !== null && deleted.has(scopedThreadKey(scopeThreadRef(environmentId, threadId))),
+-    m,
+-  );
++  return [
++    ...stoppedProgramLines(
++      [...deleted].flatMap((key) => parseScopedThreadKey(key) ?? []),
++      m,
++    ),
++    ...taskLines(
++      threads.map((thread) => thread.environmentId),
++      (environmentId, { threadId }) =>
++        threadId !== null && deleted.has(scopedThreadKey(scopeThreadRef(environmentId, threadId))),
++      m,
++    ),
++  ];
+ }
+ 
+@@ -72,12 +135,18 @@ export function deletedProjectTaskLines(
+   m: M,
+ ): string[] {
+-  return taskLines(
+-    projects.map((project) => project.environmentId),
+-    (environmentId, task) =>
+-      task.threadId !== null &&
+-      projects.some(
+-        (project) => project.environmentId === environmentId && project.id === task.projectId,
+-      ),
+-    m,
+-  );
++  const isRemoved = (environmentId: EnvironmentId, projectId: ProjectId | null) =>
++    projects.some((project) => project.environmentId === environmentId && project.id === projectId);
++  return [
++    ...stoppedProgramLines(
++      readThreadShells()
++        .filter((thread) => isRemoved(thread.environmentId, thread.projectId))
++        .map((thread) => scopeThreadRef(thread.environmentId, thread.id)),
++      m,
++    ),
++    ...taskLines(
++      projects.map((project) => project.environmentId),
++      (environmentId, task) => task.threadId !== null && isRemoved(environmentId, task.projectId),
++      m,
++    ),
++  ];
+ }
+diff --git a/packages/client-runtime/package.json b/packages/client-runtime/package.json
+index b0c5f4aa0dc97db3e6ccf54d4041f5e08be2c084..0e633cd7319b5567877e9d71cec64ae7fb7b4cda 100644
+--- a/packages/client-runtime/package.json
++++ b/packages/client-runtime/package.json
+@@ -246,4 +246,5 @@
+     "./state/source-control": "./src/state/sourceControl.ts",
+     "./state/terminal": "./src/state/terminal.ts",
++    "./state/running-programs": "./src/state/runningPrograms.ts",
+     "./state/threads": "./src/state/threads.ts",
+     "./state/thread-activity-announcement": "./src/state/threadActivityAnnouncement.ts",
+diff --git a/packages/client-runtime/src/state/runningPrograms.test.ts b/packages/client-runtime/src/state/runningPrograms.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..faf358850d4c90d9cd874b02ab0dfbbb7a62a904
+--- /dev/null
++++ b/packages/client-runtime/src/state/runningPrograms.test.ts
+@@ -0,0 +1,80 @@
++import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import type { TerminalSummary } from "@t3tools/contracts/terminal";
++import * as AsyncResult from "effect/reactivity/AsyncResult";
++import * as Atom from "effect/reactivity/Atom";
++import * as AtomRegistry from "effect/reactivity/AtomRegistry";
++import { expect, it } from "vite-plus/test";
++
++import type { EnvironmentThreadShell } from "./models.ts";
++import {
++  agentProgramNames,
++  archivedSideChats,
++  listPrograms,
++  readWithin,
++  runningProgramNames,
++} from "./runningPrograms.ts";
++
++const terminal = (threadId: string, label: string, hasRunningSubprocess = true) =>
++  ({ threadId, label, hasRunningSubprocess }) as TerminalSummary;
++
++it("names what runs in the thread's own terminals", () => {
++  const terminals = [
++    terminal("thread", "vite\n--host"),
++    terminal("thread", "Terminal 2", false),
++    terminal("other", "node"),
++  ];
++  expect(runningProgramNames(terminals, "thread")).toEqual(["vite --host"]);
++  expect(listPrograms(["a", "b", "c", "d", "e"])).toBe("a, b, c (+2)");
++});
++
++it("names what the agent left running, but no subagent and no pull request watch", () => {
++  const pendingBackgroundTasks = [
++    { kind: "command", taskId: "a", description: "Serve\nthe site" },
++    { kind: "monitor", taskId: "b", command: "tail -f log" },
++    { kind: "command", taskId: "c", description: "x".repeat(100) },
++    { kind: "subagent", taskId: "d", description: "Review" },
++    { kind: "monitor", taskId: "pull-request-watch:github.com/a/b#1", description: "PR #1" },
++  ] as EnvironmentThreadShell["pendingBackgroundTasks"];
++  expect(agentProgramNames({ pendingBackgroundTasks })).toEqual([
++    "Serve the site",
++    "tail -f log",
++    `${"x".repeat(79)}…`,
++  ]);
++});
++
++it("counts the side chats that an archive takes along, as the server does", () => {
++  const here = EnvironmentId.make("here");
++  const parent = ThreadId.make("parent");
++  const shell = (id: string, over: object = {}, lineage: object = {}) =>
++    ({
++      environmentId: here,
++      id,
++      archivedAt: null,
++      lineage: { parentThreadId: parent, sideChat: true, ...lineage },
++      ...over,
++    }) as EnvironmentThreadShell;
++  const taken = archivedSideChats(here, parent, [
++    shell("idle"),
++    shell("working", { runtime: { status: "running" } }),
++    shell("with subagents at work", { runningSubagentCount: 1 }),
++    shell("archived before", { archivedAt: "2026-01-01T00:00:00.000Z" }),
++    shell("on another computer", { environmentId: EnvironmentId.make("there") }),
++    shell("subagent", {}, { sideChat: undefined, relationshipToParent: "subagent" }),
++    shell("side chat of a side chat", {}, { parentThreadId: ThreadId.make("idle") }),
++  ]);
++  expect(taken.map(({ id }) => id)).toEqual(["idle", "working"]);
++});
++
++it("waits for a feed's first value, and no longer than asked", async () => {
++  const registry = AtomRegistry.make();
++  const feed = Atom.make<AsyncResult.AsyncResult<string>>(AsyncResult.initial(true));
++  expect(await readWithin(registry, feed, 5)).toBeNull();
++  const waiting = readWithin(registry, feed, 5_000);
++  registry.set(feed, AsyncResult.success("now"));
++  expect(await waiting).toBe("now");
++  // Already there: the answer comes from within the subscription itself.
++  const held = registry.mount(feed);
++  registry.set(feed, AsyncResult.success("before"));
++  expect(await readWithin(registry, feed, 5_000)).toBe("before");
++  held();
++});
+diff --git a/packages/client-runtime/src/state/runningPrograms.ts b/packages/client-runtime/src/state/runningPrograms.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..545fcc053e3c2f4bc486ef266fec79bdc5f7ad92
+--- /dev/null
++++ b/packages/client-runtime/src/state/runningPrograms.ts
+@@ -0,0 +1,79 @@
++// oxlint-disable effecttsgo/global-timers -- the phones wait for a feed in a press, outside any Effect fiber.
++import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import type { TerminalSummary } from "@t3tools/contracts/terminal";
++import { isPullRequestWatchTask } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
++import type * as AsyncResult from "effect/reactivity/AsyncResult";
++import type * as Atom from "effect/reactivity/Atom";
++import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
++
++import type { EnvironmentThreadShell } from "./models.ts";
++
++/** What runs in a thread's terminals now. A terminal that only waits at its prompt is not in it. */
++export const runningProgramNames = (
++  terminals: ReadonlyArray<TerminalSummary>,
++  threadId: string,
++): string[] =>
++  terminals
++    .filter((terminal) => terminal.threadId === threadId && terminal.hasRunningSubprocess)
++    // A line break in a name would read as a line of the question.
++    .map((terminal) => terminal.label.replace(/\s+/g, " "));
++
++/**
++ * What a thread's agent left running in the background: a command, a monitor. A subagent is a
++ * thread of its own, and a pull request watch runs nothing here. Whether an archive ends it depends
++ * on the agent: with most it does, some run it in a process that several threads share.
++ */
++export const agentProgramNames = (
++  thread: Pick<EnvironmentThreadShell, "pendingBackgroundTasks">,
++): string[] =>
++  thread.pendingBackgroundTasks
++    .filter((task) => task.kind !== "subagent" && !isPullRequestWatchTask(task))
++    .map((task) => {
++      const name = (task.description ?? task.command ?? task.taskId).replace(/\s+/g, " ");
++      return name.length > 80 ? `${name.slice(0, 79)}…` : name;
++    });
++
++/**
++ * The side chats that the server archives with this thread, a working one too. One with subagents at
++ * work stays, and neither a subagent nor a side chat's own side chat goes along.
++ */
++export const archivedSideChats = (
++  environmentId: EnvironmentId,
++  threadId: ThreadId,
++  threads: ReadonlyArray<EnvironmentThreadShell>,
++): EnvironmentThreadShell[] =>
++  threads.filter(
++    (thread) =>
++      thread.environmentId === environmentId &&
++      thread.lineage.parentThreadId === threadId &&
++      thread.lineage.sideChat === true &&
++      thread.archivedAt === null &&
++      (thread.runningSubagentCount ?? 0) === 0,
++  );
++
++export const listPrograms = (names: ReadonlyArray<string>): string =>
++  names.slice(0, 3).join(", ") + (names.length > 3 ? ` (+${names.length - 3})` : "");
++
++/** The first value of a feed that nothing on the screen may hold open; null when it takes longer. */
++export const readWithin = <A, E>(
++  registry: AtomRegistry.AtomRegistry,
++  atom: Atom.Atom<AsyncResult.AsyncResult<A, E>>,
++  milliseconds: number,
++): Promise<A | null> =>
++  new Promise((resolve) => {
++    const finish = (value: A | null) => {
++      clearTimeout(timer);
++      resolve(value);
++      // The first call comes from within `subscribe`, before it has returned.
++      queueMicrotask(() => stop());
++    };
++    const timer = setTimeout(finish, milliseconds, null);
++    const stop = registry.subscribe(
++      atom,
++      (result) => {
++        if (result._tag === "Success") finish(result.value);
++        else if (result._tag === "Failure") finish(null);
++      },
++      { immediate: true },
++    );
++  });

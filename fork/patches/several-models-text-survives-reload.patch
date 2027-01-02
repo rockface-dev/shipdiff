@@ -1,0 +1,588 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 04:26:23 -0600
+Subject: [PATCH] web: a text sent to several models at once survives a reload
+
+Intent: a new thread for several models took the text out of the stored draft and kept it only in memory until the server answered. When the line hung and the tab was closed or reloaded, the text stood nowhere any more, without a word. It now stays in the browser's storage the way an ordinary message does, once for all the threads it starts, until each of them was answered. A model that is skipped, because an earlier try may have started its thread, does not hold that up, so the text never stands in the draft as well. When the storage refuses the message, the saved draft stays until the answer instead. When a page starts and none of the threads exists, the text and what belonged to it stand in the draft again, unsent. When only some exist, or it cannot be told, a notice says that it may not have been sent and offers it for copying, because sending twice is worse. When all exist, nothing is said. When every start fails while another thread is open, only a notice still has the text; it then stays in the storage until that notice is closed or the text is restored. The models chosen for it do not come back.
+
+Kind: temporary. Goes when upstream keeps an unconfirmed message over a reload itself, together with sent-message-survives-reload.patch, which it builds on.
+
+Upstream: none known.
+
+Check: apps/web/src/state/waitingFanout.browser.test.tsx, the whole app on a fake server whose line hangs.
+Fork-Patch: several-models-text-survives-reload.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/components/chat/useMultipleModelSend.ts b/apps/web/src/components/chat/useMultipleModelSend.ts
+index fa2fbc723b6545755bee65738d2c40366440ae5b..634e9d5cdf99c2833750cc791b6dc454a73e9c93 100644
+--- a/apps/web/src/components/chat/useMultipleModelSend.ts
++++ b/apps/web/src/components/chat/useMultipleModelSend.ts
+@@ -23,4 +23,5 @@ import type { buildMessageContext } from "../../lib/composerContextRecords";
+ import { appAtomRegistry } from "../../rpc/atomRegistry";
+ import { threadEnvironment } from "../../state/threads";
++import { keepFanoutUntilAnswered } from "../../state/waitingMessages";
+ import { draftSendGroup } from "../../lib/draftThreadGroup";
+ import { useOrchestrationCommand } from "../../state/use-orchestration-command";
+@@ -128,4 +129,5 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
+     let canRestoreDraft = () => false;
+     let startedCount = 0;
++    const kept = keepFanoutUntilAnswered(composerDraftTarget, targets);
+     // Anything thrown here (an attachment the server can no longer take)
+     // fails every selection; the draft restore below still runs.
+@@ -142,5 +144,5 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
+       );
+       const title = deriveComposerSendTitle(sendSnapshot, m);
+-      clearComposerDraftContent(composerDraftTarget);
++      clearComposerDraftContent(composerDraftTarget, { keepSavedUntil: kept.sent });
+       if (currentRouteThreadKeyRef.current === routeThreadKey) {
+         promptRef.current = "";
+@@ -178,4 +180,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
+             uncertainSubmissions: uncertainSubmissionsRef.current,
+             start: (targetThreadId) => {
++              const messageId = newMessageId();
++              const threadRef = scopeThreadRef(environmentId, targetThreadId);
++              kept.starting(target, { messageId, threadRef });
+               return startThreadTurn({
+                 environmentId,
+@@ -183,5 +188,5 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
+                   threadId: targetThreadId,
+                   message: {
+-                    messageId: newMessageId(),
++                    messageId,
+                     role: "user",
+                     attachments,
+@@ -227,4 +232,5 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
+               }),
+           });
++          kept.done(target);
+           if (started) startedCount += 1;
+           else failedSelections.push(target.selection);
+@@ -277,10 +283,13 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
+       }
+     };
++    const restoresHere = canRestoreDraft() && composerRef.current !== null;
++    // Where only the notice has the text, it stays written down until that is closed.
++    if (failedSelections.length === 0 || restoresHere || !clearedDraft) kept.answered();
+     if (failedSelections.length > 0) {
+-      if (canRestoreDraft() && composerRef.current) {
++      if (restoresHere) {
+         restoreFailedDraft();
+       } else if (clearedDraft) {
+-        const recoveryToastId = toastManager.add(
+-          stackedThreadToast({
++        const recoveryToastId = toastManager.add({
++          ...stackedThreadToast({
+             type: "error",
+             title: m(msg("A background prompt could not be sent")),
+@@ -317,5 +326,6 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
+             },
+           }),
+-        );
++          onClose: kept.answered,
++        });
+       }
+     }
+diff --git a/apps/web/src/state/waitingFanout.browser.test.tsx b/apps/web/src/state/waitingFanout.browser.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..7d10674af793b3da7fb18d6fdc493934b14ba649
+--- /dev/null
++++ b/apps/web/src/state/waitingFanout.browser.test.tsx
+@@ -0,0 +1,280 @@
++import { ConnectionTransientError } from "@t3tools/client-runtime/connection";
++import {
++  scopedThreadKey,
++  scopeProjectRef,
++  scopeThreadRef,
++} from "@t3tools/client-runtime/environment";
++import { type MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
++import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
++import { WS_METHODS } from "@t3tools/contracts/rpc";
++import { createModelSelection } from "@t3tools/shared/model";
++import type * as Context from "effect/Context";
++import * as Deferred from "effect/Deferred";
++import * as Effect from "effect/Effect";
++import * as Stream from "effect/Stream";
++import * as Atom from "effect/reactivity/Atom";
++import { expect, it, vi } from "vite-plus/test";
++import { cdp, page, userEvent } from "vite-plus/test/browser";
++
++// Loads the lazy chat route before the test's own time starts.
++import "~/components/ChatView";
++import { draftFanoutSelectionsAtom } from "~/components/chat/chatViewSend";
++import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
++import { appAtomRegistry } from "~/rpc/atomRegistry";
++import {
++  CLAUDE_PROVIDER,
++  CODEX_PROVIDER,
++  ENVIRONMENT_ID,
++  PROJECT_ID,
++  answerRpc,
++  installFakeEnvironment,
++  threadWithHistory,
++  type FakeDriver,
++  type FakeThread,
++} from "../../test/fakeEnvironment";
++import { openApp } from "../../test/openApp";
++import { environmentPresentations } from "./presentation";
++import { environmentThreadDetails } from "./threads";
++import { restoreWaitingMessages } from "./waitingMessages";
++
++// The socket is the only fake layer, as in upstream's own tests of the whole app.
++// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- the fake environment is reached only so.
++vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (importOriginal) => {
++  const [actual, { fakeDriver }, Layer] = await Promise.all([
++    importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
++    import("../../test/fakeEnvironment"),
++    import("effect/Layer"),
++  ]);
++  return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
++});
++
++const TEXT = "compare these two";
++const editor = page.getByTestId("composer-editor");
++const waitingKeys = () =>
++  Object.keys(localStorage).filter((key) => key.startsWith("t3code:waiting-message:"));
++const promptOf = (draftId: DraftId) =>
++  useComposerDraftStore.getState().getComposerDraft(draftId)?.prompt ?? "";
++
++/** Serves these threads, and says over HTTP of every other one that it does not exist. */
++function installThreads(threads: ReadonlyArray<FakeThread>): Disposable {
++  const environment = installFakeEnvironment(threads, {
++    providers: [CODEX_PROVIDER, CLAUDE_PROVIDER],
++  });
++  const environmentFetch = globalThis.fetch;
++  globalThis.fetch = async (input, init) => {
++    const asked = /\/threads\/([^/?]+)/.exec(input instanceof Request ? input.url : String(input));
++    return asked && !threads.some(({ id }) => id === decodeURIComponent(asked[1]!))
++      ? Response.json(
++          {
++            _tag: "EnvironmentResourceNotFoundError",
++            code: "not_found",
++            reason: "thread_not_found",
++            traceId: "trace",
++          },
++          { status: 404 },
++        )
++      : environmentFetch(input, init);
++  };
++  return environment;
++}
++
++const GPT_5_4 = createModelSelection(ProviderInstanceId.make("codex"), "gpt-5.4");
++const GPT_5_5 = createModelSelection(ProviderInstanceId.make("codex"), "gpt-5.5");
++const OPUS = createModelSelection(ProviderInstanceId.make("claudeAgent"), "claude-opus-4-6");
++
++/**
++ * Sends the text to two models on a line that hangs, and closes the page. After an `uncertain`
++ * first try, its first model is skipped until a person allows it again. `leaveFor` opens another
++ * thread, and only then does every start fail. `closeNotice` closes the notice that says so.
++ */
++async function sendToTwoModels(
++  name: string,
++  {
++    uncertain = false,
++    leaveFor,
++    closeNotice = false,
++  }: { uncertain?: boolean; leaveFor?: FakeThread; closeNotice?: boolean } = {},
++) {
++  const draftId = DraftId.make(`draft-${name}`);
++  const threadId = ThreadId.make(`thread-${name}`);
++  useComposerDraftStore
++    .getState()
++    .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, {
++      threadId,
++      branch: "main",
++      envMode: "worktree",
++    });
++  const cut = Deferred.makeUnsafe<never, ConnectionTransientError>();
++  const launch = vi.fn((): Effect.Effect<never, ConnectionTransientError> => Deferred.await(cut));
++  const lost = Effect.fail(
++    new ConnectionTransientError({ reason: "transport", detail: "The line was cut." }),
++  );
++  if (uncertain) {
++    launch.mockReturnValueOnce(lost).mockReturnValueOnce(lost);
++  }
++  // Asked before the threads start. The line hangs only after that.
++  using _layout = answerRpc(WS_METHODS.workspaceLayoutCommands, () =>
++    Effect.succeed({ commands: [] }),
++  );
++  using _launch = answerRpc(ORCHESTRATION_V2_WS_METHODS.launchThread, launch);
++  using _environment = installThreads(leaveFor ? [leaveFor] : []);
++  await using app = await openApp(`/draft/${draftId}`);
++  await expect.element(page.getByText("render", { exact: true }).first()).toBeVisible();
++  await vi.waitFor(() =>
++    Object.assign(
++      appAtomRegistry.get(environmentPresentations.presentationsAtom).get(ENVIRONMENT_ID)!
++        .serverConfig!.environment.capabilities,
++      { requiredWorktreeBootstrap: true },
++    ),
++  );
++  const selectionsAtom = draftFanoutSelectionsAtom(
++    scopedThreadKey(scopeThreadRef(ENVIRONMENT_ID, threadId)),
++  );
++  appAtomRegistry.set(selectionsAtom, [GPT_5_4, GPT_5_5]);
++  await userEvent.click(editor);
++  await cdp().send("Input.insertText", { text: TEXT });
++  await expect.element(editor).toHaveTextContent(TEXT);
++  await userEvent.keyboard("{Enter}");
++  await vi.waitFor(() => expect(launch).toHaveBeenCalledTimes(2));
++  if (uncertain) {
++    await expect.element(editor).toHaveTextContent(TEXT);
++    appAtomRegistry.set(selectionsAtom, [GPT_5_4, OPUS]);
++    await userEvent.click(editor);
++    await userEvent.keyboard("{Enter}");
++    await vi.waitFor(() => expect(launch).toHaveBeenCalledTimes(3));
++  }
++  await expect.element(editor).toHaveTextContent("");
++  if (leaveFor) {
++    app.router.history.push(`/${ENVIRONMENT_ID}/${leaveFor.id}`);
++    await expect.element(page.getByText(`Answer 0 for ${leaveFor.id}.`)).toBeVisible();
++    Deferred.doneUnsafe(cut, lost);
++    const notice = page.getByRole("dialog", { name: "A background prompt could not be sent" });
++    await expect.element(notice).toBeVisible();
++    expect(promptOf(draftId)).toBe("");
++    expect(waitingKeys()).toHaveLength(1);
++    if (closeNotice) {
++      await userEvent.click(notice.getByRole("button", { name: "Dismiss notification" }));
++      await expect.element(notice).not.toBeInTheDocument();
++    }
++  }
++  window.dispatchEvent(new Event("beforeunload"));
++  return draftId;
++}
++
++/** A new page knows only what the browser stored, and its locks went with the closed one. */
++async function reloadPage(threadStateAtom = environmentThreadDetails.stateAtom) {
++  await useComposerDraftStore.persist.rehydrate();
++  const locks = vi.spyOn(Navigator.prototype, "locks", "get").mockReturnValue(undefined as never);
++  restoreWaitingMessages(threadStateAtom);
++  locks.mockRestore();
++}
++
++/** The threads that the closed page had started, as the server has them. */
++const startedThreads = (waiting = localStorage.getItem(waitingKeys()[0]!)!) =>
++  (
++    JSON.parse(waiting) as {
++      readonly starts: ReadonlyArray<{
++        readonly messageId: MessageId;
++        readonly threadRef: { readonly threadId: ThreadId };
++      }>;
++    }
++  ).starts.map(({ messageId, threadRef }) => {
++    const thread = threadWithHistory(threadRef.threadId, 1);
++    const [prompt, ...answer] = thread.items;
++    return {
++      ...thread,
++      items: [{ ...prompt!, messageId, text: TEXT } as FakeThread["items"][number], ...answer],
++    };
++  });
++
++it("gives a text for several models back when none of its threads was started", async () => {
++  const draftId = await sendToTwoModels("fanout-none");
++  using _unknown = answerRpc(ORCHESTRATION_V2_WS_METHODS.subscribeThread, () =>
++    Stream.fail(new Error("No such thread.")),
++  );
++  using _environment = installThreads([]);
++  await reloadPage();
++  await using _app = await openApp(`/draft/${draftId}`);
++  await expect.element(editor).toHaveTextContent(TEXT);
++  await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
++});
++
++it("offers it for copying when only some of its threads were started", async () => {
++  const draftId = await sendToTwoModels("fanout-some");
++  const [started, lost] = startedThreads();
++  using _environment = installThreads([started!]);
++  await reloadPage((ref) => {
++    const stateAtom = environmentThreadDetails.stateAtom(ref);
++    if (ref.threadId !== lost!.id) return stateAtom;
++    return Atom.make({ ...appAtomRegistry.get(stateAtom), status: "deleted" as const });
++  });
++  await using _app = await openApp(`/draft/${draftId}`);
++  await expect.element(page.getByText("Message may not have been sent")).toBeVisible();
++  expect(promptOf(draftId)).toBe("");
++  using copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
++  await page.getByText("Copy message", { exact: true }).click();
++  expect(copy).toHaveBeenCalledWith(TEXT);
++  await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
++});
++
++it("says nothing when all of its threads were started", async () => {
++  const draftId = await sendToTwoModels("fanout-all");
++  using _environment = installThreads(startedThreads());
++  await reloadPage();
++  await using _app = await openApp(`/draft/${draftId}`);
++  await vi.waitFor(() => expect(waitingKeys()).toEqual([]), { timeout: 8_000 });
++  await expect.element(page.getByText("Message may not have been sent")).not.toBeInTheDocument();
++  expect(promptOf(draftId)).toBe("");
++});
++
++it("keeps the text in one place when a model was skipped", async () => {
++  const draftId = await sendToTwoModels("fanout-skipped", { uncertain: true });
++  using _environment = installThreads(startedThreads());
++  await reloadPage();
++  expect(promptOf(draftId)).toBe("");
++  await using _app = await openApp(`/draft/${draftId}`);
++  await vi.waitFor(() => expect(waitingKeys()).toEqual([]), { timeout: 8_000 });
++  expect(promptOf(draftId)).toBe("");
++});
++
++it.each([0, 1])("keeps the saved draft when storage takes %i of two starts", async (taken) => {
++  const setItem = Storage.prototype.setItem;
++  const kept: string[] = [];
++  const storage = vi.spyOn(Storage.prototype, "setItem");
++  storage.mockImplementation(function (this: Storage, key, value) {
++    if (key.startsWith("t3code:waiting-message:")) {
++      if (kept.length === taken) throw new DOMException("Full.", "QuotaExceededError");
++      kept.push(value);
++    }
++    setItem.call(this, key, value);
++  });
++  const draftId = await sendToTwoModels(`fanout-full-${taken}`);
++  storage.mockRestore();
++  // The one that was written down did start, and the other did not.
++  using _environment = installThreads(kept.flatMap((waiting) => startedThreads(waiting)));
++  await reloadPage();
++  await using _app = await openApp(`/draft/${draftId}`);
++  await expect.element(editor).toHaveTextContent(TEXT);
++  await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
++});
++
++it("keeps a text that only a notice still has over a reload", async () => {
++  const other = threadWithHistory("fanout-other", 1);
++  const draftId = await sendToTwoModels("fanout-left", { leaveFor: other });
++  expect(waitingKeys()).toHaveLength(1);
++  using _unknown = answerRpc(ORCHESTRATION_V2_WS_METHODS.subscribeThread, () =>
++    Stream.fail(new Error("No such thread.")),
++  );
++  using _environment = installThreads([]);
++  await reloadPage();
++  await using _app = await openApp(`/draft/${draftId}`);
++  await expect.element(editor).toHaveTextContent(TEXT);
++  await vi.waitFor(() => expect(waitingKeys()).toEqual([]));
++});
++
++it("forgets such a text when its notice is closed", async () => {
++  const other = threadWithHistory("fanout-closing", 1);
++  await sendToTwoModels("fanout-closed", { leaveFor: other, closeNotice: true });
++  expect(waitingKeys()).toEqual([]);
++});
+diff --git a/apps/web/src/state/waitingMessages.ts b/apps/web/src/state/waitingMessages.ts
+index 16e0597d3b9db66b0408792e1f177746b004b4f0..cadc0f0d4f0087a56fa022c3fe104cf85142b817 100644
+--- a/apps/web/src/state/waitingMessages.ts
++++ b/apps/web/src/state/waitingMessages.ts
+@@ -55,4 +55,12 @@ interface WaitingMessage {
+   readonly sentAt: number;
+   readonly draft: SavedDraft;
++  /** Every thread it was sent to, when it went to several models at once. */
++  readonly starts?: ReadonlyArray<ThreadStart>;
++}
++
++/** One thread that a message for several models starts. */
++interface ThreadStart {
++  readonly messageId: MessageId;
++  readonly threadRef: ScopedThreadRef;
+ }
+ 
+@@ -88,13 +96,15 @@ function forgetWaitingMessage(messageId: MessageId): void {
+ }
+ 
++/** Whether the message is now in storage, if need be without its pictures. */
+ function saveWaitingMessage(
+   messageId: MessageId,
+   threadRef: ScopedThreadRef,
+-  thread: EnvironmentThreadState,
+-): void {
++  thread: EnvironmentThreadState | null,
++  fanout?: { readonly target: ComposerThreadTarget; readonly starts: ReadonlyArray<ThreadStart> },
++): boolean {
+   const state = useComposerDraftStore.getState();
+-  const draftKey = resolveComposerDraftKey(state, threadRef);
++  const draftKey = resolveComposerDraftKey(state, fanout?.target ?? threadRef);
+   const sent = draftKey === null ? undefined : state.sendingDraftsByThreadKey[draftKey];
+-  if (draftKey === null || !sent) return;
++  if (draftKey === null || !sent) return false;
+   const draft = partializeComposerDraftStoreState({
+     ...state,
+@@ -103,10 +113,10 @@ function saveWaitingMessage(
+     sendingDraftsByThreadKey: { [draftKey]: sent },
+   }).draftsByThreadKey[draftKey];
+-  if (!draft) return;
++  if (!draft) return false;
+   const waiting: WaitingMessage = {
+     messageId,
+     threadRef,
+     draftKey,
+-    lastOrdinal: Option.match(thread.data, {
++    lastOrdinal: Option.match(thread?.data ?? Option.none(), {
+       onNone: () => null,
+       onSome: ({ turnItems }) =>
+@@ -115,4 +125,5 @@ function saveWaitingMessage(
+     sentAt: Date.now(),
+     draft,
++    ...(fanout && { starts: fanout.starts }),
+   };
+   // Nobody sees what waits here, so its pictures take little room, and the text is kept without.
+@@ -128,5 +139,6 @@ function saveWaitingMessage(
+       const saved = JSON.stringify({ ...waiting, draft: kept });
+       const total = waitingKeys().reduce(
+-        (sum, key) => sum + (localStorage.getItem(key)?.length ?? 0),
++        (sum, key) =>
++          key === KEY_PREFIX + messageId ? sum : sum + (localStorage.getItem(key)?.length ?? 0),
+         saved.length,
+       );
+@@ -134,7 +146,8 @@ function saveWaitingMessage(
+       keepPicturesWithoutBytes(sent.images, kept.attachments);
+       localStorage.setItem(KEY_PREFIX + messageId, saved);
+-      return;
++      return true;
+     } catch {}
+   }
++  return false;
+ }
+ 
+@@ -206,4 +219,41 @@ export function keepUntilAnswered<
+ }
+ 
++/**
++ * The same for a text that starts one thread per model. `starting` goes with each start and `done`
++ * with each model that is through, also one that was skipped. `sent` ends once every start is
++ * written down. Storage that refuses that leaves the text to the saved draft until `answered`.
++ */
++export function keepFanoutUntilAnswered<Model>(
++  target: ComposerThreadTarget,
++  models: ReadonlyArray<Model>,
++) {
++  const starts: ThreadStart[] = [];
++  const open = new Set(models);
++  let written = false;
++  const sent = makeSignal();
++  const answered = makeSignal();
++  const done = (model: Model) => {
++    open.delete(model);
++    if (open.size === 0 && written) sent.give();
++  };
++  return {
++    sent: sent.given,
++    done,
++    starting: (model: Model, start: ThreadStart) => {
++      starts.push(start);
++      const [{ messageId, threadRef }] = starts as [ThreadStart];
++      written = saveWaitingMessage(messageId, threadRef, null, { target, starts });
++      if (!written) forgetWaitingMessage(messageId);
++      if (starts.length === 1) void holdMessage(messageId, () => answered.given);
++      done(model);
++    },
++    answered: () => {
++      if (starts[0]) forgetWaitingMessage(starts[0].messageId);
++      sent.give();
++      answered.give();
++    },
++  };
++}
++
+ type Answer = "arrived" | "missing" | "archived" | "no-thread" | "unknown";
+ 
+@@ -229,22 +279,32 @@ function coversSend(history: EnvironmentThreadState["history"], lastOrdinal: num
+ }
+ 
+-/** The thread's next answer that `accept` takes, or null when `until` comes first. */
++/**
++ * The next answer that `accept` takes, or null when `until` comes first. Several threads answer
++ * together once each has: with one word when they agree, and else nobody can tell.
++ */
+ function nextAnswer(
+   waiting: WaitingMessage,
+-  atom: Atom.Atom<EnvironmentThreadState>,
++  threadStateAtom: ThreadStateAtom,
+   accept: (answer: Answer) => boolean,
+   until?: Promise<void>,
+ ): Promise<Answer | null> {
+   const next = makeSignal<Answer | null>();
+-  const stop = appAtomRegistry.subscribe(
+-    atom,
+-    (state) => {
+-      const answer = answerOf(state, waiting);
+-      if (answer !== null && accept(answer)) next.give(answer);
+-    },
+-    { immediate: true },
++  const starts: ReadonlyArray<ThreadStart> = waiting.starts ?? [waiting];
++  const answers = starts.map((): Answer | null => null);
++  const stops = starts.map((start, index) =>
++    appAtomRegistry.subscribe(
++      threadStateAtom(start.threadRef),
++      (state) => {
++        answers[index] = answerOf(state, { ...waiting, ...start });
++        const [first = null] = answers;
++        if (first === null || answers.includes(null)) return;
++        const answer = answers.every((other) => other === first) ? first : "unknown";
++        if (accept(answer)) next.give(answer);
++      },
++      { immediate: true },
++    ),
+   );
+   void until?.then(() => next.give(null));
+-  return next.given.finally(stop);
++  return next.given.finally(() => stops.forEach((stop) => stop()));
+ }
+ 
+@@ -296,5 +356,5 @@ function contentOf(draft: unknown): string {
+ async function takeBackOnArrival(
+   waiting: WaitingMessage,
+-  atom: Atom.Atom<EnvironmentThreadState>,
++  threadStateAtom: ThreadStateAtom,
+   target: ComposerThreadTarget,
+ ): Promise<void> {
+@@ -312,5 +372,10 @@ async function takeBackOnArrival(
+     if (findGiven() === undefined) over.give();
+   });
+-  const arrived = await nextAnswer(waiting, atom, (answer) => answer === "arrived", over.given);
++  const arrived = await nextAnswer(
++    waiting,
++    threadStateAtom,
++    (answer) => answer === "arrived",
++    over.given,
++  );
+   clearTimeout(timer);
+   stop();
+@@ -322,5 +387,5 @@ async function takeBackOnArrival(
+ async function offerCopy(
+   waiting: WaitingMessage,
+-  atom: Atom.Atom<EnvironmentThreadState>,
++  threadStateAtom: ThreadStateAtom,
+   answer: Answer,
+ ): Promise<void> {
+@@ -363,5 +428,10 @@ async function offerCopy(
+   void closed.given.then(watched.give);
+   const timer = answer === "no-thread" ? setTimeout(watched.give, LATE_ARRIVAL_MS) : undefined;
+-  const arrived = await nextAnswer(waiting, atom, (next) => next === "arrived", watched.given);
++  const arrived = await nextAnswer(
++    waiting,
++    threadStateAtom,
++    (next) => next === "arrived",
++    watched.given,
++  );
+   clearTimeout(timer);
+   if (arrived !== null) toastManager.close(toastId);
+@@ -372,6 +442,5 @@ async function giveBack(messageId: MessageId, threadStateAtom: ThreadStateAtom):
+   const waiting = readWaitingMessage(KEY_PREFIX + messageId);
+   if (waiting === null) return;
+-  const atom = threadStateAtom(waiting.threadRef);
+-  const answer = await nextAnswer(waiting, atom, () => true);
++  const answer = await nextAnswer(waiting, threadStateAtom, () => true);
+   const isDraft = readDrafts().draftThreadsByThreadKey[waiting.draftKey] !== undefined;
+   const target =
+@@ -380,10 +449,10 @@ async function giveBack(messageId: MessageId, threadStateAtom: ThreadStateAtom):
+       : null;
+   if (target !== null) {
+-    void takeBackOnArrival(waiting, atom, target);
++    void takeBackOnArrival(waiting, threadStateAtom, target);
+     // Its field keeps it from here on. A reload while the notice stands must not put it back again.
+     forgetWaitingMessage(messageId);
+   }
+   if (answer === "archived" || (target === null && answer !== null && answer !== "arrived")) {
+-    await offerCopy(waiting, atom, answer);
++    await offerCopy(waiting, threadStateAtom, answer);
+   }
+   forgetWaitingMessage(messageId);

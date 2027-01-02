@@ -1,0 +1,827 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 22:24:51 -0600
+Subject: [PATCH] The question before a deletion waits for what it names, and
+ says what it could not check
+
+Intent: a thread's scheduled tasks, its running programs and its worktree go with it. Three times the question before a deletion left some of it out without a word. On a slow connection a phone did not wait long enough for the list of tasks or programs, and a web page that had just been opened did not wait at all: both wait for it now, at most 1.5 seconds, and say so when it does not come. A server leaves archived subagents out of its answer about a thread's family, so nobody heard of what hangs below one: the question asks for them too (`withArchived`). And none of the apps said that the thread's own worktree goes by the project's cleanup rule: the question says it now, as a condition, because no client can know whether an idle or archived thread uses the same folder. Web, desktop and both phone apps, for threads and for a removed project.
+
+Limit: a server that does not know `withArchived` answers as before.
+
+Kind: temporary. Goes when upstream's question names what a deletion takes along.
+
+Upstream: none known.
+
+Check: packages/client-runtime/src/state/deletedTasks.test.ts, packages/client-runtime/src/state/deletedFamilies.test.ts, apps/web/src/components/stoppedPrograms.browser.test.tsx and the test of getThreadFamily in apps/server/src/ws.test.ts
+Fork-Patch: delete-question-checks-all.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/mobile-nitro/src/features/home/confirmDeletion.test.ts b/apps/mobile-nitro/src/features/home/confirmDeletion.test.ts
+index 57d0573e3f6a2744a66b1d7be43163a4bf645723..6ccc953448c05a632e791e5741144a7baf7f6788 100644
+--- a/apps/mobile-nitro/src/features/home/confirmDeletion.test.ts
++++ b/apps/mobile-nitro/src/features/home/confirmDeletion.test.ts
+@@ -1,11 +1,12 @@
+ // oxlint-disable t3code/no-mock-soup-in-tests -- the native window and the connection exist only in the app.
+ import { scopeThreadShell } from "@t3tools/client-runtime/state/shell";
+ import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+ import { expect, it, vi } from "vite-plus/test";
+ 
+ const confirm = vi.hoisted(() => vi.fn(async (_question: { readonly message: string }) => true));
+-const state = vi.hoisted(() => ({ family: null as unknown[] | null }));
++const state = vi.hoisted(() => ({ family: null as unknown[] | null, silent: false }));
+ 
+ vi.mock("../../ui/uikit.ts", () => ({ confirm }));
+ vi.mock("../../state/registry.ts", async () => ({
+   appAtomRegistry: (await import("effect/reactivity")).AtomRegistry.make(),
+@@ -14,9 +15,12 @@ vi.mock("../../state/server.ts", async () => {
+   const { AsyncResult, Atom } = await import("effect/reactivity");
+   const tasks = [{ threadId: "site", projectId: null, title: "Nightly report" }];
+   return {
+     readEnvironmentScope: () => true,
+-    serverEnvironment: { scheduledTasksLive: () => Atom.make(AsyncResult.success({ tasks })) },
++    serverEnvironment: {
++      scheduledTasksLive: () =>
++        Atom.make(() => (state.silent ? AsyncResult.initial() : AsyncResult.success({ tasks }))),
++    },
+   };
+ });
+ vi.mock("../../state/terminal.ts", async () => {
+   const { AsyncResult, Atom } = await import("effect/reactivity");
+@@ -31,9 +35,15 @@ vi.mock("../../state/threads.ts", async () => {
+   };
+ });
+ vi.mock("../../state/threadList.ts", async () => {
+   const { Atom } = await import("effect/reactivity");
+-  const configs = new Map([["here", { shellThreadFamilies: true }]]);
++  const storageCleanup = { ...DEFAULT_SERVER_SETTINGS.storageCleanup, worktreeOnDelete: true };
++  const config = {
++    shellThreadFamilies: true,
++    settings: { ...DEFAULT_SERVER_SETTINGS, storageCleanup },
++    environment: { capabilities: {} },
++  };
++  const configs = new Map([["here", config]]);
+   return { environmentServerConfigsAtom: Atom.make(configs) };
+ });
+ vi.mock("../../state/orchestration.ts", async () => {
+   const { AsyncResult, Atom } = await import("effect/reactivity");
+@@ -88,4 +98,29 @@ it("names what an idle subagent runs, and that it goes in another project", asyn
+     "Still running in a terminal, will be stopped: vite",
+     "Scheduled task that will be deleted: Nightly report",
+   ]);
+ });
++
++it("names the thread's own worktree, and says what it could not check", async () => {
++  vi.useFakeTimers();
++  state.silent = true;
++  try {
++    const thread = scopeThreadShell(EnvironmentId.make("here"), {
++      ...v2ThreadShell,
++      id: ThreadId.make("with-worktree"),
++      worktreePath: "/srv/person/site-1",
++    });
++    state.family = [];
++    const question = { title: "Delete?", message: "It goes.", confirmText: "Delete" };
++    const asked = confirmDeletion([thread], question);
++    await vi.advanceTimersByTimeAsync(1_500);
++    await asked;
++    expect(confirm.mock.lastCall![0].message.split("\n")).toEqual([
++      "It goes.",
++      expect.stringMatching(/^Worktrees are deleted too if no other thread uses them\. ./),
++      "Could not check for scheduled tasks and running programs. Those would be deleted or stopped too.",
++    ]);
++  } finally {
++    state.silent = false;
++    vi.useRealTimers();
++  }
++});
+diff --git a/apps/mobile/src/features/home/confirm-deletion.test.ts b/apps/mobile/src/features/home/confirm-deletion.test.ts
+index 32d3abe61703740683ebf87ac2fe5c4d0afa898e..842b25c27ae7bbae0ab99995d488255a7ec91128 100644
+--- a/apps/mobile/src/features/home/confirm-deletion.test.ts
++++ b/apps/mobile/src/features/home/confirm-deletion.test.ts
+@@ -1,12 +1,18 @@
+ // oxlint-disable t3code/no-mock-soup-in-tests -- the native window and the connection exist only in the app.
+ import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+ import { mSource } from "gt-react-native";
+ import { expect, it, vi } from "vite-plus/test";
+ 
+ import { makeRawThreadShell, makeThreadShellFixture } from "../../test-fixtures";
+ 
+-const state = vi.hoisted(() => ({ threadId: "", family: [] as unknown[], confirm: vi.fn() }));
++const state = vi.hoisted(() => ({
++  threadId: "",
++  family: [] as unknown[],
++  silent: false,
++  confirm: vi.fn(),
++}));
+ 
+ vi.mock("../../components/ui/Dialog", () => ({ confirm: state.confirm }));
+ vi.mock("../../state/session", () => ({ readEnvironmentScope: () => true }));
+ vi.mock("../../state/atom-registry", async () => ({
+@@ -14,13 +20,22 @@ vi.mock("../../state/atom-registry", async () => ({
+ }));
+ vi.mock("../../state/server", async () => {
+   const { AsyncResult, Atom } = await import("effect/reactivity");
+   const tasks = () => [{ threadId: state.threadId, projectId: null, title: "Nightly report" }];
+-  const configs = new Map([["environment-test", { shellThreadFamilies: true }]]);
++  const storageCleanup = { ...DEFAULT_SERVER_SETTINGS.storageCleanup, worktreeOnDelete: true };
++  const config = {
++    shellThreadFamilies: true,
++    settings: { ...DEFAULT_SERVER_SETTINGS, storageCleanup },
++    environment: { capabilities: {} },
++  };
++  const configs = new Map([["environment-test", config]]);
+   return {
+     environmentServerConfigsAtom: Atom.make(configs),
+     serverEnvironment: {
+-      scheduledTasksLive: () => Atom.make(() => AsyncResult.success({ tasks: tasks() })),
++      scheduledTasksLive: () =>
++        Atom.make(() =>
++          state.silent ? AsyncResult.initial() : AsyncResult.success({ tasks: tasks() }),
++        ),
+     },
+   };
+ });
+ vi.mock("../../state/terminal", async () => {
+@@ -90,9 +105,38 @@ it("names what goes with the thread and its idle subagent below the app's own qu
+     ...question,
+     message: [
+       "It goes.",
+       "Threads its agents started in other projects will be deleted too: 1 (shop)",
++      "Worktrees are deleted too if no other thread uses them. Keeps edits and untracked files. Deletes ignored files, including .env.",
+       "Still running in a terminal, will be stopped: vite",
+       "Scheduled task that will be deleted: Nightly report",
+     ].join("\n"),
+   });
+ });
++
++it("names the thread's own worktree, and says what it could not check", async () => {
++  vi.useFakeTimers();
++  state.silent = true;
++  try {
++    const thread = makeThreadShellFixture({
++      id: ThreadId.make("with-worktree"),
++      worktreePath: "/srv/person/site-1",
++    });
++    state.family = [];
++    const question = { title: "Delete?", message: "It goes.", confirmText: "Delete" };
++    const asked = confirmDeletion([thread], mSource, {
++      ...question,
++      onConfirm: vi.fn(),
++      onCancel: vi.fn(),
++    });
++    await vi.advanceTimersByTimeAsync(1_500);
++    await asked;
++    expect(state.confirm.mock.lastCall![0].message.split("\n")).toEqual([
++      "It goes.",
++      expect.stringMatching(/^Worktrees are deleted too if no other thread uses them\. ./),
++      "Could not check for scheduled tasks and running programs. Those would be deleted or stopped too.",
++    ]);
++  } finally {
++    state.silent = false;
++    vi.useRealTimers();
++  }
++});
+diff --git a/apps/server/src/ws.test.ts b/apps/server/src/ws.test.ts
+index 11875264a943f7e42133597dc2725371ce9bfc59..d290128984d69332b28467c82dd41f85a32bd672 100644
+--- a/apps/server/src/ws.test.ts
++++ b/apps/server/src/ws.test.ts
+@@ -4150,8 +4150,20 @@ it.effect(
+       assert.deepEqual(
+         compactDecoded.threads.map((thread) => thread.id).toSorted(),
+         [activeChildId, rootId].toSorted(),
+       );
++
++      // A deletion takes archived ones along, so the question before it asks for them too.
++      const whole = yield* decodeWireThreadFamily(
++        yield* call(ORCHESTRATION_V2_WS_METHODS.getThreadFamily, {
++          threadId: rootId,
++          withArchived: true,
++        }),
++      );
++      assert.deepEqual(
++        whole.threads.map((thread) => thread.id).toSorted(),
++        [activeChildId, archivedChildId, rootId].toSorted(),
++      );
+     }).pipe(Effect.provide(Layer.fresh(ReplayTestLayer)), Effect.scoped),
+ );
+ 
+ const serverConfigEventJsonCodec = Schema.toCodecJson(ServerConfigStreamEvent);
+diff --git a/apps/server/src/ws.ts b/apps/server/src/ws.ts
+index c2b1d6badbba54e94ffd1a057eb5403c3b53214c..0fe9764c8b099ba33f0889d37c16571b990181d8 100644
+--- a/apps/server/src/ws.ts
++++ b/apps/server/src/ws.ts
+@@ -3104,9 +3104,9 @@ export const layerOrchestrationReadWsRpc = OrchestrationReadWsRpcGroup.toLayer(
+     const commandOutputHub = yield* CommandOutputHub.CommandOutputHub;
+     // Rows the shell can omit, read with the same snapshot sequence the shell uses.
+     const readOmittableShellRows = Effect.fn("ws.orchestrationV2.readOmittableShellRows")(
+       function* (
+-        options: { readonly location: "active"; readonly familyOf: ThreadId },
++        options: { readonly location?: "active"; readonly familyOf: ThreadId },
+         message: string,
+       ) {
+         const { threads, snapshotSequence } = yield* loadShellSnapshotParts({
+           sql,
+@@ -3121,9 +3121,12 @@ export const layerOrchestrationReadWsRpc = OrchestrationReadWsRpcGroup.toLayer(
+     );
+     return OrchestrationReadWsRpcGroup.of({
+       [ORCHESTRATION_V2_WS_METHODS.getThreadFamily]: (input) =>
+         readOmittableShellRows(
+-          { location: "active", familyOf: input.threadId },
++          {
++            ...(input.withArchived === true ? {} : { location: "active" as const }),
++            familyOf: input.threadId,
++          },
+           "Failed to load the thread family",
+         ).pipe(
+           Effect.map((family) => ({
+             ...family,
+diff --git a/apps/web/src/components/settings/ProjectSettingsPanel.browser.test.tsx b/apps/web/src/components/settings/ProjectSettingsPanel.browser.test.tsx
+index 22c9a0fc019964d51216f3b318d7e0b884e96d0f..e6e0ab825ee937cb52d05077d854da23e6b4fd28 100644
+--- a/apps/web/src/components/settings/ProjectSettingsPanel.browser.test.tsx
++++ b/apps/web/src/components/settings/ProjectSettingsPanel.browser.test.tsx
+@@ -129,8 +129,13 @@ vi.mock(import("~/lib/composerDraftUploads"), async (original) => ({
+ vi.mock(import("../ui/toast"), async (original) => {
+   const actual = await original();
+   return { ...actual, toastManager: { ...actual.toastManager, add: state.toast } };
+ });
++// No server answers here, and the question before a removal would wait for what goes with the project.
++vi.mock(import("../../state/deletedTasks"), async (original) => ({
++  ...(await original()),
++  readListsForDeletion: async () => ({ threads: [], tasks: () => [], terminals: () => [] }),
++}));
+ // These sections have separate data sources and their own tests.
+ vi.mock(import("./ProjectDefaultsSettings"), async (original) => ({
+   ...(await original()),
+   ProjectDefaultsSettings: (() => null) as never,
+diff --git a/apps/web/src/components/stoppedPrograms.browser.test.tsx b/apps/web/src/components/stoppedPrograms.browser.test.tsx
+index 857c91d94712b92f46459e341055bddb8bbdc56a..b2ddf3addf1c13c6f0d056ea338638520bd8caf8 100644
+--- a/apps/web/src/components/stoppedPrograms.browser.test.tsx
++++ b/apps/web/src/components/stoppedPrograms.browser.test.tsx
+@@ -1,7 +1,9 @@
+ import { WS_METHODS } from "@t3tools/contracts/rpc";
+ import type { TerminalMetadataStreamEvent } from "@t3tools/contracts/terminal";
+ import type * as Context from "effect/Context";
++import * as Deferred from "effect/Deferred";
++import * as Effect from "effect/Effect";
+ import * as Stream from "effect/Stream";
+ import { expect, it, vi } from "vite-plus/test";
+ import { page, userEvent } from "vite-plus/test/browser";
+ 
+@@ -58,8 +60,9 @@ const snapshot: TerminalMetadataStreamEvent = {
+   terminals: [
+     "stops-archive",
+     "stops-unasked",
+     "stops-delete",
++    "stops-late",
+     IDLE,
+     FAMILY,
+     AGENT,
+     `${FAMILY}-side`,
+@@ -68,8 +71,18 @@ const snapshot: TerminalMetadataStreamEvent = {
+     `${HIDDEN}-subagent`,
+   ].map(terminal),
+ };
+ 
++// The same for the scheduled tasks. The first test has to be the one that opens the page without them.
++const tasks = Deferred.makeUnsafe<{ readonly tasks: ReadonlyArray<object> }>();
++const tellTasks = () =>
++  Deferred.doneUnsafe(
++    tasks,
++    Effect.succeed({
++      tasks: [{ threadId: "stops-late", title: "Weekly look" }],
++    }),
++  );
++
+ /** Opens the app beside a thread whose terminal runs `vite`, or only waits at its prompt. */
+ async function openBeside(
+   name: string,
+   nested: ReadonlyArray<FakeThread> = [],
+@@ -83,8 +96,13 @@ async function openBeside(
+     answerRpc(WS_METHODS.subscribeTerminalMetadata, () =>
+       Stream.concat(Stream.make(snapshot), Stream.never),
+     ),
+   );
++  cleanup.use(
++    answerRpc(WS_METHODS.scheduledTasksSubscribe, () =>
++      Stream.concat(Stream.fromEffect(Deferred.await(tasks)), Stream.never),
++    ),
++  );
+   await page.viewport(1400, 900);
+   const screen = cleanup.use(await openApp(`/${ENVIRONMENT_ID}/${shown.id}`));
+   const row = screen.getByText(thread.title).first();
+   await expect.element(row).toBeVisible();
+@@ -107,8 +125,20 @@ async function answer(name: "Cancel" | "Confirm") {
+   await userEvent.click(question.getByRole("button", { name }));
+   await expect.element(question).not.toBeInTheDocument();
+ }
+ 
++it("waits before a deletion for the scheduled tasks that a page just opened has not got yet", async () => {
++  const { cleanup, choose } = await openBeside("stops-late");
++  await using _cleanup = cleanup;
++  await choose("Delete…");
++  await expect.element(question).not.toBeInTheDocument();
++  tellTasks();
++  await expect
++    .element(question)
++    .toMatchTextContent(/Scheduled task that will be deleted: Weekly look/);
++  await answer("Cancel");
++});
++
+ it("asks before an archive that stops a program, and Cancel archives nothing", async () => {
+   const { cleanup, choose, archived } = await openBeside("stops-archive");
+   await using _cleanup = cleanup;
+   await choose("Archive");
+diff --git a/apps/web/src/hooks/useRemoveProjectMembers.ts b/apps/web/src/hooks/useRemoveProjectMembers.ts
+index 6c0c9bae1bde72bc42daa689cffdd9bb9be76d60..ab28b2b50f21a37ddf576181d324e57a21357810 100644
+--- a/apps/web/src/hooks/useRemoveProjectMembers.ts
++++ b/apps/web/src/hooks/useRemoveProjectMembers.ts
+@@ -1,5 +1,6 @@
+ import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
++import { deletedProjectTaskLines } from "@t3tools/client-runtime/state/deleted-tasks";
+ import {
+   planProjectRemoval,
+   readThreadsElsewhere,
+   threadRefsElsewhere,
+@@ -13,12 +14,12 @@ import { DraftId, useComposerDraftStore } from "../composerDraftStore";
+ import { releaseProjectDraftUploads } from "../lib/composerDraftUploads";
+ import { readLocalApi } from "../localApi";
+ import { appAtomRegistry } from "../rpc/atomRegistry";
+ import type { SidebarProjectGroupMember, SidebarProjectSnapshot } from "../sidebarProjectGrouping";
++import { readListsForDeletion } from "../state/deletedTasks";
+ import { readThreadShells, waitForProjectRemoval } from "../state/entities";
+ import { readUnloadedThreadCount } from "../state/olderSettledShelf";
+ import { projectEnvironment } from "../state/projects";
+-import { deletedProjectTaskLines } from "../state/deletedTasks";
+ import { environmentServerConfigsAtom } from "../state/server";
+ import { environmentShell } from "../state/shell";
+ import { useAtomCommand } from "../state/use-atom-command";
+ import { useOrchestrationCommand } from "../state/use-orchestration-command";
+@@ -56,13 +57,14 @@ export function useRemoveProjectMembers() {
+     if (!api || reading.current) return false;
+ 
+     reading.current = true;
+     const serverConfigs = appAtomRegistry.get(environmentServerConfigsAtom);
+-    const elsewhere = await readThreadsElsewhere(members, serverConfigs, readElsewhere).finally(
+-      () => {
+-        reading.current = false;
+-      },
+-    );
++    const [elsewhere, lists] = await Promise.all([
++      readThreadsElsewhere(members, serverConfigs, readElsewhere),
++      readListsForDeletion(members.map((member) => member.environmentId)),
++    ]).finally(() => {
++      reading.current = false;
++    });
+     const hasOtherMembers = group.memberProjects.length < allMembers.length;
+     const threads = readThreadShells();
+     const { projectThreads, isWholeGroup, confirmationMessage, confirmedThreads, draftMoves } =
+       planProjectRemoval(
+@@ -86,9 +88,14 @@ export function useRemoveProjectMembers() {
+     const confirmed = await settlePromise(() =>
+       api.dialogs.confirm(
+         [
+           confirmationMessage,
+-          ...deletedProjectTaskLines(members, threadRefsElsewhere(elsewhere), resolveMessage),
++          ...deletedProjectTaskLines(
++            members,
++            threadRefsElsewhere(elsewhere),
++            lists,
++            resolveMessage,
++          ),
+         ].join("\n"),
+         { variant: "destructive" },
+       ),
+     );
+diff --git a/apps/web/src/hooks/useThreadActions.permissions.test.ts b/apps/web/src/hooks/useThreadActions.permissions.test.ts
+index 416c7c6c1e0e8052e9e28f22bd67e5309bbe3b2b..60b12f69943894781b99ee91e1d1df0d8e89d0d3 100644
+--- a/apps/web/src/hooks/useThreadActions.permissions.test.ts
++++ b/apps/web/src/hooks/useThreadActions.permissions.test.ts
+@@ -11,8 +11,9 @@ import {
+   type WorktreeKeepWhen,
+ } from "@t3tools/contracts/settings";
+ import * as Cause from "effect/Cause";
+ import * as AsyncResult from "effect/reactivity/AsyncResult";
++import * as Atom from "effect/reactivity/Atom";
+ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+ 
+ import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+ import { useDiffPanelStore } from "../diffPanelStore";
+@@ -175,8 +176,13 @@ vi.mock("../state/server", async (importOriginal) => {
+     environmentServerConfigsAtom: Atom.make(new Map([["secondary", state.serverConfig]])),
+   };
+ });
+ vi.mock("../state/threads", () => ({
++  environmentThreadShells: {
++    get threadShellsAtom() {
++      return Atom.make(state.threads);
++    },
++  },
+   threadEnvironment: Object.fromEntries(
+     [
+       "archive",
+       "unarchive",
+diff --git a/apps/web/src/state/deletedTasks.test.ts b/apps/web/src/state/deletedTasks.test.ts
+index baf35ce0548a9af28ca3e50337570c43099903ac..9d1880c5eaf910f07c9ad66c3f3d6e56c4429558 100644
+--- a/apps/web/src/state/deletedTasks.test.ts
++++ b/apps/web/src/state/deletedTasks.test.ts
+@@ -40,8 +40,12 @@ vi.mock("./server", async () => {
+   };
+ });
+ vi.mock("./session", () => ({ readEnvironmentScope: () => false }));
+ vi.mock("./terminal", () => ({ terminalEnvironment: {} }));
++vi.mock("./threads", async () => {
++  const { Atom } = await import("effect/reactivity");
++  return { environmentThreadShells: { threadShellsAtom: Atom.make([]) } };
++});
+ 
+ import { confirmDeletion } from "./deletedTasks";
+ 
+ it("measures what goes with an archived thread by the thread itself", async () => {
+@@ -71,6 +75,7 @@ it("measures what goes with an archived thread by the thread itself", async () =
+   await confirmDeletion(api, [{ environmentId, threadId: parent.id }], ["Delete?"], mSource);
+   expect(confirm.mock.lastCall![0].split("\n")).toEqual([
+     "Delete?",
+     "Threads its agents started in other projects will be deleted too: 1 (Shop)",
++    expect.stringMatching(/^Worktrees are deleted too if no other thread uses them\. ./),
+   ]);
+ });
+diff --git a/apps/web/src/state/deletedTasks.ts b/apps/web/src/state/deletedTasks.ts
+index 622f76e358128d205d60601554909e3552d982e3..e008cf4ba03920837427d549f6b0069aeacbbdf6 100644
+--- a/apps/web/src/state/deletedTasks.ts
++++ b/apps/web/src/state/deletedTasks.ts
+@@ -3,9 +3,9 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+ import * as DeletedFamilies from "@t3tools/client-runtime/state/deleted-families";
+ import * as DeletedTasks from "@t3tools/client-runtime/state/deleted-tasks";
+ import { archivedSideChats } from "@t3tools/client-runtime/state/running-programs";
+ import { AuthTerminalReadScope } from "@t3tools/contracts/auth";
+-import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
++import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+ import type { LocalApi } from "@t3tools/contracts/ipc";
+ import * as AsyncResult from "effect/reactivity/AsyncResult";
+ import * as Atom from "effect/reactivity/Atom";
+@@ -19,8 +19,9 @@ import { orchestrationEnvironment } from "./orchestration";
+ import { environmentSummaries } from "./presentation";
+ import { environmentServerConfigsAtom, serverEnvironment } from "./server";
+ import { environmentSession, readEnvironmentScope, sessionHasScope } from "./session";
+ import { terminalEnvironment } from "./terminal";
++import { environmentThreadShells } from "./threads";
+ 
+ const tasksAtom = (environmentId: EnvironmentId) =>
+   serverEnvironment.scheduledTasksLive({ environmentId, input: {} });
+ 
+@@ -50,8 +51,23 @@ const readLists = (): DeletedTasks.DeletionLists => ({
+       ? AsyncResult.getOrElse(appAtomRegistry.get(terminalsAtom(environmentId)), () => [])
+       : [],
+ });
+ 
++/** The same for a question, which in a page that has just been opened waits for them. */
++export const readListsForDeletion = (environmentIds: ReadonlyArray<EnvironmentId>) =>
++  DeletedTasks.readDeletionLists(
++    {
++      registry: appAtomRegistry,
++      threads: environmentThreadShells.threadShellsAtom,
++      tasks: tasksAtom,
++      terminals: (environmentId) =>
++        readEnvironmentScope(environmentId, AuthTerminalReadScope)
++          ? terminalsAtom(environmentId)
++          : null,
++    },
++    environmentIds,
++  );
++
+ /** The programs that an archive of this thread ends, its side chats' too. */
+ export function archivedProgramLines(thread: ScopedThreadRef, m: M): string[] {
+   const { environmentId, threadId } = thread;
+   const sideChats = archivedSideChats(environmentId, threadId, readThreadShells());
+@@ -73,17 +89,20 @@ export async function confirmDeletion(
+   question: ReadonlyArray<string>,
+   m: M,
+ ): Promise<boolean> {
+   const serverConfigs = appAtomRegistry.get(environmentServerConfigsAtom);
+-  const families = await DeletedFamilies.readForNewestQuestion(threads, () =>
+-    DeletedFamilies.readDeletedFamilies(threads, {
+-      registry: appAtomRegistry,
+-      serverConfigs,
+-      family: orchestrationEnvironment.threadFamily,
+-    }),
++  const read = await DeletedFamilies.readForNewestQuestion(threads, () =>
++    Promise.all([
++      readListsForDeletion(threads.map((thread) => thread.environmentId)),
++      DeletedFamilies.readDeletedFamilies(threads, {
++        registry: appAtomRegistry,
++        serverConfigs,
++        family: orchestrationEnvironment.threadFamily,
++      }),
++    ]),
+   );
+-  if (families === null) return false;
+-  const lists = readLists();
++  if (read === null) return false;
++  const [lists, families] = read;
+   // An archived thread is in neither answer, and what goes with it is measured by its own shell.
+   const archived = threads.flatMap((thread) =>
+     readThreadShell(thread) === null ? (readArchivedThreadShell(thread) ?? []) : [],
+   );
+@@ -96,11 +115,4 @@ export async function confirmDeletion(
+     m,
+   );
+   return api.dialogs.confirm([...question, ...lines].join("\n"), { variant: "destructive" });
+ }
+-
+-/** The same for removed projects. `elsewhere` are the threads in other projects that go too. */
+-export const deletedProjectTaskLines = (
+-  projects: ReadonlyArray<{ readonly environmentId: EnvironmentId; readonly id: ProjectId }>,
+-  elsewhere: ReadonlyArray<ScopedThreadRef>,
+-  m: M,
+-): string[] => DeletedTasks.deletedProjectTaskLines(projects, elsewhere, readLists(), m);
+diff --git a/apps/web/test/fakeEnvironment.ts b/apps/web/test/fakeEnvironment.ts
+index eb5e742f0339191ea5aad2a366965823be2437f1..17debe998d0749e4715eacadeaad49c5d298951f 100644
+--- a/apps/web/test/fakeEnvironment.ts
++++ b/apps/web/test/fakeEnvironment.ts
+@@ -582,8 +582,11 @@ const handlers: Record<string, RpcHandler> = {
+         if (vcsStatusSubscriber === queue) vcsStatusSubscriber = null;
+       };
+     }),
+   [WS_METHODS.subscribeServerConfig]: subscribeConfig,
++  // A server answers at once, and a question before a deletion waits for it.
++  [WS_METHODS.scheduledTasksSubscribe]: () =>
++    Stream.concat(Stream.make({ tasks: [] }), Stream.never),
+ };
+ 
+ // Unanswered calls stay pending, like a server that has not replied yet.
+ const clientOf = (environmentId: EnvironmentId) =>
+diff --git a/packages/client-runtime/src/state/deletedFamilies.test.ts b/packages/client-runtime/src/state/deletedFamilies.test.ts
+index 84873042d6585a4e228cfcc5626d23fd5a2b5094..64e1e717ec7445ac3b487a5b18a2e11568a7b772 100644
+--- a/packages/client-runtime/src/state/deletedFamilies.test.ts
++++ b/packages/client-runtime/src/state/deletedFamilies.test.ts
+@@ -59,8 +59,12 @@ const held: DeletionLists = {
+ };
+ const answer = (threads: ReadonlyArray<typeof v2ThreadShell>) =>
+   Atom.make(AsyncResult.success({ snapshotSequence: 1, threads } as OrchestrationV2ThreadFamily));
+ 
++const ownWorktree = expect.stringMatching(
++  /^Worktrees are deleted too if no other thread uses them\. ./,
++);
++
+ it("names what idle subagents take along, which only the server knows", async () => {
+   const configs = serverConfigs(true);
+   const family = vi.fn(() =>
+     answer([
+@@ -75,14 +79,14 @@ it("names what idle subagents take along, which only the server knows", async ()
+   const source = { registry: AtomRegistry.make(), serverConfigs: configs, family };
+   const families = await readDeletedFamilies([ref("parent")], source);
+   expect(family).toHaveBeenCalledExactlyOnceWith({
+     environmentId: here,
+-    input: { threadId: "parent" },
++    input: { threadId: "parent", withArchived: true },
+   });
+   const lines = deletedThreadLines([ref("parent")], families, held, projects, configs, mSource);
+   expect(lines).toEqual([
+     "Threads its agents started in other projects will be deleted too: 1 (Shop)",
+-    expect.stringMatching(/^Unused worktrees of its threads in Site are deleted\. ./),
++    ownWorktree,
+     "Still running in a terminal, will be stopped: vite",
+     "Scheduled task that will be deleted: Nightly report",
+   ]);
+ 
+@@ -98,8 +102,9 @@ it("says that it could not check when the server is silent or fails", async () =
+   const source = { registry: AtomRegistry.make(), serverConfigs: configs, family: () => silent };
+   const families = await readDeletedFamilies([ref("parent")], source, 0);
+   expect(deletedThreadLines([ref("parent")], families, held, projects, configs, mSource)).toEqual([
+     "Could not check whether its agents started threads in other projects. Those would be deleted too.",
++    ownWorktree,
+   ]);
+ });
+ 
+ it("does not ask a server whose list leaves no thread out", async () => {
+@@ -107,11 +112,11 @@ it("does not ask a server whose list leaves no thread out", async () => {
+   const configs = serverConfigs(false);
+   const source = { registry: AtomRegistry.make(), serverConfigs: configs, family };
+   const families = await readDeletedFamilies([ref("parent")], source);
+   expect(family).not.toHaveBeenCalled();
+-  expect(deletedThreadLines([ref("parent")], families, held, projects, configs, mSource)).toEqual(
+-    [],
+-  );
++  expect(deletedThreadLines([ref("parent")], families, held, projects, configs, mSource)).toEqual([
++    ownWorktree,
++  ]);
+ });
+ 
+ it("asks for a few families at a time, and for none that an answer already holds", async () => {
+   const ids = Array.from({ length: 20 }, (_, index) => `thread-${index}`);
+@@ -138,4 +143,21 @@ it("waits for all families together no longer than for one", async () => {
+   } finally {
+     vi.useRealTimers();
+   }
+ });
++
++it("names what hangs below an archived subagent", async () => {
++  const source = {
++    registry: AtomRegistry.make(),
++    serverConfigs: serverConfigs(true, false),
++    family: () =>
++      answer([
++        parent,
++        raw("archived", "parent", { archivedAt: parent.createdAt }),
++        raw("below", "archived", { projectId: B }),
++      ]),
++  };
++  const families = await readDeletedFamilies([ref("parent")], source);
++  expect(
++    deletedThreadLines([ref("parent")], families, held, projects, source.serverConfigs, mSource),
++  ).toContain("Threads its agents started in other projects will be deleted too: 1 (Shop)");
++});
+diff --git a/packages/client-runtime/src/state/deletedFamilies.ts b/packages/client-runtime/src/state/deletedFamilies.ts
+index 5cfe19f8d5edc02e083bfd1a8dd3347412f5593d..27fea758df486a6dc5eda532cc57a02c10e4c959 100644
+--- a/packages/client-runtime/src/state/deletedFamilies.ts
++++ b/packages/client-runtime/src/state/deletedFamilies.ts
+@@ -4,9 +4,9 @@ import type { OrchestrationV2ThreadFamily } from "@t3tools/contracts/orchestrati
+ import type { ServerConfig } from "@t3tools/contracts/server";
+ import type * as AsyncResult from "effect/reactivity/AsyncResult";
+ import type * as Atom from "effect/reactivity/Atom";
+ import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
+-import type { M } from "gt-i18n";
++import { type M, msg } from "gt-i18n";
+ 
+ import { scopedThreadKey, scopeThreadRef } from "../environment/scoped.ts";
+ import { projectWorktreeNote } from "../worktreeDeletionNotes.ts";
+ import { deletedTaskLines, type DeletionLists, withNestedThreads } from "./deletedTasks.ts";
+@@ -62,9 +62,9 @@ export async function readDeletedFamilies(
+     readonly registry: AtomRegistry.AtomRegistry;
+     readonly serverConfigs: ReadonlyMap<EnvironmentId, ServerConfig>;
+     readonly family: (target: {
+       readonly environmentId: EnvironmentId;
+-      readonly input: { readonly threadId: ThreadId };
++      readonly input: { readonly threadId: ThreadId; readonly withArchived: true };
+     }) => Atom.Atom<AsyncResult.AsyncResult<OrchestrationV2ThreadFamily, unknown>>;
+   },
+   timeoutMs = 3_000,
+ ): Promise<DeletedFamilies> {
+@@ -82,9 +82,9 @@ export async function readDeletedFamilies(
+       const family =
+         left > 0
+           ? await readWithin(
+               source.registry,
+-              source.family({ environmentId, input: { threadId } }),
++              source.family({ environmentId, input: { threadId, withArchived: true } }),
+               left,
+             )
+           : null;
+       if (family === null) unanswered = true;
+@@ -127,14 +127,24 @@ export function deletedThreadLines(
+   const elsewhere = new Map<string, EnvironmentThreadShell>();
+   const worktreeLines = new Set<string>();
+   for (const thread of asked) {
+     const root = shells.get(scopedThreadKey(thread));
++    const ownNote =
++      root === undefined || root.worktreePath === null
++        ? null
++        : projectWorktreeNote(serverConfigs.get(root.environmentId), root.projectId, m);
++    if (ownNote !== null)
++      worktreeLines.add(
++        `${m(msg("Worktrees are deleted too if no other thread uses them."))} ${ownNote}`,
++      );
+     for (const key of withNestedThreads([thread], lists.threads)) {
+       const nested = shells.get(key);
+       if (nested === undefined || askedKeys.has(key)) continue;
+       const { environmentId, projectId, worktreePath } = nested;
+       if (root !== undefined && projectId !== root.projectId) elsewhere.set(key, nested);
+       if (worktreePath === null || worktreePath === root?.worktreePath) continue;
++      // The line about the thread's own worktree says it for these too.
++      if (ownNote !== null && projectId === root?.projectId) continue;
+       const note = projectWorktreeNote(serverConfigs.get(environmentId), projectId, m);
+       if (note === null) continue;
+       worktreeLines.add(elsewhereWorktreeLine(titleOf(environmentId, projectId), note, m));
+     }
+diff --git a/packages/client-runtime/src/state/deletedTasks.test.ts b/packages/client-runtime/src/state/deletedTasks.test.ts
+index 82a57835f5bb431a10c2d659c7d478917071a341..eebdd103f8ecc8d1bea8fdd0addec1e2c02ceed5 100644
+--- a/packages/client-runtime/src/state/deletedTasks.test.ts
++++ b/packages/client-runtime/src/state/deletedTasks.test.ts
+@@ -72,10 +72,24 @@ it("names what goes with a project, its threads in other projects too", async ()
+     "Scheduled tasks that will be deleted: 2",
+   ]);
+ });
+ 
+-it("names nothing of a list that does not come, and does not ask for terminals it may not read", async () => {
++it("says that it could not check a list that does not come, and asks for none it may not read", async () => {
+   const never = Atom.make(AsyncResult.initial<never>());
+-  const silent = { ...feeds([], []), tasks: () => never, terminals: () => null };
+-  const lists = await readDeletionLists(silent, [here], 0);
+-  expect(deletedTaskLines([ref("parent")], lists, mSource)).toEqual([]);
++  const unchecked =
++    "Could not check for scheduled tasks and running programs. Those would be deleted or stopped too.";
++  const lines = async (
++    tasks: Atom.Atom<AsyncResult.AsyncResult<never>> | null,
++    terminals: null | typeof never,
++  ) => {
++    const quiet = feeds([], []);
++    const source = { ...quiet, tasks: () => tasks ?? quiet.tasks(), terminals: () => terminals };
++    const lists = await readDeletionLists(source, [here], 0);
++    return [
++      deletedTaskLines([ref("parent")], lists, mSource),
++      deletedProjectTaskLines([{ environmentId: here, id: A }], [], lists, mSource),
++    ];
++  };
++  expect(await lines(never, null)).toEqual([[unchecked], [unchecked]]);
++  expect(await lines(null, never)).toEqual([[unchecked], [unchecked]]);
++  expect(await lines(null, null)).toEqual([[], []]);
+ });
+diff --git a/packages/client-runtime/src/state/deletedTasks.ts b/packages/client-runtime/src/state/deletedTasks.ts
+index da25a961d268441fec9c891c89c92e15dabc6639..a29a5d43d28d068767b9ef63ef8c7827e3538e32 100644
+--- a/packages/client-runtime/src/state/deletedTasks.ts
++++ b/packages/client-runtime/src/state/deletedTasks.ts
+@@ -21,8 +21,10 @@ export interface DeletionLists {
+   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
+   readonly tasks: (environmentId: EnvironmentId) => ReadonlyArray<ScheduledTask>;
+   /** None where this device may not read them. */
+   readonly terminals: (environmentId: EnvironmentId) => ReadonlyArray<TerminalSummary>;
++  /** Whether a server did not say what it schedules or runs. */
++  readonly unread?: boolean;
+ }
+ 
+ /** The feeds of a client that keeps neither list open. */
+ export interface DeletionFeeds {
+@@ -35,9 +37,9 @@ export interface DeletionFeeds {
+     environmentId: EnvironmentId,
+   ) => Atom.Atom<AsyncResult.AsyncResult<ReadonlyArray<TerminalSummary>, unknown>> | null;
+ }
+ 
+-/** Reads those feeds for one question. What does not come in time is not named. */
++/** Reads those feeds for one question. What does not come in time is not waited for. */
+ export async function readDeletionLists(
+   { registry, threads, tasks, terminals }: DeletionFeeds,
+   environmentIds: ReadonlyArray<EnvironmentId>,
+   timeoutMs = 1_500,
+@@ -49,19 +51,35 @@ export async function readDeletionLists(
+         const [taskList, terminalList] = await Promise.all([
+           readWithin(registry, tasks(environmentId), timeoutMs),
+           terminalsAtom && readWithin(registry, terminalsAtom, timeoutMs),
+         ]);
+-        return [environmentId, { tasks: taskList?.tasks, terminals: terminalList }] as const;
++        const unread = taskList === null || (terminalsAtom !== null && terminalList === null);
++        return [
++          environmentId,
++          { tasks: taskList?.tasks, terminals: terminalList, unread },
++        ] as const;
+       }),
+     ),
+   );
+   return {
+     threads: registry.get(threads),
+     tasks: (environmentId) => lists.get(environmentId)?.tasks ?? [],
+     terminals: (environmentId) => lists.get(environmentId)?.terminals ?? [],
++    unread: [...lists.values()].some(({ unread }) => unread),
+   };
+ }
+ 
++const unreadLines = (lists: DeletionLists, m: M) =>
++  lists.unread === true
++    ? [
++        m(
++          msg(
++            "Could not check for scheduled tasks and running programs. Those would be deleted or stopped too.",
++          ),
++        ),
++      ]
++    : [];
++
+ function taskLines(
+   environmentIds: ReadonlyArray<EnvironmentId>,
+   isDeleted: (environmentId: EnvironmentId, task: ScheduledTask) => boolean,
+   lists: DeletionLists,
+@@ -139,8 +157,9 @@ export function deletedTaskLines(
+         threadId !== null && deleted.has(scopedThreadKey(scopeThreadRef(environmentId, threadId))),
+       lists,
+       m,
+     ),
++    ...unreadLines(lists, m),
+   ];
+ }
+ 
+ /**
+@@ -173,6 +192,7 @@ export function deletedProjectTaskLines(
+           keysElsewhere.has(scopedThreadKey(scopeThreadRef(environmentId, threadId)))),
+       lists,
+       m,
+     ),
++    ...unreadLines(lists, m),
+   ];
+ }
+diff --git a/packages/contracts/src/orchestrationV2.ts b/packages/contracts/src/orchestrationV2.ts
+index 1163e15c7fe0d31a1acef99f73bc9e3e29da684a..874a100c681e24595d3a933603a15d7d5223005f 100644
+--- a/packages/contracts/src/orchestrationV2.ts
++++ b/packages/contracts/src/orchestrationV2.ts
+@@ -5074,8 +5074,10 @@ export const OrchestrationV2SubscribeShellInput = Schema.Struct({
+ export type OrchestrationV2SubscribeShellInput = typeof OrchestrationV2SubscribeShellInput.Type;
+ 
+ export const OrchestrationV2GetThreadFamilyInput = Schema.Struct({
+   threadId: ThreadId,
++  /** Archived threads too: a deletion takes them along. Older servers leave them out. */
++  withArchived: Schema.optionalKey(Schema.Boolean),
+   compactShell: Schema.optionalKey(Schema.Boolean),
+   compactIds: Schema.optionalKey(Schema.Boolean),
+ });
+ export type OrchestrationV2GetThreadFamilyInput = typeof OrchestrationV2GetThreadFamilyInput.Type;

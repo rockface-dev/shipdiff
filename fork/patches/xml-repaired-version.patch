@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 16:49:07 -0600
+Subject: [PATCH] web: fast-xml-parser 5.12.1, so a prepared document cannot
+ keep a processor busy
+
+Intent: the file preview reads the XML inside ODT, ODS, ODP and EPUB files with fast-xml-parser. In
+5.7.3 the time its check takes grows with the square of a run of spaces before a stray "=" in a tag:
+1.3 s for 32,000 of them, about two minutes for 320,000. The preview's reader stops after 30 seconds,
+but not for a later chapter of a book, which kept one core busy until the preview was closed.
+fast-xml-parser is now 5.12.1, which takes 12 ms and 40 ms.
+
+The line of pnpm-lock.yaml is not in here: it changes with its neighbours. fork/apply.ts writes it
+(applyRepairedXml). 5.12.1 and all it needs stand in the lock file already, for the docs site. The
+docs site's other copy stays at 5.7.3: it reads only our own pages and is not published.
+
+Kind: temporary. Goes when upstream raises fast-xml-parser to 5.12.1 or newer.
+
+Upstream: none known.
+
+Check: apps/web/src/components/files/documentPreviewXml.test.ts
+
+Fork-Patch: xml-repaired-version.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/package.json b/apps/web/package.json
+index 9c05c1d3b10330bd7d0786340396073a41dd085f..37b6980f993ee38861ebe3c6e816e7b8fbdbaafe 100644
+--- a/apps/web/package.json
++++ b/apps/web/package.json
+@@ -59,3 +59,3 @@
+     "entities": "8.1.0",
+-    "fast-xml-parser": "5.7.3",
++    "fast-xml-parser": "5.12.1",
+     "gt-react": "12.0.0",
+diff --git a/apps/web/src/components/files/documentPreviewXml.test.ts b/apps/web/src/components/files/documentPreviewXml.test.ts
+index 1bae0af02e062e57a9b17e64177a62b4601acee8..86bca4874a153b9b7bc7a37d58bf035ef58d562f 100644
+--- a/apps/web/src/components/files/documentPreviewXml.test.ts
++++ b/apps/web/src/components/files/documentPreviewXml.test.ts
+@@ -4,2 +4,8 @@ import { find, parseXml } from "./documentPreviewXml";
+ describe("parseXml", () => {
++  it("reads a tag with a long run of spaces before a stray =", () => {
++    // The old parser went back over the run from each of its spaces: for this one, about two minutes.
++    const root = parseXml(`<a ${" ".repeat(320_000)}= x="1"/>`);
++    expect(root.children[0]?.attrs).toEqual({ x: "1" });
++  });
++
+   it("scopes nested default and prefixed namespaces to their declaring element", () => {
+diff --git a/third-party-licenses.config.json b/third-party-licenses.config.json
+index 2a835550efe52400a2c9625755445c80648ac125..6ed3586547fa32ddbcfd12955ed9ba379d843d79 100644
+--- a/third-party-licenses.config.json
++++ b/third-party-licenses.config.json
+@@ -291,3 +291,3 @@
+       "name": "fast-xml-parser",
+-      "version": "5.7.3",
++      "version": "5.12.1",
+       "license": "MIT",

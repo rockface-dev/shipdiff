@@ -1,0 +1,226 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Sat, 2 Jan 2027 01:21:04 -0600
+Subject: [PATCH] Wrapped shows this fork's ship alone, ink on yellow
+
+Intent: Wrapped's first and last page and the picture a person saves carry upstream's purple and its "T3" over a reflection. Here they wear the fork's colors, the ship stands alone as wide as the name, and the saved picture has the fork's logo: ink on yellow, or a yellow ship and a white name on black. The constants still hold upstream's letters in the source; fork/apply.ts puts the ship into the same box, which is why the ship is drawn from a square at that box's left edge. Pages, numbers and movement between are upstream's. Drop a part of this only when upstream no longer draws its logo there.
+
+Kind: fork-only
+
+Upstream: none known.
+
+Check: open Wrapped in the web app and on the phone: the first page shows one ship and no reflection, at 390 and 1440 points; on the last page the picture is yellow in "Light" and black in "Dark", with the ship and "Ship Different" at its top left.
+Fork-Patch: wrapped-only-the-ship.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/mobile/src/features/wrapped/WrappedHorizonVisuals.tsx b/apps/mobile/src/features/wrapped/WrappedHorizonVisuals.tsx
+index 33ffd330e4d808c4fb4b81f73ff17fe5d9ba770c..65c96c0e46661c18745e9dc5fd59a79491fe1b07 100644
+--- a/apps/mobile/src/features/wrapped/WrappedHorizonVisuals.tsx
++++ b/apps/mobile/src/features/wrapped/WrappedHorizonVisuals.tsx
+@@ -2,45 +2,12 @@ import { T3_WORDMARK_PATH, WRAPPED_START as START } from "@t3tools/client-runtim
+ import { View } from "react-native";
+-import Svg, { Defs, G, LinearGradient, Mask, Path, Rect, Stop } from "react-native-svg";
++import Svg, { Path } from "react-native-svg";
+ 
+-/** The T3 on its own reflection. */
++/** Our ship alone, without a reflection. It is square, at the left edge of the letters' box. */
+ export function T3Reflection({ width }: { readonly width: number }) {
+-  const mark = Math.min(300, Math.round(width * 0.74));
+-  const height = Math.round((mark * 56.96) / 94.3941);
+-  const depth = Math.round(height * 0.86);
++  const ship = Math.min(300, width - 48);
+   return (
+-    <View>
+-      <View style={{ paddingHorizontal: 24 }}>
+-        <Svg width={mark} height={height} viewBox="15.5309 37 94.3941 56.96">
+-          <Path d={T3_WORDMARK_PATH} fill={START.accent} />
+-        </Svg>
+-      </View>
+-      <View
+-        style={{
+-          borderTopWidth: 3,
+-          borderTopColor: START.accent,
+-          experimental_backgroundImage: `linear-gradient(${START.water}, ${START.bg} 85%)`,
+-          paddingHorizontal: 24,
+-          height: depth,
+-          overflow: "hidden",
+-        }}
+-      >
+-        <Svg width={mark} height={height} viewBox="15.5309 37 94.3941 56.96">
+-          <Defs>
+-            <LinearGradient id="depth" x1="0" y1="0" x2="0" y2="1">
+-              <Stop offset="0" stopColor="#fff" stopOpacity="0.42" />
+-              <Stop offset="0.72" stopColor="#fff" stopOpacity="0" />
+-            </LinearGradient>
+-            <Mask id="fade">
+-              <Rect x="0" y="37" width="130" height="57" fill="url(#depth)" />
+-            </Mask>
+-          </Defs>
+-          <G mask="url(#fade)">
+-            <Path
+-              d={T3_WORDMARK_PATH}
+-              fill={START.accent}
+-              transform="translate(0, 130.96) scale(1, -1)"
+-            />
+-          </G>
+-        </Svg>
+-      </View>
++    <View style={{ paddingHorizontal: 24 }}>
++      <Svg width={ship} height={ship} viewBox="15.5309 37 56.96 56.96">
++        <Path d={T3_WORDMARK_PATH} fill={START.accent} />
++      </Svg>
+     </View>
+diff --git a/apps/mobile/src/features/wrapped/WrappedRouteScreen.tsx b/apps/mobile/src/features/wrapped/WrappedRouteScreen.tsx
+index a2008832e77dabac8ceff10d877459f321b373a9..f60f534fbd287f653720119619e1a362661b9f08 100644
+--- a/apps/mobile/src/features/wrapped/WrappedRouteScreen.tsx
++++ b/apps/mobile/src/features/wrapped/WrappedRouteScreen.tsx
+@@ -56,3 +56,3 @@ function SlideButton(props: {
+       style={{
+-        backgroundColor: props.primary ? START.accent : "rgba(28,16,54,0.1)",
++        backgroundColor: props.primary ? START.accent : "rgba(23,20,13,0.12)",
+         opacity: props.disabled ? 0.45 : 1,
+@@ -345,3 +345,3 @@ export function WrappedRouteScreen() {
+           letterSpacing: -2.2,
+-          maxWidth: 310,
++          maxWidth: 356,
+           paddingHorizontal: 24,
+diff --git a/apps/web/src/components/wrapped/WrappedPage.tsx b/apps/web/src/components/wrapped/WrappedPage.tsx
+index 800168feace9f40a2891d622b71999756c4ce1a9..7a7c5a7d74eebefd4d848cbb5ed37d37ac09c678 100644
+--- a/apps/web/src/components/wrapped/WrappedPage.tsx
++++ b/apps/web/src/components/wrapped/WrappedPage.tsx
+@@ -40,3 +40,4 @@ import { WrappedStory } from "./WrappedStory";
+ 
+-const MARK_BOX = `${T3_WORDMARK_VIEWBOX.x} ${T3_WORDMARK_VIEWBOX.y} ${T3_WORDMARK_VIEWBOX.width} ${T3_WORDMARK_VIEWBOX.height}`;
++// Our ship is as wide as it is tall, at the left edge of the letters' box.
++const MARK_BOX = `${T3_WORDMARK_VIEWBOX.x} ${T3_WORDMARK_VIEWBOX.y} ${T3_WORDMARK_VIEWBOX.height} ${T3_WORDMARK_VIEWBOX.height}`;
+ 
+@@ -44,9 +45,8 @@ const START_CSS = `
+ .wr-mark{animation:wrMark 720ms cubic-bezier(.22,1,.36,1) both}
+-.wr-mirror{animation:wrMirror 720ms cubic-bezier(.22,1,.36,1) both}
+ @keyframes wrMark{from{transform:translate3d(0,100%,0)}to{transform:translate3d(0,0,0)}}
+-@keyframes wrMirror{from{transform:translate3d(0,-100%,0) scaleY(-1)}to{transform:translate3d(0,0,0) scaleY(-1)}}
+-@media (prefers-reduced-motion:reduce){.wr-mark,.wr-mirror{animation-duration:1ms}}
++@media (prefers-reduced-motion:reduce){.wr-mark{animation-duration:1ms}}
+ `;
+ 
+-function Mark({ className }: { readonly className: string }) {
++/** The ship, as wide as our name in the sentence above it, or as large as the room below that allows. */
++function Mark() {
+   return (
+@@ -56,3 +56,3 @@ function Mark({ className }: { readonly className: string }) {
+       aria-hidden="true"
+-      className={cn("block h-[clamp(132px,33vh,420px)] w-auto max-w-full fill-current", className)}
++      className="wr-mark block h-[min(42vh,6.7*clamp(40px,min(8.2vw,15vh),150px))] max-h-full w-auto max-w-full fill-current"
+     >
+@@ -63,3 +63,3 @@ function Mark({ className }: { readonly className: string }) {
+ 
+-/** The first slide: a sentence, the T3 on its own reflection, and what to do next. */
++/** The first slide: a sentence, the ship, and what to do next. */
+ function StartSlide({
+@@ -75,3 +75,3 @@ function StartSlide({
+     <div
+-      className="absolute inset-0 overflow-hidden px-[clamp(24px,4.4vw,88px)] font-sans"
++      className="absolute inset-0 flex flex-col overflow-hidden px-[clamp(24px,4.4vw,88px)] font-sans"
+       style={{
+@@ -81,3 +81,3 @@ function StartSlide({
+           "--contrast-foreground": ENDING.ink,
+-          "--contrast-accent": "rgba(28,16,54,.1)",
++          "--contrast-accent": "rgba(23,20,13,.12)",
+           "--primary": ENDING.accent,
+@@ -97,4 +97,4 @@ function StartSlide({
+       </h1>
+-      <div className="absolute inset-x-0 bottom-[32vh] flex items-end justify-between gap-8 overflow-hidden px-[inherit]">
+-        <Mark className="wr-mark text-[#3B1A9E]" />
++      <div className="flex min-h-0 flex-1 items-end justify-between gap-8 overflow-hidden pt-6">
++        <Mark />
+         <div className="hidden max-h-[36vh] overflow-y-auto pb-5 text-right sm:block">
+@@ -103,8 +103,3 @@ function StartSlide({
+       </div>
+-      <div className="absolute inset-x-0 top-[68vh] bottom-0 overflow-hidden border-t-[3px] border-[#3B1A9E] bg-[#C6B1FA] px-[inherit]">
+-        <div className="mask-[linear-gradient(rgb(0_0_0/0.42),transparent_44%)] sm:mask-[linear-gradient(rgb(0_0_0/0.42),transparent_72%)]">
+-          <Mark className="wr-mirror text-[#3B1A9E]" />
+-        </div>
+-      </div>
+-      <div className="absolute inset-x-0 bottom-0 flex flex-col gap-4 px-[inherit] pb-[clamp(20px,4vh,44px)]">
++      <div className="flex flex-col gap-4 pt-5 pb-[clamp(20px,4vh,44px)]">
+         <div className="max-h-[24vh] overflow-y-auto sm:hidden">{machines}</div>
+diff --git a/apps/web/src/components/wrapped/shareCard.ts b/apps/web/src/components/wrapped/shareCard.ts
+index e6d5624fcaa89eb7a93449079c7e543377cbc68d..4a68a36799094668312e56fc4a1af827e1a258c4 100644
+--- a/apps/web/src/components/wrapped/shareCard.ts
++++ b/apps/web/src/components/wrapped/shareCard.ts
+@@ -38,3 +38,3 @@ const SANS_TRACK = -0.05;
+ const NAME_TRACK = -0.045;
+-/** Inter's capitals as a part of the font size, to set "Code" as tall as the T3 beside it. */
++/** Inter's capitals as a part of the font size, to set the name beside the ship. */
+ const CAP_HEIGHT = 0.727;
+@@ -84,3 +84,3 @@ export function buildShareCard(
+     r: 0,
+-    fill: frame === "light" ? "#F4F2EC" : "#07080B",
++    fill: frame === "light" ? "#FFC21A" : "#07080B",
+   });
+@@ -90,8 +90,8 @@ export function buildShareCard(
+   const capH = port ? 45 : 36;
+-  const nameInk = frame === "light" ? "#0B0D12" : "#F4EFE6";
+-  const nameDim = frame === "light" ? "rgba(11,13,18,.62)" : "rgba(244,239,230,.66)";
++  const nameInk = frame === "light" ? "#17140D" : "#FFFFFF";
++  const nameDim = frame === "light" ? "rgba(23,20,13,.72)" : "rgba(244,239,230,.66)";
+   const nameSize = capH / CAP_HEIGHT;
+   const nameBase = edge + (band - capH) / 2 - 7 + capH;
+-  const markScale = capH / T3_MARK.h;
+-  const codeX = edge + 8 + T3_MARK.w * markScale + capH * 0.3;
++  const shipH = capH * 1.4;
++  const codeX = edge + 8 + shipH + capH * 0.34;
+   o.push({
+@@ -100,7 +100,7 @@ export function buildShareCard(
+     x: edge + 8,
+-    y: nameBase - capH,
+-    scale: markScale,
+-    fill: nameInk,
++    y: nameBase - (capH + shipH) / 2,
++    scale: shipH / T3_MARK.h,
++    fill: frame === "light" ? nameInk : "#FFC21A",
+   });
+-  o.push(text(codeX, nameBase, "Code", nameSize, 600, nameInk, { track: NAME_TRACK }));
++  o.push(text(codeX, nameBase, "T3 Code", nameSize, 600, nameInk, { track: NAME_TRACK }));
+   o.push(
+diff --git a/apps/web/src/components/wrapped/slides.tsx b/apps/web/src/components/wrapped/slides.tsx
+index 110ca2a4de76812e99055d00e91c420f2036ca8c..86c2cce0447906efb1834f1a9e4585c95029ab77 100644
+--- a/apps/web/src/components/wrapped/slides.tsx
++++ b/apps/web/src/components/wrapped/slides.tsx
+@@ -198,6 +198,6 @@ export const ENDING: SlideLook = {
+   dur: 5000,
+-  bg: "#D5C4FF",
+-  ink: "#1C1036",
+-  dim: "rgba(28,16,54,.72)",
+-  accent: "#3B1A9E",
++  bg: "#FFC21A",
++  ink: "#17140D",
++  dim: "rgba(23,20,13,.72)",
++  accent: "#17140D",
+   dark: false,
+diff --git a/apps/web/src/components/wrapped/stage.tsx b/apps/web/src/components/wrapped/stage.tsx
+index be42864935d8b2ad2da527c4adfa44aa5a68927c..7c2bc145eaeb4d48b6e56dc1a716298ef1d3c90c 100644
+--- a/apps/web/src/components/wrapped/stage.tsx
++++ b/apps/web/src/components/wrapped/stage.tsx
+@@ -324,3 +324,3 @@ export function CardStage({
+           ["dark", "#0B0D12", gt({ context: "share card colour" })`Dark`],
+-          ["light", "#F4F2EC", gt({ context: "share card colour" })`Light`],
++          ["light", "#FFC21A", gt({ context: "share card colour" })`Light`],
+         ] as const
+diff --git a/packages/client-runtime/src/state/wrapped.ts b/packages/client-runtime/src/state/wrapped.ts
+index 1b3be6e84017e480264a3f7da7c6f81e027df220..58d4fa07123566ee9172fe7773a9e378f0d99400 100644
+--- a/packages/client-runtime/src/state/wrapped.ts
++++ b/packages/client-runtime/src/state/wrapped.ts
+@@ -67,7 +67,7 @@ export interface EnvironmentWrappedStatus {
+ export const WRAPPED_START = {
+-  bg: "#D5C4FF",
+-  water: "#C6B1FA",
+-  ink: "#1C1036",
+-  dim: "rgba(28,16,54,0.68)",
+-  accent: "#3B1A9E",
++  bg: "#FFC21A",
++  water: "#FFC21A",
++  ink: "#17140D",
++  dim: "rgba(23,20,13,0.72)",
++  accent: "#17140D",
+ } as const;

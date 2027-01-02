@@ -1,0 +1,270 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 05:30:39 -0600
+Subject: [PATCH] fix(web): keep the window when a comment has thousands of
+ tags inside each other
+
+Intent: A comment with several thousand tags inside each other replaced the whole window with an error. The largest ones held it up first. Now the comment is drawn: up to 256 elements inside each other, further ones side by side, with all of their text.
+
+Kind: temporary. Goes when upstream limits how deep the elements of a comment go, and no longer looks through all open tags at each new one.
+
+Upstream: none known.
+
+Check: apps/web/src/markdown/nesting.test.ts
+
+Fork-Patch: deep-nesting-window.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/markdown/htmlBlocks.ts b/apps/web/src/markdown/htmlBlocks.ts
+index b179ea5915c3409403cbd47ea1f2ad46f1885138..5087f3b83e6f11aa058f96a7fca4a450b343b6a2 100644
+--- a/apps/web/src/markdown/htmlBlocks.ts
++++ b/apps/web/src/markdown/htmlBlocks.ts
+@@ -74,4 +74,5 @@ export const CLOSES_PARAGRAPH = new Set(
+ 
+ const HEADING = /^h[1-6]$/;
++const HEADINGS = ["h1", "h2", "h3", "h4", "h5", "h6"];
+ const LISTS = new Set(["ul", "ol", "dl", "menu"]);
+ const LIST_ITEMS = new Set(["li", "dd", "dt"]);
+@@ -121,11 +122,37 @@ export interface HtmlBlock {
+ }
+ 
++/** The open elements, counted by name: looking through thousands at every tag is quadratic. */
++class OpenTags {
++  readonly names: string[] = [];
++  private readonly counts = new Map<string, number>();
++
++  push(name: string) {
++    this.names.push(name);
++    this.counts.set(name, (this.counts.get(name) ?? 0) + 1);
++  }
++
++  closeTo(length: number) {
++    while (this.names.length > length) {
++      const name = this.names.pop()!;
++      this.counts.set(name, this.counts.get(name)! - 1);
++    }
++  }
++
++  has(name: string) {
++    return (this.counts.get(name) ?? 0) > 0;
++  }
++
++  hasAny(names: Iterable<string>) {
++    for (const name of names) if (this.has(name)) return true;
++    return false;
++  }
++}
++
+ /** Whether an HTML parser may close or drop an element for this start tag, given what is open. */
+-function mayImplyEndTag(tagName: string, open: readonly string[]): boolean {
+-  const parent = open.at(-1);
+-  if (tagName === "a") return open.includes("a");
+-  if (CLOSES_PARAGRAPH.has(tagName) && open.includes("p")) return true;
+-  if (LIST_ITEMS.has(tagName))
+-    return !LISTS.has(parent ?? "") && open.some((tag) => LIST_ITEMS.has(tag));
++function mayImplyEndTag(tagName: string, open: OpenTags): boolean {
++  const parent = open.names.at(-1);
++  if (tagName === "a") return open.has("a");
++  if (CLOSES_PARAGRAPH.has(tagName) && open.has("p")) return true;
++  if (LIST_ITEMS.has(tagName)) return !LISTS.has(parent ?? "") && open.hasAny(LIST_ITEMS);
+   if (HEADING.test(tagName)) return HEADING.test(parent ?? "");
+   const parents = TABLE_PARENTS.get(tagName);
+@@ -145,5 +172,5 @@ export function htmlBlocks(
+   const blocks: HtmlBlock[] = [];
+   const tagAt = tagReader(html);
+-  const open: string[] = [];
++  const open = new OpenTags();
+   let svgDepth = 0;
+   let start = 0;
+@@ -152,5 +179,5 @@ export function htmlBlocks(
+   let last = 0;
+   for (let at = html.indexOf("<"); at >= 0; at = html.indexOf("<", last)) {
+-    const parent = open.at(-1);
++    const parent = open.names.at(-1);
+     size += at - last;
+     // Most tags are Words' own, `<p>` or `</p>`, which need no pattern to read.
+@@ -162,5 +189,5 @@ export function htmlBlocks(
+     ) {
+       last = at + 3 + parent.length;
+-      open.pop();
++      open.closeTo(open.names.length - 1);
+       if (parent === "svg") svgDepth--;
+     } else {
+@@ -177,16 +204,16 @@ export function htmlBlocks(
+       if (match[1]) {
+         const heading = HEADING.test(tagName);
+-        implied = heading && open.some((name) => HEADING.test(name));
+-        const opened = open.lastIndexOf(tagName);
++        implied = heading && open.hasAny(HEADINGS);
++        const opened = open.has(tagName) ? open.names.lastIndexOf(tagName) : -1;
+         if (opened < 0 && !implied) continue;
+-        const closed = open.slice(Math.max(opened, 0));
++        const closed = open.names.slice(Math.max(opened, 0));
+         implied ||= tagName === "p" && closed.some((name) => PARAGRAPH_SCOPE.includes(name));
+         if (!implied) {
+           svgDepth -= closed.filter((name) => name === "svg").length;
+-          open.length = opened;
++          open.closeTo(opened);
+         }
+       } else {
+         const inSvg = svgDepth > 0 || tagName === "svg";
+-        if (open.length === 0) {
++        if (open.names.length === 0) {
+           // An HTML parser ignores table parts outside a table.
+           if (TABLE_PARENTS.has(tagName)) continue;
+@@ -207,11 +234,11 @@ export function htmlBlocks(
+       if (implied) {
+         ({ end: last, size } = readBlock(start));
+-        open.length = 0;
++        open.closeTo(0);
+         svgDepth = 0;
+       }
+     }
+-    if (open.length === 0) blocks.push({ tagName: blockTag, start, end: last, size });
++    if (open.names.length === 0) blocks.push({ tagName: blockTag, start, end: last, size });
+   }
+-  if (open.length > 0) {
++  if (open.names.length > 0) {
+     blocks.push({ tagName: blockTag, start, end: html.length, size: size + html.length - last });
+   }
+diff --git a/apps/web/src/markdown/nesting.test.ts b/apps/web/src/markdown/nesting.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..e7641be305eab2aea6a99dcc7d619be80a972960
+--- /dev/null
++++ b/apps/web/src/markdown/nesting.test.ts
+@@ -0,0 +1,47 @@
++import { renderToStaticMarkup } from "react-dom/server";
++import { expect, it } from "vite-plus/test";
++
++import { createMarkdownRenderer } from "../components/chat/markdownRenderer";
++import { htmlBlocks } from "./htmlBlocks";
++
++/** What the window draws for a comment. */
++function drawn(comment: string) {
++  const renderer = createMarkdownRenderer({
++    markdown: { math: false, breaks: true, escapeHtml: false, insights: false, extensions: {} },
++    components: {},
++    urlTransform: (url) => url,
++  });
++  const html = renderToStaticMarkup(renderer.element(renderer.parse(comment)));
++  return html.replaceAll(' dir="ltr"', "");
++}
++
++it("draws two hundred tags inside each other as they are written", () => {
++  const nested = `${"<b>".repeat(200)}x${"</b>".repeat(200)}`;
++  expect(drawn(`${nested} y`)).toBe(`<p>${nested} y</p>`);
++});
++
++// Anyone who may comment can write these.
++it.each([1_000, 100_000])("draws what is inside and after %i tags inside each other", (count) => {
++  const html = drawn(`${"<b>".repeat(count)}x${"</b>".repeat(count)} <i>y</i>\n\nz`);
++  expect(html.endsWith(" <i>y</i></p>\n<p>z</p>")).toBe(true);
++  expect(html.replace(/<\/?b>/g, "")).toBe("<p>x <i>y</i></p>\n<p>z</p>");
++  expect(/^<p>((?:<b>)+)/.exec(html)![1]!.length).toBe("<b>".length * 256);
++});
++
++it("closes only what is open, past the deepest element", () => {
++  const html = drawn(`${"<b>".repeat(300)}<i>x</i><u>y</b>z</u></i>${"</b>".repeat(299)}<i>w</i>`);
++  expect(html.replace(/<\/?[bu]>/g, "")).toBe("<p><i></i>xyz<i>w</i></p>");
++  expect(html.endsWith("</b><i>w</i></p>")).toBe(true);
++});
++
++it("shows thousands of `<a>` as text past the deepest element", () => {
++  const html = drawn(`${"<b>".repeat(256)}${"<a>".repeat(100_000)}x`);
++  expect(html.replace(/<\/?b>/g, "")).toBe(`<p>${"&lt;a&gt;".repeat(100_000)}x</p>`);
++});
++
++// Long enough that looking through all open tags at each new one would not finish.
++it("finds the end of a block of very many tags inside each other", () => {
++  const html = `${"<div>".repeat(400_000)}x${"</div>".repeat(400_000)}`;
++  const blocks = htmlBlocks(html, () => ({ end: html.length, size: 0 }));
++  expect(blocks).toMatchObject([{ tagName: "div", start: 0, end: html.length }]);
++});
+diff --git a/apps/web/src/markdown/wordsHast.ts b/apps/web/src/markdown/wordsHast.ts
+index ad8453b4ab89a96f0145064f276d6d1963100ecf..b5fe8cb16a1796afbae7b04b205803a7c0408f25 100644
+--- a/apps/web/src/markdown/wordsHast.ts
++++ b/apps/web/src/markdown/wordsHast.ts
+@@ -247,4 +247,11 @@ function opensWithAlertMarker(quote: Element): boolean {
+ }
+ 
++/**
++ * How many elements may be inside each other. What walks the tree afterwards would run out of stack
++ * at a few thousand, and the whole window with it. An element beyond this is empty and its content
++ * follows it, as browsers do from 512 on.
++ */
++const MAX_NESTING = 256;
++
+ /**
+  * Hast for Words' HTML. Its own markup is well formed; raw HTML closes where its end tags say,
+@@ -262,4 +269,6 @@ function tokenize(
+   const hardBreaks: Array<{ readonly element: Element; readonly raw: boolean }> = [];
+   const stack: Array<Root | Element> = [root];
++  // How many elements of each name are open beyond MAX_NESTING, so their end tags close nothing else.
++  const flat = new Map<string, number>();
+   let svgDepth = 0;
+   let last = blockAt ?? 0;
+@@ -308,4 +317,9 @@ function tokenize(
+     if (match[1] && !endBreak) {
+       const anchor = tagName === "a" ? popAnchor() : undefined;
++      const beyond = stack.length > MAX_NESTING ? flat.get(tagName) : undefined;
++      if (beyond) {
++        flat.set(tagName, beyond - 1);
++        continue;
++      }
+       if (tagName === "p" && openParagraph(stack) < 0) {
+         // A stray `</p>` is an empty paragraph to an HTML parser.
+@@ -446,6 +460,11 @@ function tokenize(
+     // The HTML parser ignores `/>` on elements that are not void, such as `<a/>`.
+     if (!VOID.has(tagName) && (!match[4] || !inSvg)) {
+-      stack.push(element);
+-      if (tagName === "svg") svgDepth++;
++      if (stack.length > MAX_NESTING) {
++        flat.set(tagName, (flat.get(tagName) ?? 0) + 1);
++      } else {
++        flat.clear();
++        stack.push(element);
++        if (tagName === "svg") svgDepth++;
++      }
+     }
+     // An HTML parser drops the line ending right after `<pre>` and `<listing>`.
+@@ -459,17 +478,20 @@ function tokenize(
+     if (anchor) unclosed.set(anchor.element, anchor);
+   }
+-  // One pass per outermost placeholder, so a long chain of them moves each child once.
+-  for (const [element, { tag, parent }] of unclosed) {
+-    if (parent.type === "element" && unclosed.has(parent)) continue;
+-    const flat: ElementContent[] = [{ type: "text", value: tag }];
+-    const pending = element.children.toReversed();
+-    element.children = [];
++  const holders = new Set<Root | Element>();
++  for (const { parent } of unclosed.values()) {
++    if (parent.type === "root" || !unclosed.has(parent)) holders.add(parent);
++  }
++  // One pass per element that holds some, so thousands of them, in a chain or side by side, move each
++  // child once.
++  for (const holder of holders) {
++    const children: ElementContent[] = [];
++    const pending = (holder.children as ElementContent[]).toReversed();
+     for (let node = pending.pop(); node; node = pending.pop()) {
+-      const nested = node.type === "element" ? unclosed.get(node) : undefined;
+-      if (node.type !== "element" || !nested) {
+-        flat.push(node);
++      const placeholder = node.type === "element" ? unclosed.get(node) : undefined;
++      if (node.type !== "element" || !placeholder) {
++        children.push(node);
+         continue;
+       }
+-      flat.push({ type: "text", value: nested.tag });
++      children.push({ type: "text", value: placeholder.tag });
+       for (let index = node.children.length - 1; index >= 0; index--) {
+         pending.push(node.children[index]!);
+@@ -477,8 +499,5 @@ function tokenize(
+       node.children = [];
+     }
+-    const siblings = parent.children as ElementContent[];
+-    const at = siblings.indexOf(element);
+-    // Not `splice(...flat)`: a long chain passes more arguments than a call allows.
+-    if (at >= 0) parent.children = siblings.slice(0, at).concat(flat, siblings.slice(at + 1));
++    holder.children = children;
+   }
+   normalizeRawTables(root);

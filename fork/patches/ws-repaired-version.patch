@@ -1,0 +1,442 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 06:53:37 +0000
+Subject: [PATCH] server: ws 8.23.4, which repairs five published holes
+
+Intent: ws 8.22.0, which carries every connection to the server, has five public holes. By their
+advisories someone who is signed in, a guest with a link too, can end the server with a few
+well-timed frames, hold it up for a minute and more, or fill its memory, and all running work stops
+with it (GHSA-w7p6-25gg-jppr, GHSA-25qv-j4h4-x525, GHSA-8862-65x6-997w, GHSA-rx28-c24h-x234,
+GHSA-37g9-w4hg-h9qr). ws is now 8.23.4, which repairs them.
+
+We did not make the crash itself happen on our Node versions, only the fault under it: a frame
+handled after a refused one. The held-up server and the filled memory were measured, before and after.
+
+Upstream's own patch on ws comes along: small compressed messages skip the thread pool (their
+pull request 66156). One line of it is new. It put a small fragment of an unfinished message into
+Node's shared memory pool, where one byte keeps up to 64 KiB, and that would have opened
+GHSA-rx28-c24h-x234 again. Such a fragment now gets memory of its own, as in ws's own code.
+
+The lines of pnpm-lock.yaml are not in here: they change with every update of a neighbour.
+fork/apply.ts writes them (applyRepairedWs), and pnpm installs the same from them as from a lock
+file of its own.
+
+Kind: temporary. Goes when upstream raises ws to 8.23.4 or newer.
+
+Upstream: none known.
+
+Check: apps/server/src/wsFragmentMemory.test.ts
+
+Fork-Patch: ws-repaired-version.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/wsFragmentMemory.test.ts b/apps/server/src/wsFragmentMemory.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..d4a7fedad8db98174e7a2b23f67c65bd736699b0
+--- /dev/null
++++ b/apps/server/src/wsFragmentMemory.test.ts
+@@ -0,0 +1,70 @@
++import * as NodeWS from "@effect/platform-node/NodeWS";
++import { assert, it } from "@effect/vitest";
++import * as Effect from "effect/Effect";
++
++// Too large and too varied for the short way in patches/ws@8.23.4.patch, so it takes the thread pool.
++const LARGE = Uint8Array.from({ length: 5_000 }, (_, index) => (index * index * 31) >> 3);
++
++// ws keeps the fragments of a message until the last one comes, and counts only their bytes against
++// its size limit. A fragment that is a view into a larger buffer keeps all of that buffer, so
++// one-byte fragments could fill the memory (GHSA-rx28-c24h-x234). ws repaired this in 8.23.2; our
++// patch unpacks small fragments on a way of its own, which has to do the same.
++it.live.each([{ compress: true }, { compress: false }])(
++  "an unfinished message keeps only its own bytes (compressed: $compress)",
++  ({ compress }) =>
++    Effect.gen(function* () {
++      const server = yield* Effect.acquireRelease(
++        Effect.sync(
++          () => new NodeWS.WebSocketServer({ host: "127.0.0.1", port: 0, perMessageDeflate: true }),
++        ),
++        (server) =>
++          Effect.promise(
++            () =>
++              new Promise<void>((resolve) => {
++                for (const client of server.clients) client.terminate();
++                server.close(() => resolve());
++              }),
++          ),
++      );
++      if (!server.address())
++        yield* Effect.promise(
++          () => new Promise<void>((resolve) => server.once("listening", resolve)),
++        );
++      const address = server.address();
++      if (typeof address !== "object" || !address) throw new Error("Missing port");
++      const received = Promise.withResolvers<ReadonlyArray<Buffer>>();
++      server.on("connection", (socket) => {
++        socket.binaryType = "fragments";
++        socket.once("error", received.reject);
++        socket.once("message", (data) => received.resolve(data as Buffer[]));
++      });
++
++      const client = yield* Effect.acquireRelease(
++        Effect.sync(() => new NodeWS.WebSocket(`ws://127.0.0.1:${address.port}`)),
++        (client) => Effect.sync(() => client.terminate()),
++      );
++      yield* Effect.promise(
++        () =>
++          new Promise<void>((resolve, reject) => {
++            client.once("open", resolve);
++            client.once("error", reject);
++          }),
++      );
++      assert.equal(client.extensions, "permessage-deflate");
++      const sent = [Uint8Array.of(1), Uint8Array.of(2), LARGE, Uint8Array.of(3), Uint8Array.of(4)];
++      sent.forEach((data, index) =>
++        client.send(data, { binary: true, compress, fin: index === sent.length - 1 }),
++      );
++
++      const fragments = yield* Effect.promise(() => received.promise);
++      assert.deepEqual(
++        fragments.map((fragment) => [...fragment]),
++        sent.map((data) => [...data]),
++      );
++      // The last one is handed on at once and may share memory.
++      assert.deepEqual(
++        fragments.slice(0, -1).map((fragment) => fragment.buffer.byteLength),
++        sent.slice(0, -1).map((data) => data.length),
++      );
++    }).pipe(Effect.scoped),
++);
+diff --git a/patches/ws@8.22.0.patch b/patches/ws@8.22.0.patch
+deleted file mode 100644
+index dd636011df45db40b20a655abb6dd9aebe7fee81..0000000000000000000000000000000000000000
+--- a/patches/ws@8.22.0.patch
++++ /dev/null
+@@ -1,150 +0,0 @@
+-diff --git a/lib/permessage-deflate.js b/lib/permessage-deflate.js
+-index c51d8f5..525c44d 100644
+---- a/lib/permessage-deflate.js
+-+++ b/lib/permessage-deflate.js
+-@@ -14,6 +14,13 @@ const kCallback = Symbol('callback');
+- const kBuffers = Symbol('buffers');
+- const kError = Symbol('error');
+- 
+-+//
+-+// Async zlib runs on the libuv thread pool, so it waits whenever file system
+-+// calls occupy every thread. Data up to this size skips the pool: running zlib
+-+// on it takes microseconds.
+-+//
+-+const SYNC_MAX_BYTES = 1024;
+-+
+- //
+- // We limit zlib concurrency, which prevents severe memory fragmentation
+- // as documented in https://github.com/nodejs/node/issues/8871#issuecomment-250915913
+-@@ -305,6 +312,11 @@ class PerMessageDeflate {
+-    * @public
+-    */
+-   decompress(data, fin, callback) {
+-+    if (isSmall(data)) {
+-+      this._decompress(data, fin, callback);
+-+      return;
+-+    }
+-+
+-     zlibLimiter.add((done) => {
+-       this._decompress(data, fin, (err, result) => {
+-         done();
+-@@ -322,6 +334,11 @@ class PerMessageDeflate {
+-    * @public
+-    */
+-   compress(data, fin, callback) {
+-+    if (isSmall(data)) {
+-+      this._compress(data, fin, callback);
+-+      return;
+-+    }
+-+
+-     zlibLimiter.add((done) => {
+-       this._compress(data, fin, (err, result) => {
+-         done();
+-@@ -361,6 +378,26 @@ class PerMessageDeflate {
+- 
+-     this._inflate[kCallback] = callback;
+- 
+-+    if (isSmall(data)) {
+-+      const result = flushSync(
+-+        this._inflate,
+-+        fin ? Buffer.concat([data, TRAILER]) : data
+-+      );
+-+
+-+      // `inflateOnError()` calls the callback.
+-+      if (this._inflate.destroyed) return;
+-+
+-+      if (result.ended) {
+-+        this._inflate.close();
+-+        this._inflate = null;
+-+      } else if (fin && this.params[`${endpoint}_no_context_takeover`]) {
+-+        this._inflate.reset();
+-+      }
+-+
+-+      process.nextTick(callback, null, result.data);
+-+      return;
+-+    }
+-+
+-     this._inflate.write(data);
+-     if (fin) this._inflate.write(TRAILER);
+- 
+-@@ -424,6 +461,19 @@ class PerMessageDeflate {
+-       this._deflate.on('data', deflateOnData);
+-     }
+- 
+-+    if (isSmall(data)) {
+-+      let { data: result } = flushSync(this._deflate, Buffer.from(data));
+-+
+-+      if (fin) result = result.subarray(0, -4);
+-+
+-+      if (fin && this.params[`${endpoint}_no_context_takeover`]) {
+-+        this._deflate.reset();
+-+      }
+-+
+-+      process.nextTick(callback, null, result);
+-+      return;
+-+    }
+-+
+-     this._deflate[kCallback] = callback;
+- 
+-     this._deflate.write(data);
+-@@ -464,6 +514,60 @@ class PerMessageDeflate {
+- 
+- module.exports = PerMessageDeflate;
+- 
+-+/**
+-+ * Checks whether data is processed on the calling thread. Empty data is not, as
+-+ * zlib may produce no output for it.
+-+ *
+-+ * @param {(Buffer|String)} data The data
+-+ * @return {Boolean} `true` if the data skips the thread pool
+-+ * @private
+-+ */
+-+function isSmall(data) {
+-+  return data.length > 0 && data.length <= SYNC_MAX_BYTES;
+-+}
+-+
+-+/**
+-+ * Writes data to an idle zlib stream and flushes it on the calling thread. The
+-+ * stream keeps its context, so async writes can follow. `_processChunk()` is
+-+ * not used because it closes the stream.
+-+ *
+-+ * @param {(zlib.DeflateRaw|zlib.InflateRaw)} stream The zlib stream
+-+ * @param {Buffer} input The data to write
+-+ * @return {{data: Buffer, ended: Boolean}} The output, and whether the
+-+ *     compressed stream ended before the end of the input
+-+ * @private
+-+ */
+-+function flushSync(stream, input) {
+-+  const chunks = [];
+-+  let totalLength = 0;
+-+  let availIn = input.length;
+-+  let availOut;
+-+
+-+  do {
+-+    const chunk = Buffer.allocUnsafe(zlib.Z_DEFAULT_CHUNK);
+-+
+-+    stream._handle.writeSync(
+-+      zlib.Z_SYNC_FLUSH,
+-+      input,
+-+      input.length - availIn,
+-+      availIn,
+-+      chunk,
+-+      0,
+-+      chunk.length
+-+    );
+-+
+-+    // A zlib error destroys the stream, which then emits `'error'`.
+-+    if (stream.destroyed) break;
+-+
+-+    [availOut, availIn] = stream._writeState;
+-+    chunks.push(chunk.subarray(0, chunk.length - availOut));
+-+    totalLength += chunk.length - availOut;
+-+  } while (availOut === 0);
+-+
+-+  // Copied so that a queued small frame does not retain a whole chunk.
+-+  return { data: Buffer.concat(chunks, totalLength), ended: availIn > 0 };
+-+}
+-+
+- /**
+-  * The listener of the `zlib.DeflateRaw` stream `'data'` event.
+-  *
+diff --git a/patches/ws@8.23.4.patch b/patches/ws@8.23.4.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..5258e2036c1206f037c9d11eb4af7f9af2b202b4
+--- /dev/null
++++ b/patches/ws@8.23.4.patch
+@@ -0,0 +1,158 @@
++diff --git a/lib/permessage-deflate.js b/lib/permessage-deflate.js
++index cb56144..c72389d 100644
++--- a/lib/permessage-deflate.js
+++++ b/lib/permessage-deflate.js
++@@ -14,6 +14,13 @@ const kCallback = Symbol('callback');
++ const kBuffers = Symbol('buffers');
++ const windowBitsRegex = /^(?:[89]|1[0-5])$/;
++ 
+++//
+++// Async zlib runs on the libuv thread pool, so it waits whenever file system
+++// calls occupy every thread. Data up to this size skips the pool: running zlib
+++// on it takes microseconds.
+++//
+++const SYNC_MAX_BYTES = 1024;
+++
++ //
++ // We limit zlib concurrency, which prevents severe memory fragmentation
++ // as documented in https://github.com/nodejs/node/issues/8871#issuecomment-250915913
++@@ -323,6 +330,11 @@ class PerMessageDeflate {
++    * @public
++    */
++   decompress(data, fin, callback) {
+++    if (isSmall(data)) {
+++      this._decompress(data, fin, callback);
+++      return;
+++    }
+++
++     zlibLimiter.add((done) => {
++       this._decompress(data, fin, (err, result) => {
++         done();
++@@ -340,6 +352,11 @@ class PerMessageDeflate {
++    * @public
++    */
++   compress(data, fin, callback) {
+++    if (isSmall(data)) {
+++      this._compress(data, fin, callback);
+++      return;
+++    }
+++
++     zlibLimiter.add((done) => {
++       this._compress(data, fin, (err, result) => {
++         done();
++@@ -379,6 +396,34 @@ class PerMessageDeflate {
++ 
++     this._inflate[kCallback] = callback;
++ 
+++    if (isSmall(data)) {
+++      const result = flushSync(
+++        this._inflate,
+++        fin ? Buffer.concat([data, TRAILER]) : data
+++      );
+++
+++      // `inflateOnError()` calls the callback.
+++      if (this._inflate.destroyed) return;
+++
+++      if (result.ended) {
+++        this._inflate.close();
+++        this._inflate = null;
+++      } else if (fin && this.params[`${endpoint}_no_context_takeover`]) {
+++        this._inflate.reset();
+++      }
+++
+++      //
+++      // As below, a fragment that waits for the rest of its message gets memory
+++      // of its own. A view into the shared pool would keep all of the pool.
+++      //
+++      const output = fin
+++        ? result.data
+++        : bufferUtil.concatSlow([result.data], result.data.length);
+++
+++      process.nextTick(callback, null, output);
+++      return;
+++    }
+++
++     this._inflate.write(data);
++     if (fin) this._inflate.write(TRAILER);
++ 
++@@ -451,6 +496,19 @@ class PerMessageDeflate {
++       this._deflate.on('data', deflateOnData);
++     }
++ 
+++    if (isSmall(data)) {
+++      let { data: result } = flushSync(this._deflate, Buffer.from(data));
+++
+++      if (fin) result = result.subarray(0, -4);
+++
+++      if (fin && this.params[`${endpoint}_no_context_takeover`]) {
+++        this._deflate.reset();
+++      }
+++
+++      process.nextTick(callback, null, result);
+++      return;
+++    }
+++
++     this._deflate[kCallback] = callback;
++ 
++     this._deflate.write(data);
++@@ -491,6 +549,60 @@ class PerMessageDeflate {
++ 
++ module.exports = PerMessageDeflate;
++ 
+++/**
+++ * Checks whether data is processed on the calling thread. Empty data is not, as
+++ * zlib may produce no output for it.
+++ *
+++ * @param {(Buffer|String)} data The data
+++ * @return {Boolean} `true` if the data skips the thread pool
+++ * @private
+++ */
+++function isSmall(data) {
+++  return data.length > 0 && data.length <= SYNC_MAX_BYTES;
+++}
+++
+++/**
+++ * Writes data to an idle zlib stream and flushes it on the calling thread. The
+++ * stream keeps its context, so async writes can follow. `_processChunk()` is
+++ * not used because it closes the stream.
+++ *
+++ * @param {(zlib.DeflateRaw|zlib.InflateRaw)} stream The zlib stream
+++ * @param {Buffer} input The data to write
+++ * @return {{data: Buffer, ended: Boolean}} The output, and whether the
+++ *     compressed stream ended before the end of the input
+++ * @private
+++ */
+++function flushSync(stream, input) {
+++  const chunks = [];
+++  let totalLength = 0;
+++  let availIn = input.length;
+++  let availOut;
+++
+++  do {
+++    const chunk = Buffer.allocUnsafe(zlib.Z_DEFAULT_CHUNK);
+++
+++    stream._handle.writeSync(
+++      zlib.Z_SYNC_FLUSH,
+++      input,
+++      input.length - availIn,
+++      availIn,
+++      chunk,
+++      0,
+++      chunk.length
+++    );
+++
+++    // A zlib error destroys the stream, which then emits `'error'`.
+++    if (stream.destroyed) break;
+++
+++    [availOut, availIn] = stream._writeState;
+++    chunks.push(chunk.subarray(0, chunk.length - availOut));
+++    totalLength += chunk.length - availOut;
+++  } while (availOut === 0);
+++
+++  // Copied so that a queued small frame does not retain a whole chunk.
+++  return { data: Buffer.concat(chunks, totalLength), ended: availIn > 0 };
+++}
+++
++ /**
++  * The listener of the `zlib.DeflateRaw` stream `'data'` event.
++  *
+diff --git a/pnpm-workspace.yaml b/pnpm-workspace.yaml
+index f4887f0e178e5c0314f6a83b10733edd96924925..ab32b6d0e4455f05f0023f73029147c78bdd75e4 100644
+--- a/pnpm-workspace.yaml
++++ b/pnpm-workspace.yaml
+@@ -103,3 +103,3 @@ catalog:
+   vite-plus: 1.12.0
+-  ws: 8.22.0
++  ws: 8.23.4
+   yaml: ^2.9.0
+@@ -393,3 +393,3 @@ patchedDependencies:
+   # pings and other short RPC messages.
+-  ws@8.22.0: patches/ws@8.22.0.patch
++  ws@8.23.4: patches/ws@8.23.4.patch
+   # A hover trigger whose `render` switches element (a disabled button in a span, a row that becomes a

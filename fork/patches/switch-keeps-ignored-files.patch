@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Sat, 2 Jan 2027 00:01:27 -0600
+Subject: [PATCH] source-control: going to a pull request's branch keeps an
+ ignored file the branch tracks
+
+Intent: Git treats an ignored file as expendable. Going to a GitHub pull request whose branch is there already moves that branch to the newest commit, and that replaced a person's .env without a word when the commit tracks the same path. Git is now asked to refuse, as T3 Code itself asks it since its #71045 when a branch is switched and before that for a pull. Git does not honour the option in a sparse checkout or in recursed submodules: there an ignored file can still be replaced.
+
+Kind: temporary. Goes when upstream passes --no-overwrite-ignore here too.
+
+Upstream: #71045 (merged).
+
+Check: packages/source-control-github/src/server/GitHubSourceControlProvider.test.ts
+Fork-Patch: switch-keeps-ignored-files.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/packages/source-control-github/src/server/GitHubSourceControlProvider.test.ts b/packages/source-control-github/src/server/GitHubSourceControlProvider.test.ts
+index 77ee1ad3abf352cef53a412cda42e47a121344fe..457a1bf8e54b28f9b183b6d715214a95e96f9862 100644
+--- a/packages/source-control-github/src/server/GitHubSourceControlProvider.test.ts
++++ b/packages/source-control-github/src/server/GitHubSourceControlProvider.test.ts
+@@ -850,2 +850,28 @@ describe("GitHubSourceControlProvider.checkoutChangeRequest", () => {
+ 
++  it.effect("moves an existing branch without replacing an ignored file", () => {
++    const { layer, git } = harness({
++      remotes: remotesOutput(["origin", "git@github.com:acme/web.git"]),
++      localBranches: ["main", "feature"],
++      graphql: () => ({
++        pullRequest: {
++          ...node(8, "feature", "acme"),
++          isCrossRepository: false,
++          headRepository: { name: "web", nameWithOwner: "acme/web" },
++        },
++      }),
++    });
++    return Effect.gen(function* () {
++      const gh = yield* GitHubSourceControlProvider.make;
++      yield* gh.checkoutChangeRequest({ cwd: "/repo", reference: "8" });
++      const target = "refs/remotes/origin/feature";
++      assert.deepStrictEqual(git.filter(([name]) => name === "execute").at(-1)?.[1], [
++        "merge",
++        "--ff-only",
++        "--no-overwrite-ignore",
++        "--quiet",
++        target,
++      ]);
++    }).pipe(Effect.provide(layer));
++  });
++
+   it("names the local branch the way gh pr checkout does", () => {
+diff --git a/packages/source-control-github/src/server/GitHubSourceControlProvider.ts b/packages/source-control-github/src/server/GitHubSourceControlProvider.ts
+index e7298272543677b693702ecd5b6204c9c019ffd2..d595b2fe3a00fda08b7d6bc34fed761af919807f 100644
+--- a/packages/source-control-github/src/server/GitHubSourceControlProvider.ts
++++ b/packages/source-control-github/src/server/GitHubSourceControlProvider.ts
+@@ -1078,3 +1078,3 @@ export const make = Effect.gen(function* () {
+               ? ["reset", "--hard", "--quiet", target.ref]
+-              : ["merge", "--ff-only", "--quiet", target.ref],
++              : ["merge", "--ff-only", "--no-overwrite-ignore", "--quiet", target.ref],
+           );

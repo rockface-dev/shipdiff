@@ -1,0 +1,735 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 07:32:13 +0000
+Subject: [PATCH] fix: keep long runs of unclosed comments, tags and quotes
+ from freezing the app
+
+Intent: A comment on a pull request can be a long run of `<!--`, `<a` or `<details ` that never closes, and a repository's t3.json one of `\"` or `/*`. The server, the browser window or the phone app that read it stood still for seconds to minutes. Now such a text takes no longer than any other. A comment is shown as it was. A t3.json with a string that never closes is refused, also in the rare case where removing a comment used to close it.
+
+Kind: temporary. Goes when upstream no longer looks for an end from every unclosed `<!--`, `<a`, `<` and quote.
+
+Upstream: none known.
+
+Check: packages/shared/src/String.htmlComments.test.ts, packages/shared/src/schemaJson.unclosed.test.ts, apps/server/src/pullRequest/unclosedMarkup.test.ts, apps/web/src/components/pullRequest/pullRequestDetail.unclosedComments.test.ts, apps/web/src/markdown/htmlBlocks.unclosedTags.test.ts, packages/source-control-github/src/server/gitHubPullRequestJson.unclosedComments.test.ts, apps/mobile/src/lib/markdownDocument.unclosedTags.test.ts
+
+Fork-Patch: slow-unclosed-markup.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/mobile/src/lib/markdownDetails.ts b/apps/mobile/src/lib/markdownDetails.ts
+index f948b5acc5292f0fb96408f63852470553e2ae60..e405377062a54b832d4399824929a149ec478b24 100644
+--- a/apps/mobile/src/lib/markdownDetails.ts
++++ b/apps/mobile/src/lib/markdownDetails.ts
+@@ -7,2 +7,3 @@ import type { MessageResolver } from "../i18n/messages";
+ import {
++  closedTags,
+   decodeHtmlEntities,
+@@ -31,3 +32,13 @@ const ATTRIBUTE =
+ const SUMMARY = /^\s*<summary\b(?:[^>"']|"[^"]*"|'[^']*')*>([\s\S]*?)<\/summary\s*>/i;
+-const SUMMARY_INNER_TAG = /<(?:[^>"']|"[^"]*"|'[^']*')*>/g;
++const SUMMARY_INNER_TAG = /<(?:[^>"']|"[^"]*"|'[^']*')*>/y;
++
++function withoutInnerTags(summary: string): string {
++  let text = "";
++  let copied = 0;
++  for (const tag of closedTags(summary, SUMMARY_INNER_TAG)) {
++    text += summary.slice(copied, tag.index);
++    copied = tag.index + tag[0].length;
++  }
++  return text + summary.slice(copied);
++}
+ 
+@@ -103,3 +114,3 @@ export function splitMarkdownDetails(
+       ? decodeHtmlEntities(
+-          markdownHtmlContent(summary[1]!, { scriptsOnly: true }).replace(SUMMARY_INNER_TAG, ""),
++          withoutInnerTags(markdownHtmlContent(summary[1]!, { scriptsOnly: true })),
+         ).trim()
+diff --git a/apps/mobile/src/lib/markdownDocument.ts b/apps/mobile/src/lib/markdownDocument.ts
+index e09fd721831c9cc8307b6f6d0f35f4bd1be8001e..a16acd41c84f26766a05852e210cbb2321ec0f47 100644
+--- a/apps/mobile/src/lib/markdownDocument.ts
++++ b/apps/mobile/src/lib/markdownDocument.ts
+@@ -129,6 +129,41 @@ export function decodeHtmlEntities(value: string): string {
+ 
+-const HTML_TAG = /<!--[\s\S]*?-->|<\/?[a-z](?:[^>"']|"[^"]*"|'[^']*')*>/gi;
++const HTML_TAG = /<!--[\s\S]*?-->|<\/?[a-z](?:[^>"']|"[^"]*"|'[^']*')*>/iy;
++
++/**
++ * Matches of the sticky `pattern`, tried only where a `>` outside quotes closes the tag, or a `-->`
++ * the comment. Each unclosed `<` would read the rest of the text, which is quadratic for a run of them.
++ */
++export function closedTags(content: string, pattern: RegExp, comments = false): RegExpExecArray[] {
++  const starts: number[] = [];
++  const lastCommentEnd = content.lastIndexOf("-->");
++  // Read from the end: does a `>` close a tag that is here outside quotes, or inside either kind?
++  let outside = false;
++  let inDouble = false;
++  let inSingle = false;
++  for (let index = content.length - 1; index >= 0; index -= 1) {
++    const character = content[index];
++    if (character === ">") outside = true;
++    else if (character === '"') [outside, inDouble] = [inDouble, outside];
++    else if (character === "'") [outside, inSingle] = [inSingle, outside];
++    else if (character === "<") {
++      const comment = comments && content.startsWith("<!--", index);
++      if (comment ? index + 4 <= lastCommentEnd : outside) starts.push(index);
++    }
++  }
++  const tags: RegExpExecArray[] = [];
++  let end = 0;
++  for (const start of starts.reverse()) {
++    if (start < end) continue;
++    pattern.lastIndex = start;
++    const tag = pattern.exec(content);
++    if (!tag) continue;
++    tags.push(tag);
++    end = start + tag[0].length;
++  }
++  return tags;
++}
+ 
+ function attribute(tag: string, name: string): string | null {
+-  const attributes = /([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g;
++  // A name is tried from its first character only, or a long one without a `=` would be quadratic.
++  const attributes = /(?<![\w:-])([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g;
+   for (const match of tag.matchAll(attributes)) {
+@@ -159,11 +194,11 @@ type AnchorState = TagReplacements & { open: number; lineEnd?: boolean };
+ 
+-// Code spans keep their text; an odd trailing backslash would escape the closing "]".
++// Code spans keep their text; an odd trailing backslash would escape the closing "]". The bound and
++// the lookbehind keep a long run of backticks or backslashes from being tried from each of them.
+ function escapeLinkLabel(text: string): string {
+-  return text
+-    .replace(/(`+)[\s\S]*?\1|\\*[[\]]/g, (match) =>
+-      match.startsWith("`") || match.length % 2 === 0
+-        ? match
+-        : `${match.slice(0, -1)}\\${match.slice(-1)}`,
+-    )
+-    .replace(/\\+$/, (slashes) => (slashes.length % 2 ? `${slashes}\\` : slashes));
++  const label = text.replace(/(`{1,100})[\s\S]*?\1|(?<!\\)\\*[[\]]/g, (match) =>
++    match.startsWith("`") || match.length % 2 === 0
++      ? match
++      : `${match.slice(0, -1)}\\${match.slice(-1)}`,
++  );
++  return isEscaped(label, label.length) ? `${label}\\` : label;
+ }
+@@ -287,4 +322,17 @@ export function markdownHtmlTags(content: string): RegExpExecArray[] {
+   const codeRanges: Array<{ start: number; end: number }> = [];
+-  const tags = [...content.matchAll(HTML_TAG)];
++  const tags = closedTags(content, HTML_TAG, true);
+   const delimiters = [...content.matchAll(/`+|~{3,}/g)];
++  // Where a span of each width can close, nearest last, and the next fence, which cuts a span off.
++  // Going through all later delimiters from every span that never closes would be quadratic.
++  const closers = new Map<string, number[]>();
++  const nextFence: number[] = [];
++  for (let index = delimiters.length - 1; index >= 0; index -= 1) {
++    const delimiter = delimiters[index]!;
++    const same = closers.get(delimiter[0]);
++    if (same) same.push(index);
++    else closers.set(delimiter[0], [index]);
++    nextFence[index] = isFenceOpening(content, delimiter)
++      ? index
++      : (nextFence[index + 1] ?? delimiters.length);
++  }
+   let tagIndex = 0;
+@@ -301,3 +349,3 @@ export function markdownHtmlTags(content: string): RegExpExecArray[] {
+     if (tags[tagIndex] && opening.index >= tags[tagIndex]!.index) continue;
+-    const fenced = isFenceOpening(content, opening);
++    const fenced = nextFence[index] === index;
+     if (opening[0][0] === "~" && !fenced) continue;
+@@ -308,10 +356,11 @@ export function markdownHtmlTags(content: string): RegExpExecArray[] {
+     let closingIndex = -1;
+-    for (let candidate = index + 1; candidate < delimiters.length; candidate += 1) {
++    if (!fenced) {
++      const same = closers.get(opener) ?? [];
++      while (same.length > 0 && same.at(-1)! <= index) same.pop();
++      const closer = same.at(-1);
++      if (closer !== undefined && closer < nextFence[index + 1]!) closingIndex = closer;
++    }
++    for (let candidate = index + 1; fenced && candidate < delimiters.length; candidate += 1) {
+       const closing = delimiters[candidate]!;
+-      if (!fenced && isFenceOpening(content, closing)) break;
+-      if (!fenced && closing[0] === opener) {
+-        closingIndex = candidate;
+-        break;
+-      }
+-      if (!fenced || closing[0][0] !== opener[0] || closing[0].length < opener.length) continue;
++      if (closing[0][0] !== opener[0] || closing[0].length < opener.length) continue;
+       REST_OF_LINE_BLANK.lastIndex = closing.index + closing[0].length;
+diff --git a/apps/mobile/src/lib/markdownDocument.unclosedTags.test.ts b/apps/mobile/src/lib/markdownDocument.unclosedTags.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..b07811669f706780326ea07df4dc60a0b8ce550e
+--- /dev/null
++++ b/apps/mobile/src/lib/markdownDocument.unclosedTags.test.ts
+@@ -0,0 +1,47 @@
++import { describe, expect, it } from "vite-plus/test";
++
++import { splitMarkdownDetails } from "./markdownDetails";
++import { markdownHtmlContent, markdownHtmlTags } from "./markdownDocument";
++
++const found = (content: string) => markdownHtmlTags(content).map((tag) => tag[0]);
++
++describe("markdownHtmlTags", () => {
++  it("finds a tag after one that never closes", () => {
++    expect(found(`<a "<b>x</b>`)).toEqual(["<b>", "</b>"]);
++    expect(found(`<a title="1 > 0" rel='"'>x</a>`)).toEqual([`<a title="1 > 0" rel='"'>`, "</a>"]);
++    expect(found(`<!-- " --><i>x<!-- <u>`)).toEqual([`<!-- " -->`, "<i>", "<u>"]);
++  });
++
++  // Long enough that reading on from every opener would not finish.
++  it.each([
++    ["tags", "<a".repeat(500_000)],
++    ["tags before a quoted closer", `${"<a ".repeat(300_000)}">"`],
++    ["comments", "<!--".repeat(500_000)],
++    ["code spans", `<details>\n${"\\`` ".repeat(500_000)}`],
++  ])("skips a long run of unclosed %s", (_name, content) => {
++    expect(found(content)).toEqual(content.startsWith("<details>") ? ["<details>"] : []);
++  });
++});
++
++// Long enough that trying again from every character of the run would not finish.
++describe("long runs inside a tag or its label", () => {
++  it("reads past a long word in a tag", () => {
++    expect(markdownHtmlContent(`<img ${"a".repeat(500_000)} src="b.png">`)).toBe("![](<b.png>)");
++  });
++
++  it.each([
++    ["backslashes", "\\"],
++    ["backticks", "`"],
++  ])("keeps %s in a link's label", (_name, character) => {
++    const label = character.repeat(500_000);
++    expect(markdownHtmlContent(`<a href="https://example.com">${label}</a>`)).toBe(
++      `[${label}](<https://example.com>)`,
++    );
++  });
++
++  it("keeps unclosed tags in the summary of a fold", () => {
++    const summary = "<".repeat(500_000);
++    const markdown = `<details><summary>${summary}</summary>\n\nBody\n\n</details>`;
++    expect(splitMarkdownDetails(markdown)).toMatchObject([{ kind: "details", summary }]);
++  });
++});
+diff --git a/apps/server/src/mcp/toolkits/pullRequests/shortenStatusComment.ts b/apps/server/src/mcp/toolkits/pullRequests/shortenStatusComment.ts
+index dddf3a8cb4691fb15be8ec320344b9c3e941ffc2..fc4248b100f7b96af78b51695191af65933303c0 100644
+--- a/apps/server/src/mcp/toolkits/pullRequests/shortenStatusComment.ts
++++ b/apps/server/src/mcp/toolkits/pullRequests/shortenStatusComment.ts
+@@ -1,5 +1,14 @@
++import { replaceHtmlComments } from "@t3tools/shared/String";
++
+ // Code comes first so that markup quoted in it stays text. A quoted attribute can hold `<` and `>`;
+-// the plain `<details` form after it is for a tag with an unclosed quote.
++// the plain `<details` form after it is for a tag with an unclosed quote, or one that never ends.
++// Only a comment's start is matched: a search for its end from every unclosed one would be quadratic.
+ const MARKUP =
+-  /```[\s\S]*?```|`[^`\n]*`|(<!--[\s\S]*?-->)|(<details\b(?:[^<>"']|(?:"[^"\n]*"|'[^'\n]*')(?=[\s/>]))*>|<details\b[^>]*>)|(<\/details\s*>)/gi;
++  /```[\s\S]*?```|`[^`\n]*`|(<!--)|(<details\b(?:[^<>"']|(?:"[^"\n]*"|'[^'\n]*')(?=[\s/>]))*>|<details\b[^>]*(?:>|$))|(<\/details\s*>)/gi;
++
++// Where the first `<summary` finds no closing tag, no later one does.
++const summaryContent = (details: string) =>
++  /^<summary\b[^>]*>([\s\S]*?)<\/summary\s*>/i.exec(
++    details.slice(details.search(/<summary\b/i)),
++  )?.[1] ?? "";
+ 
+@@ -18,9 +27,7 @@ const altOf = (attributes: string) => {
+ const summaryOf = (details: string) =>
+-  /<summary\b[^>]*>([\s\S]*?)<\/summary\s*>/i
+-    .exec(details)?.[1]
+-    ?.replace(/<!--[\s\S]*?-->/g, " ")
++  replaceHtmlComments(summaryContent(details), " ")
+     // An icon's alt text can be the only thing that says "failed".
+     .replace(IMAGE, (_, attributes: string) => ` ${altOf(attributes)} `)
+-    .replace(/<[^>]*>|&nbsp;/g, " ")
+-    .replace(/\s+/g, " ")
++    .replace(/<[^>]*>?/g, (tag) => (tag.endsWith(">") ? " " : tag))
++    .replace(/(?:\s|&nbsp;)+/g, " ")
+     .trim() || "Details";
+@@ -39,6 +46,14 @@ export function shortenStatusComment(body: string): string {
+   let opened = 0;
+-  for (const match of body.matchAll(MARKUP)) {
++  const markup = new RegExp(MARKUP);
++  const lastCommentEnd = body.lastIndexOf("-->");
++  for (let match = markup.exec(body); match !== null; match = markup.exec(body)) {
+     const [text, comment, open, close] = match;
+-    const end = match.index + text.length;
++    let end = match.index + text.length;
++    if (comment !== undefined) {
++      if (end > lastCommentEnd) continue;
++      end = markup.lastIndex = body.indexOf("-->", end) + 3;
++    }
+     if (open !== undefined) {
++      // Without a `>` after it, nothing below can follow either.
++      if (!open.endsWith(">")) break;
+       // `<details open>` is in the first view; collapsed blocks inside it are not.
+diff --git a/apps/server/src/orchestration-v2/pullRequestWatch.ts b/apps/server/src/orchestration-v2/pullRequestWatch.ts
+index 3ef170db94998c6fa237ca7435fc63ab51ff7b0a..9287809577cb8a76ca5c42696628719604f71c51 100644
+--- a/apps/server/src/orchestration-v2/pullRequestWatch.ts
++++ b/apps/server/src/orchestration-v2/pullRequestWatch.ts
+@@ -1,2 +1,3 @@
+ import { graphemePrefix } from "@t3tools/shared/graphemes";
++import { replaceHtmlComments } from "@t3tools/shared/String";
+ import type {
+@@ -657,5 +658,3 @@ function withoutMarkup(body: string): string {
+ function snippet(body: string): string {
+-  const text = withoutMarkup(body.replaceAll(/<!--[\s\S]*?-->/g, " "))
+-    .replaceAll(/\s+/g, " ")
+-    .trim();
++  const text = withoutMarkup(replaceHtmlComments(body, " ")).replaceAll(/\s+/g, " ").trim();
+   if (text.length <= SNIPPET_LENGTH) return text;
+diff --git a/apps/server/src/pullRequest/pullRequestReviewGuideInput.ts b/apps/server/src/pullRequest/pullRequestReviewGuideInput.ts
+index c997cb661d9f9673ea40ac9ef5262594895b6441..480b722ca37bd381315cef67ca1d6f8d845e5031 100644
+--- a/apps/server/src/pullRequest/pullRequestReviewGuideInput.ts
++++ b/apps/server/src/pullRequest/pullRequestReviewGuideInput.ts
+@@ -7,2 +7,3 @@ import type { ReviewGuideGenerationInput } from "@t3tools/provider-core/server/t
+ import { graphemePrefix } from "@t3tools/shared/graphemes";
++import { replaceHtmlComments } from "@t3tools/shared/String";
+ 
+@@ -11,6 +12,3 @@ const SETTLED_REMARK_CHARS = 200;
+ function oneLine(text: string): string {
+-  const flat = text
+-    .replace(/<!--[\s\S]*?-->/g, "")
+-    .replace(/\s+/g, " ")
+-    .trim();
++  const flat = replaceHtmlComments(text, "").replace(/\s+/g, " ").trim();
+   return flat.length <= SETTLED_REMARK_CHARS
+diff --git a/apps/server/src/pullRequest/unclosedMarkup.test.ts b/apps/server/src/pullRequest/unclosedMarkup.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..39fe6a111a3fe6d4d7f74c58e9e12e1e7b8f73ab
+--- /dev/null
++++ b/apps/server/src/pullRequest/unclosedMarkup.test.ts
+@@ -0,0 +1,97 @@
++import type {
++  PullRequestActivity,
++  PullRequestComment,
++  PullRequestDetail,
++} from "@t3tools/contracts/pullRequest";
++import { assert, describe, it } from "@effect/vitest";
++
++import { shortenStatusComment } from "../mcp/toolkits/pullRequests/shortenStatusComment.ts";
++import { pullRequestWatchMessage } from "../orchestration-v2/pullRequestWatch.ts";
++import { reviewGuideInputFromPullRequest } from "./pullRequestReviewGuideInput.ts";
++
++// Anyone who may comment can write these. Each is long enough that looking for an end from every
++// opener would not finish.
++const unclosedComments = "<!--".repeat(500_000);
++
++const remark: PullRequestComment = {
++  id: "remark",
++  kind: "issue-comment",
++  author: { login: "reviewer", name: null, avatarUrl: null },
++  body: unclosedComments,
++  createdAt: "2026-10-02T12:06:00Z",
++  url: null,
++  path: null,
++  reviewState: null,
++};
++
++describe("long runs of unclosed markup in a pull request", () => {
++  it("are quoted when a watched pull request gets a comment", () => {
++    const { text } = pullRequestWatchMessage({
++      number: 1,
++      url: "https://github.com/o/r/pull/1",
++      baseBranch: "main",
++      headSha: null,
++      report: {
++        changes: [{ kind: "remarks", remarks: [remark] }],
++        currentFailures: [],
++        next: {
++          startedAt: remark.createdAt,
++          headSha: null,
++          failedChecks: [],
++          passed: false,
++          passedChecks: [],
++          remarksThrough: remark.createdAt,
++          remarkIds: [],
++          conflicting: false,
++          wakes: 0,
++        },
++        exhausted: false,
++      },
++    });
++    assert.include(text, '"<!--<!--');
++  });
++
++  it("are quoted in the settled threads of a review guide", () => {
++    const { settledReview } = reviewGuideInputFromPullRequest(
++      { number: 1, title: "Title", body: "", baseBranch: "main" } as PullRequestDetail,
++      {
++        comments: [],
++        commentCount: 0,
++        commentsTruncated: false,
++        reviewThreads: [
++          {
++            id: "thread",
++            path: "a.ts",
++            line: 1,
++            side: "right",
++            isResolved: true,
++            isOutdated: false,
++            comments: [{ ...remark, author: null }],
++          },
++        ],
++        commits: [],
++      } satisfies PullRequestActivity,
++      "base",
++    );
++    assert.isTrue(settledReview?.startsWith("- a.ts (resolved, ghost): <!--<!--"));
++  });
++
++  it.each([
++    ["comments", unclosedComments],
++    ["details", "<details ".repeat(250_000)],
++  ])("stay in a status comment: %s", (_name, body) => {
++    assert.strictEqual(shortenStatusComment(body), body);
++  });
++
++  it.each([
++    ["summaries", "<summary>".repeat(500_000), "[Details: "],
++    ["tags", `<summary>${"<".repeat(500_000)}</summary>`, "[<<<"],
++    ["images", `<summary>${"<img ".repeat(200_000)}</summary>`, "[<img <img"],
++    ["images with alt text", `<summary>${'<img alt="" '.repeat(20_000)}</summary>`, "[<img alt"],
++  ])("do not hold up a collapsed block's summary: %s", (_name, summary, start) => {
++    const short = shortenStatusComment(
++      `<details>${summary}${"x".repeat(1_000)}</details> <!-- end -->`,
++    );
++    assert.isTrue(short.startsWith(start));
++  });
++});
+diff --git a/apps/web/src/components/pullRequest/pullRequestDetail.logic.ts b/apps/web/src/components/pullRequest/pullRequestDetail.logic.ts
+index 738c31e840bf490ff193e96a15576f926e35e916..ef9dcd9a344decaa6dbde7486ac593dbe3d2f8a6 100644
+--- a/apps/web/src/components/pullRequest/pullRequestDetail.logic.ts
++++ b/apps/web/src/components/pullRequest/pullRequestDetail.logic.ts
+@@ -11,3 +11,3 @@ import { GITHUB_ALERT_MARKER } from "@t3tools/shared/markdownGithubAlerts";
+ import { scriptNumber } from "@t3tools/shared/scriptNumber";
+-import { graphemeCutIndex, trimCutPrefix } from "@t3tools/shared/String";
++import { graphemeCutIndex, replaceHtmlComments, trimCutPrefix } from "@t3tools/shared/String";
+ import { expandGithubEmojiAliases } from "@t3tools/client-runtime/pull-request-markdown";
+@@ -535,3 +535,3 @@ export function trimCommentBody(body: string): string {
+ export function visibleBody(body: string): string | null {
+-  return body.replace(/<!--[\s\S]*?-->/gu, "").trim().length === 0 ? null : trimCommentBody(body);
++  return replaceHtmlComments(body, "").trim().length === 0 ? null : trimCommentBody(body);
+ }
+diff --git a/apps/web/src/components/pullRequest/pullRequestDetail.unclosedComments.test.ts b/apps/web/src/components/pullRequest/pullRequestDetail.unclosedComments.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..2deb6e78857850a0dbc16cb369c81a01084b8f7a
+--- /dev/null
++++ b/apps/web/src/components/pullRequest/pullRequestDetail.unclosedComments.test.ts
+@@ -0,0 +1,10 @@
++import { expect, it } from "vite-plus/test";
++
++import { visibleBody } from "./pullRequestDetail.logic";
++
++// Long enough that looking for an end from every `<!--` would not finish.
++it("shows a long run of unclosed HTML comments as text", () => {
++  const unclosed = "<!--".repeat(500_000);
++  expect(visibleBody(unclosed)).toBe(unclosed);
++  expect(visibleBody("<!-- marker -->\n")).toBeNull();
++});
+diff --git a/apps/web/src/markdown/htmlBlocks.ts b/apps/web/src/markdown/htmlBlocks.ts
+index 9c4fa9b9d8402ef71c8dedd9c9a542d82efe0003..b179ea5915c3409403cbd47ea1f2ad46f1885138 100644
+--- a/apps/web/src/markdown/htmlBlocks.ts
++++ b/apps/web/src/markdown/htmlBlocks.ts
+@@ -9,4 +9,59 @@ export const VOID = new Set(
+ // or quote that does not end the tag (`<img src="a" / >`) separates attributes like a space.
+-export const TAG =
+-  /<(\/?)([a-zA-Z][\w:-]*)((?:(?:(?:[\t\n\f\r ]|(?<=[\t\n\f\r "'])\/(?!>))+|(?<=["']))[^\t\n\f\r "'>/=]+(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"[^"]*"|'[^']*'|[^\t\n\f\r "'<>`]+))?)*)(?:[\t\n\f\r ]|(?<=[\t\n\f\r "'])\/(?!>))*(\/?)>|<!--(?:-?>|[\s\S]*?-->)|<![^>]*>|<\?[\s\S]*?\?>/g;
++const ATTRIBUTE =
++  /(?:(?:[\t\n\f\r ]|(?<=[\t\n\f\r "'])\/(?!>))+|(?<=["']))[^\t\n\f\r "'>/=]+(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"[^"]*"|'[^']*'|[^\t\n\f\r "'<>`]+))?/;
++const TAG_END = /(?:[\t\n\f\r ]|(?<=[\t\n\f\r "'])\/(?!>))*(\/?)>/;
++const TAG = new RegExp(
++  `<(\\/?)([a-zA-Z][\\w:-]*)((?:${ATTRIBUTE.source})*)${TAG_END.source}|<!--(?:-?>|[\\s\\S]*?-->)|<![^>]*>|<\\?[\\s\\S]*?\\?>`,
++  "y",
++);
++const TAG_NAME = /<\/?[a-zA-Z][\w:-]*/y;
++const ATTRIBUTE_OR_END = new RegExp(`${ATTRIBUTE.source}|(?:${TAG_END.source})`, "y");
++const DECLARATION = /<![^>]*>/y;
++
++/**
++ * Reads the tag, comment or declaration at a `<`; ask from front to back. A `<` that nothing closes
++ * would read the rest of the HTML, which is quadratic for a run of them, so what led to no end
++ * once is not read again.
++ */
++export function tagReader(html: string): (at: number) => RegExpExecArray | null {
++  const tag = new RegExp(TAG);
++  // Looked up once: a search from every `<` for one far `>` is quadratic too.
++  const lastEnd = html.lastIndexOf(">");
++  let noCommentEnd = false;
++  let noInstructionEnd = false;
++  // Where the attributes of unclosed tags begin and end: from there, no other tag closes either.
++  const unclosed = new Set<number>();
++  const closes = (at: number) => {
++    TAG_NAME.lastIndex = at;
++    if (!TAG_NAME.test(html)) return false;
++    const read: number[] = [];
++    for (let next = TAG_NAME.lastIndex; !unclosed.has(next); next = ATTRIBUTE_OR_END.lastIndex) {
++      read.push(next);
++      ATTRIBUTE_OR_END.lastIndex = next;
++      const match = ATTRIBUTE_OR_END.exec(html);
++      if (match?.[1] !== undefined) return true;
++      if (!match) break;
++    }
++    for (const position of read) unclosed.add(position);
++    return false;
++  };
++  return (at) => {
++    if (at > lastEnd) return null;
++    const next = html[at + 1];
++    if (next === "?") {
++      noInstructionEnd ||= html.indexOf("?>", at + 2) < 0;
++      if (noInstructionEnd) return null;
++    } else if (next === "!") {
++      noCommentEnd ||= html.startsWith("--", at + 2) && html.indexOf("-->", at + 4) < 0;
++      if (noCommentEnd) {
++        DECLARATION.lastIndex = at;
++        return DECLARATION.exec(html);
++      }
++    } else if (unclosed.size > 0 && !closes(at)) return null;
++    tag.lastIndex = at;
++    const match = tag.exec(html);
++    if (!match) closes(at);
++    return match;
++  };
++}
+ 
+@@ -90,3 +145,3 @@ export function htmlBlocks(
+   const blocks: HtmlBlock[] = [];
+-  const tag = new RegExp(TAG.source, "y");
++  const tagAt = tagReader(html);
+   const open: string[] = [];
+@@ -111,4 +166,3 @@ export function htmlBlocks(
+     } else {
+-      tag.lastIndex = at;
+-      const match = tag.exec(html);
++      const match = tagAt(at);
+       if (!match) {
+@@ -118,3 +172,3 @@ export function htmlBlocks(
+       }
+-      last = tag.lastIndex;
++      last = at + match[0].length;
+       const tagName = match[2]?.toLowerCase();
+diff --git a/apps/web/src/markdown/htmlBlocks.unclosedTags.test.ts b/apps/web/src/markdown/htmlBlocks.unclosedTags.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..f2d136f4023216bca420028c50fcc177a754af17
+--- /dev/null
++++ b/apps/web/src/markdown/htmlBlocks.unclosedTags.test.ts
+@@ -0,0 +1,55 @@
++import { expect, it } from "vite-plus/test";
++
++import { tagReader } from "./htmlBlocks";
++import { markdownHtmlComments, wordsHast } from "./wordsHast";
++
++function tags(html: string) {
++  const tagAt = tagReader(html);
++  const found: string[] = [];
++  for (let at = html.indexOf("<"); at >= 0;) {
++    const tag = tagAt(at)?.[0];
++    if (tag !== undefined) found.push(tag);
++    at = html.indexOf("<", at + (tag?.length ?? 1));
++  }
++  return found;
++}
++
++it("reads the tags after and inside one that never closes", () => {
++  expect(tags(`<a =<b><i x='1>0'/>`)).toEqual(["<b>", "<i x='1>0'/>"]);
++  expect(tags(`<a x="<b>" "<i>`)).toEqual(["<b>", "<i>"]);
++  expect(tags("<!-- a --><!-- <b><?c <!d>")).toEqual(["<!-- a -->", "<!-- <b>", "<!d>"]);
++  expect(tags("<a x <b y = <i>")).toEqual(["<i>"]);
++});
++
++it("reads a long run of `<` before one `>`", () => {
++  expect(tags(`${"<".repeat(3_000_000)}>`)).toEqual([]);
++});
++
++it("finds a long run of unclosed comments", () => {
++  const unclosed = "<!--".repeat(300_000);
++  const comments = markdownHtmlComments(`<!-- a -->\n\n${unclosed}`);
++  expect(comments.slice(0, 2)).toEqual([
++    { start: 0, end: 10 },
++    { start: 12, end: 12 + unclosed.length },
++  ]);
++});
++
++// Anyone who may comment can write these. Each is long enough that reading on from every opener
++// would not finish.
++it.each([
++  ["tags", `<!-- ${"<a ".repeat(300_000)}`],
++  ["tags before a quote", `<!-- ${"<a ".repeat(300_000)}"`],
++  ["tags with a value", `<!-- ${'<a x="" '.repeat(100_000)}"`],
++  ["blocks", `${"<details ".repeat(100_000)}"`],
++  ["comments", "<!--".repeat(300_000)],
++  ["instructions", `<!-- ${"<?".repeat(500_000)}`],
++])("renders a long run of unclosed %s", (_name, markdown) => {
++  const root = wordsHast(`${markdown}\n\na`, {
++    math: false,
++    breaks: true,
++    escapeHtml: false,
++    insights: false,
++    extensions: {},
++  });
++  expect(root.type).toBe("root");
++});
+diff --git a/apps/web/src/markdown/wordsHast.ts b/apps/web/src/markdown/wordsHast.ts
+index 04214792a60469543764061bb98f4564b4375568..ec7774a98f8c618e58145df9eed40c9aeeb35de9 100644
+--- a/apps/web/src/markdown/wordsHast.ts
++++ b/apps/web/src/markdown/wordsHast.ts
+@@ -42,3 +42,10 @@ import {
+ import { THREAD_FIND_BLOCK_TAGS } from "@t3tools/shared/threadFindBlockTags";
+-import { CLOSES_PARAGRAPH, hastSize, type HtmlBlock, htmlBlocks, TAG, VOID } from "./htmlBlocks";
++import {
++  CLOSES_PARAGRAPH,
++  hastSize,
++  type HtmlBlock,
++  htmlBlocks,
++  tagReader,
++  VOID,
++} from "./htmlBlocks";
+ 
+@@ -282,6 +289,7 @@ function tokenize(
+   };
+-  const tags = new RegExp(TAG);
+-  tags.lastIndex = last;
++  const tagAt = tagReader(html);
+   let isWholeBlock = false;
+-  for (const match of html.matchAll(tags)) {
++  for (let at = html.indexOf("<", last); at >= 0; at = html.indexOf("<", Math.max(at + 1, last))) {
++    const match = tagAt(at);
++    if (!match) continue;
+     if (blockAt !== undefined && stack.length === 1 && root.children.length > 0) {
+@@ -2395,5 +2403,7 @@ export function markdownHtmlComments(markdown: string): Array<{ start: number; e
+   const html = decoder.decode(renderToHtml(marked + markdown.slice(from), { windowsPaths: true }));
++  let close = 0;
+   return [...html.matchAll(/<!--\uE000(\d+)\uE001/g)].map((match) => {
+     const start = openers[Number(match[1])]!;
+-    const close = markdown.indexOf("-->", start + 4);
++    // Where one comment has no end, no later one does.
++    if (close >= 0) close = markdown.indexOf("-->", start + 4);
+     return { start, end: close < 0 ? markdown.length : close + 3 };
+diff --git a/packages/shared/src/String.htmlComments.test.ts b/packages/shared/src/String.htmlComments.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..3c8ce0dfae35df1f4d236e5d95b50c8cb1466a73
+--- /dev/null
++++ b/packages/shared/src/String.htmlComments.test.ts
+@@ -0,0 +1,17 @@
++import { expect, it } from "vite-plus/test";
++
++import { replaceHtmlComments } from "./String.ts";
++
++it("replaces closed comments and keeps an unclosed one as text", () => {
++  expect(replaceHtmlComments("a<!-- x\ny -->b<!---->c", " ")).toBe("a b c");
++  expect(replaceHtmlComments("<!-- a <!-- b --> c -->", "")).toBe(" c -->");
++  expect(replaceHtmlComments("a<!-- b --><!-- c", "")).toBe("a<!-- c");
++  // `<!-->` does not close itself here.
++  expect(replaceHtmlComments("a<!-->b", "")).toBe("a<!-->b");
++});
++
++// Long enough that looking for an end from every `<!--` would not finish.
++it("leaves a long run of unclosed comments as it is", () => {
++  const unclosed = "<!--".repeat(500_000);
++  expect(replaceHtmlComments(unclosed, "")).toBe(unclosed);
++});
+diff --git a/packages/shared/src/String.ts b/packages/shared/src/String.ts
+index 33588e869bc5846017b5d492e27d9779e94657e2..60ab08f1c015b5251c3b65a1e5cc868eb43a7f45 100644
+--- a/packages/shared/src/String.ts
++++ b/packages/shared/src/String.ts
+@@ -176 +176,17 @@ export function normalizeThreadSearchQuery(query: string): string {
+ }
++
++/**
++ * Replaces each closed HTML comment; an unclosed `<!--` stays text. A `/<!--[\s\S]*?-->/g` replace
++ * would read the rest of the text again from every unclosed one.
++ */
++export function replaceHtmlComments(text: string, replacement: string): string {
++  let result = "";
++  let copied = 0;
++  for (let start = text.indexOf("<!--"); start >= 0; start = text.indexOf("<!--", copied)) {
++    const close = text.indexOf("-->", start + 4);
++    if (close < 0) break;
++    result += text.slice(copied, start) + replacement;
++    copied = close + 3;
++  }
++  return result + text.slice(copied);
++}
+diff --git a/packages/shared/src/schemaJson.ts b/packages/shared/src/schemaJson.ts
+index e7559349eeca60b3a40a1f27582c27ad45b804ee..63bd1505bdbb265e3c339999cd962998cb56e135 100644
+--- a/packages/shared/src/schemaJson.ts
++++ b/packages/shared/src/schemaJson.ts
+@@ -25,5 +25,7 @@ const parseLenientJsonGetter = SchemaGetter.transformEffect((input: string) => {
+   // Match comments together so URLs stay inside blocks; whitespace keeps adjacent tokens apart.
++  // JSON.parse rejects an unclosed string or block comment, so each is kept whole, as one match:
++  // looking for an end again from every quote or `/*` inside it would be quadratic.
+   let stripped = withoutBom.replace(
+-    /("(?:[^"\\]|\\.)*")|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g,
+-    (match, stringLiteral: string | undefined) => (stringLiteral ? match : " "),
++    /("(?:[^"\\]|\\.)*"?|\/\*(?![\s\S]*?\*\/)[\s\S]*)|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g,
++    (match, kept: string | undefined) => (kept ? match : " "),
+   );
+@@ -32,3 +34,3 @@ const parseLenientJsonGetter = SchemaGetter.transformEffect((input: string) => {
+   stripped = stripped.replace(
+-    /("(?:[^"\\]|\\.)*")|([[{]\s*,)|,(\s*[}\]])/g,
++    /("(?:[^"\\]|\\.)*"?)|([[{]\s*,)|,(\s*[}\]])/g,
+     (
+diff --git a/packages/shared/src/schemaJson.unclosed.test.ts b/packages/shared/src/schemaJson.unclosed.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..edb9b04fdb4dd110aad020418b4f4beaabfacfda
+--- /dev/null
++++ b/packages/shared/src/schemaJson.unclosed.test.ts
+@@ -0,0 +1,23 @@
++import * as Exit from "effect/Exit";
++import { describe, expect, it } from "vite-plus/test";
++
++import { decodeLenientUnknown } from "./schemaJson.ts";
++import { parseT3ProjectFile } from "./t3ProjectFile.ts";
++
++describe("fromLenientJson", () => {
++  it.each(['{"a": "b}', '{"a": 1} /* b', '{"a": 1} /*/', '["a\\\n", "b"]'])(
++    "rejects %j, where a string or comment never closes",
++    (text) => {
++      expect(Exit.isFailure(decodeLenientUnknown(text))).toBe(true);
++    },
++  );
++
++  // A repository's own t3.json can hold these. Each is long enough that looking for an end from
++  // every quote or `/*` would not finish.
++  it.each([
++    ["escaped quotes", '\\"'.repeat(1_000_000)],
++    ["block comments", "/* ".repeat(1_000_000)],
++  ])("rejects a project file with a long run of unclosed %s", (_name, text) => {
++    expect(parseT3ProjectFile(text)).toBeNull();
++  });
++});
+diff --git a/packages/source-control-github/src/server/gitHubPullRequestJson.ts b/packages/source-control-github/src/server/gitHubPullRequestJson.ts
+index af16446be1288e4e53a0d1d01a825003e09761cd..5ff1a0b3735dc87ad1cca15fa8f506de3b300cc0 100644
+--- a/packages/source-control-github/src/server/gitHubPullRequestJson.ts
++++ b/packages/source-control-github/src/server/gitHubPullRequestJson.ts
+@@ -41,2 +41,3 @@ import { quoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
+ import { decodeJsonResult } from "@t3tools/shared/schemaJson";
++import { replaceHtmlComments } from "@t3tools/shared/String";
+ import {
+@@ -1941,3 +1942,3 @@ export function reviewBody(comment: PullRequestComment, dismissals: ReadonlyMap<
+     comment.reviewState?.toUpperCase() === "DISMISSED" &&
+-    comment.body.replace(/<!--[\s\S]*?-->/g, "").trim().length === 0
++    replaceHtmlComments(comment.body, "").trim().length === 0
+     ? (dismissals.get(comment.id) ?? comment.body)
+diff --git a/packages/source-control-github/src/server/gitHubPullRequestJson.unclosedComments.test.ts b/packages/source-control-github/src/server/gitHubPullRequestJson.unclosedComments.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..4942cc6ac4eeb13bc9f0d502fbdd590e6faec158
+--- /dev/null
++++ b/packages/source-control-github/src/server/gitHubPullRequestJson.unclosedComments.test.ts
+@@ -0,0 +1,20 @@
++import { expect, it } from "vite-plus/test";
++
++import { reviewBody } from "./gitHubPullRequestJson.ts";
++
++// Long enough that looking for an end from every `<!--` would not finish.
++it("keeps a dismissed review that is a long run of unclosed HTML comments", () => {
++  const review = {
++    id: "review",
++    kind: "review" as const,
++    author: null,
++    createdAt: "2026-10-02T12:06:00Z",
++    url: null,
++    path: null,
++    reviewState: "DISMISSED",
++  };
++  const dismissals = new Map([["review", "Out of date"]]);
++  const unclosed = "<!--".repeat(500_000);
++  expect(reviewBody({ ...review, body: unclosed }, dismissals)).toBe(unclosed);
++  expect(reviewBody({ ...review, body: "<!-- bot -->" }, dismissals)).toBe("Out of date");
++});

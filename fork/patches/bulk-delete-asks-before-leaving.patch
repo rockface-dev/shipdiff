@@ -1,0 +1,112 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 18:03:51 +0000
+Subject: [PATCH] web: ask before a page is left that is still deleting threads
+
+Intent: several marked threads are deleted one after another by the page, each once the server has answered for the one before. A page that was closed or reloaded within these seconds left the rest standing, without a word: three deleted, two still there. The browser now asks before such a page is left, for as long as threads wait for their turn. The desktop app is as before, since it would refuse to close and not say why.
+
+Kind: temporary. Goes when upstream deletes marked threads with one command, or asks itself.
+
+Upstream: none known.
+
+Check: apps/web/src/components/sidebar/bulkDelete.browser.test.tsx, 'asks before the page is left'.
+
+Fork-Patch: bulk-delete-asks-before-leaving.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/components/Sidebar.tsx b/apps/web/src/components/Sidebar.tsx
+index a9edff2560ed62bf13f3b8fb893a5447c96995a2..56890662f4a4aa0e2e7c5679d325d88207b0647e 100644
+--- a/apps/web/src/components/Sidebar.tsx
++++ b/apps/web/src/components/Sidebar.tsx
+@@ -125,3 +125,3 @@ import { configuredHostedAppUrl } from "../hostedPairing";
+ import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
+-import { tellStoppedDelete, threadNameLines } from "./sidebar/bulkDelete";
++import { askToStayUntil, tellStoppedDelete, threadNameLines } from "./sidebar/bulkDelete";
+ import { SidebarFolderDrop } from "./sidebar/SidebarFolderDrop";
+@@ -3523,3 +3523,3 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+         return;
+-      const { deletedThreadKeys, firstFailure } = await deleteSelectedThreadEntries({
++      const deleting = deleteSelectedThreadEntries({
+         entries: threadKeys.map((threadKey) => ({ threadKey })),
+@@ -3534,2 +3534,4 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+       });
++      askToStayUntil(deleting);
++      const { deletedThreadKeys, firstFailure } = await deleting;
+       if (firstFailure !== null && !toastLostReply(firstFailure, messages)) {
+diff --git a/apps/web/src/components/sidebar/bulkDelete.browser.test.tsx b/apps/web/src/components/sidebar/bulkDelete.browser.test.tsx
+index 2a87491cca9a81b560899b5e2fa10bdbd1c365ce..3fce0526c8ff64951bca73642d57d0a46fc0bc59 100644
+--- a/apps/web/src/components/sidebar/bulkDelete.browser.test.tsx
++++ b/apps/web/src/components/sidebar/bulkDelete.browser.test.tsx
+@@ -1,3 +1,5 @@
+ import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
++import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
+ import type * as Context from "effect/Context";
++import * as Effect from "effect/Effect";
+ import { expect, it, vi } from "vite-plus/test";
+@@ -8,5 +10,9 @@ import "~/index.css";
+ import "~/components/ChatView";
++import { useThreadSelectionStore } from "~/threadSelectionStore";
+ import {
+   ENVIRONMENT_ID,
++  answerRpc,
++  dispatchedCommands,
+   installFakeEnvironment,
++  rejectPendingCommand,
+   threadWithHistory,
+@@ -53 +59,38 @@ it("names the marked threads, the open one too", async () => {
+ });
++
++/** What a delete asks before it is sent, to stop the thread's session. */
++const noSessions = () => Effect.succeed({ providerSessions: [] });
++
++/** Whether the browser would ask before it leaves the page. */
++const asksToStay = () => !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
++const deletes = () => dispatchedCommands().filter(({ type }) => type === "thread.delete");
++
++it("asks before the page is left while marked threads still wait for their turn", async () => {
++  const [open, second, third] = ["stay-open", "stay-second", "stay-third"].map((name) =>
++    threadWithHistory(name, 1),
++  ) as [FakeThread, FakeThread, FakeThread];
++  using _environment = installFakeEnvironment([open, second, third], {
++    acceptCommands: true,
++    holdCommand: ({ type }) => type === "thread.delete",
++  });
++  using _sessions = answerRpc(ORCHESTRATION_V2_WS_METHODS.getThreadProjection, noSessions);
++  useThreadSelectionStore.getState().clearSelection();
++  await page.viewport(1400, 900);
++  await using _app = await openApp(`/${ENVIRONMENT_ID}/${open.id}`);
++  await vi.waitFor(() => expect(row(third)).not.toBeNull());
++  await userEvent.click(row(second), { modifiers: ["ControlOrMeta"] });
++  await userEvent.click(row(third), { modifiers: ["ControlOrMeta"] });
++  await userEvent.click(row(third), { button: "right" });
++  await userEvent.click(page.getByText("Delete (3)"));
++  expect(asksToStay()).toBe(false);
++  await userEvent.click(page.getByRole("alertdialog").getByRole("button", { name: "Confirm" }));
++
++  // The server knows of one alone until it answers: a page that goes now leaves the others.
++  for (const sent of [1, 2, 3]) {
++    await vi.waitFor(() => expect(deletes()).toHaveLength(sent));
++    expect(asksToStay()).toBe(true);
++    await rejectPendingCommand("This thread stays.");
++  }
++  await expect.element(page.getByText("Failed to delete threads").first()).toBeVisible();
++  await vi.waitFor(() => expect(asksToStay()).toBe(false));
++});
+diff --git a/apps/web/src/components/sidebar/bulkDelete.ts b/apps/web/src/components/sidebar/bulkDelete.ts
+index 9eee86c8c4d49cfb4c180ec0d2ea567a5d47ebb5..c71baf1f569b5cec880c8f4c32f09fbceeb9199a 100644
+--- a/apps/web/src/components/sidebar/bulkDelete.ts
++++ b/apps/web/src/components/sidebar/bulkDelete.ts
+@@ -28 +28,13 @@ export function tellStoppedDelete(deleted: number, count: number, m: M): void {
+ }
++
++/**
++ * Lets the browser ask before the page is left while it deletes threads one after another: those
++ * whose turn has not come would stay. The desktop app would refuse to close without a word.
++ */
++export function askToStayUntil(deleted: Promise<unknown>): void {
++  if (window.desktopBridge !== undefined) return;
++  const ask = (event: BeforeUnloadEvent) => event.preventDefault();
++  const stop = () => window.removeEventListener("beforeunload", ask);
++  window.addEventListener("beforeunload", ask);
++  void deleted.then(stop, stop);
++}

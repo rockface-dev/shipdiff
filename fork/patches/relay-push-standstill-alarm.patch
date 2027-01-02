@@ -1,0 +1,173 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 07:36:09 -0600
+Subject: [PATCH] relay: an alarm for notifications that ran out in the queue
+
+Intent: when the queue for iPhones stood still, its jobs ran out after ten minutes and nobody learned of it: a queue that stands still leaves no trace, and a job that came too late looked like a delivered one. A late job now says so, and an alarm compares times: it rings 8 to 13 minutes after the queue stops, when the last job that was queued is later than the last one taken up in time, or when three jobs of half an hour came too late.
+
+Kind: temporary. Goes when upstream has an alarm for a push queue that stands still.
+
+Upstream: none known.
+
+Check: infra/relay/stories/PushStandstill.story.ts
+
+Fork-Patch: relay-push-standstill-alarm.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/infra/relay/src/agentActivity/apnsOutcomes.ts b/infra/relay/src/agentActivity/apnsOutcomes.ts
+index 37577c72ba9583b85c786f59f5a94a907699a31f..1a838875fd882a825c4e9f3b915d8fec68d33d52 100644
+--- a/infra/relay/src/agentActivity/apnsOutcomes.ts
++++ b/infra/relay/src/agentActivity/apnsOutcomes.ts
+@@ -10,4 +10,5 @@ import type { ApnsDeliveryResult, ApnsError } from "./ApnsClient.ts";
+ import type { ApnsDeliveryError } from "./ApnsDeliveries.ts";
+ import type { ApnsDeliveryJobExpired, ApnsNotificationPayload } from "./apnsDeliveryJobs.ts";
++import { JOB_EXPIRED } from "./pushStandstill.ts";
+ 
+ /** The push alert counts spans of this name: one is enough, because it concerns every phone. */
+@@ -133,5 +134,8 @@ export const cardWasReplaced = (
+ /** A job past its ten minutes is over. As a failure it would bring its whole batch back. */
+ export const finishExpiredJob = (error: ApnsDeliveryJobExpired): Effect.Effect<null> =>
+-  Effect.logWarning(error.message).pipe(Effect.as(null));
++  Effect.annotateCurrentSpan({ [JOB_EXPIRED]: true }).pipe(
++    Effect.andThen(Effect.logWarning(error.message)),
++    Effect.as(null),
++  );
+ 
+ export interface ApnsQueueMessage {
+diff --git a/infra/relay/src/agentActivity/pushStandstill.ts b/infra/relay/src/agentActivity/pushStandstill.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..68b676792df854666af3b3c453dfaa6d3680700a
+--- /dev/null
++++ b/infra/relay/src/agentActivity/pushStandstill.ts
+@@ -0,0 +1,27 @@
++/**
++ * On the span of a job that the queue brought after its ten minutes. It ends without a failure, so
++ * nothing else tells it from a delivered one.
++ */
++export const JOB_EXPIRED = "relay.delivery.expired";
++
++const QUEUED = `name in ("relay.apns_delivery_queue.enqueue_live_activity", "relay.apns_delivery_queue.enqueue_push_notification")`;
++const TAKEN_UP = `name == "relay.apns_deliveries.process_signed_job"`;
++const LATE = `tostring(['attributes.custom']['${JOB_EXPIRED}']) == "true"`;
++// A younger job may still be on its way: batches wait for each other, and spans come with their end.
++const ON_ITS_WAY = "3m";
++// Numbers, because Axiom refuses to compare a time with one that is missing. 0 is "never".
++const TIME = "unixtime_milliseconds_fromdatetime(_time)";
++
++/**
++ * 1 while the queue for Apple stands still, else the number of jobs that came too late, from three
++ * on. A queue that stands still leaves no span and no failure. It shows in the times: the last job
++ * that was queued is later than the last one that was taken up before it ran out.
++ */
++export const lostPushJobs = (dataset: string): string =>
++  [
++    `['${dataset}']`,
++    `| where ${QUEUED} or ${TAKEN_UP}`,
++    `| extend queued_at = iff(${QUEUED} and _time < ago(${ON_ITS_WAY}), ${TIME}, 0), taken_at = iff(${TAKEN_UP} and not(${LATE}), ${TIME}, 0)`,
++    `| summarize last_queued = max(queued_at), last_taken = max(taken_at), late = countif(${TAKEN_UP} and ${LATE})`,
++    `| project lost_jobs = iff(last_queued > last_taken, 1, iff(late >= 3, late, 0))`,
++  ].join("\n");
+diff --git a/infra/relay/src/monitoring.ts b/infra/relay/src/monitoring.ts
+index 1f0605214eb45ccf43d88eafa061422f122ccd66..267473e1949cffb01f74e040ec715dd07947c94c 100644
+--- a/infra/relay/src/monitoring.ts
++++ b/infra/relay/src/monitoring.ts
+@@ -7,4 +7,5 @@ import * as Option from "effect/Option";
+ 
+ import { APNS_REFUSED_SPAN } from "./agentActivity/apnsOutcomes.ts";
++import { lostPushJobs } from "./agentActivity/pushStandstill.ts";
+ import { relayResourceNameForStage } from "./deploymentConfig.ts";
+ 
+@@ -136,4 +137,16 @@ const relayMonitors: ReadonlyArray<RelayMonitor> = [
+     triggerFromNRuns: 2,
+   },
++  {
++    id: "RelayPushStandstillMonitor",
++    severity: "page",
++    name: "T3 Connect relay: push jobs running out",
++    description:
++      "1 while the APNs queue stands still: the last job queued more than 3 min ago is later than the last one taken up in time. Else the jobs of 30 min that came after their ten minutes, from 3 on. Healthy: 0, also while push is off.",
++    query: lostPushJobs,
++    operator: "AboveOrEqual",
++    threshold: 1,
++    rangeMinutes: 30,
++    triggerFromNRuns: 2,
++  },
+   {
+     id: "RelayCloudflareRateLimitedMonitor",
+diff --git a/infra/relay/stories/PushStandstill.story.ts b/infra/relay/stories/PushStandstill.story.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..23f2fbdb1a98ee1e941faa554e69fbe7e79efdf5
+--- /dev/null
++++ b/infra/relay/stories/PushStandstill.story.ts
+@@ -0,0 +1,71 @@
++import { describe, expect, it } from "@effect/vitest";
++import * as Effect from "effect/Effect";
++import * as Stream from "effect/Stream";
++import * as Tracer from "effect/Tracer";
++
++import * as ApnsDeliveries from "../src/agentActivity/ApnsDeliveries.ts";
++import { JOB_EXPIRED, lostPushJobs } from "../src/agentActivity/pushStandstill.ts";
++import * as Story from "../testkit/story/Story.ts";
++
++const TAKEN_UP = "relay.apns_deliveries.process_signed_job";
++
++const deliver = Story.do("the queue delivers what it has", (state) => {
++  // The kit records the spans of web requests only, and the queue runs outside of them.
++  const tracer = Tracer.make({
++    span: (options) => {
++      const span = new Tracer.NativeSpan(options);
++      state.ctx.spans.push(span);
++      return span;
++    },
++  });
++  const messages = state.ctx.queues.apnsJobs.splice(0).map((body) => ({ body }));
++  return state.ctx.run(
++    Effect.flatMap(ApnsDeliveries.ApnsDeliveries, (deliveries) =>
++      deliveries.processBatch(Stream.fromIterable(messages)),
++    ).pipe(Effect.withTracer(tracer)),
++  );
++});
++
++const expectExpired = (label: string, expected: ReadonlyArray<unknown>) =>
++  Story.expect(label, ({ ctx }) => {
++    const jobs = ctx.spans.filter((span) => span.name === TAKEN_UP);
++    expect(jobs.map((span) => span.attributes.get(JOB_EXPIRED))).toEqual(expected);
++  });
++
++describe("Spec: the alarm for push jobs that ran out", () => {
++  it.effect("finds what was queued, what was taken up, and what came too late", () => {
++    const alice = Story.User.ref("user_standstill");
++    const box = Story.Host.ref("env-standstill");
++    const withCard = Story.Device.ios("with-card");
++    const without = Story.Device.ios("without", { preferences: { liveActivitiesEnabled: false } });
++    return Story.make({ name: "push-standstill", recordSpans: true })(
++      Story.User.link(alice, box, { managedTunnelsEnabled: false }),
++      Story.User.registerDevice(alice, withCard),
++      Story.ok(),
++      Story.User.registerDevice(alice, without),
++      Story.ok(),
++      Story.User.registerLiveActivity(alice, withCard, "card"),
++      Story.ok(),
++      deliver,
++      Story.External.clearRecorded("spans"),
++
++      Story.Host.publishActivity(box, "thread-1", { phase: "waiting_for_input" }),
++      Story.ok(),
++      deliver,
++      expectExpired("in time: neither job has the mark", [undefined, undefined]),
++      Story.expect("the alarm looks for the names these spans really have", ({ ctx }) => {
++        const asked = lostPushJobs("traces").match(/(?<=")relay\.[a-z_.]+(?=")/g) ?? [];
++        const names = ctx.spans.map((span) => span.name);
++        expect(new Set(asked).size).toBe(3);
++        for (const name of asked) expect(names).toContain(name);
++      }),
++
++      Story.External.clearRecorded("spans"),
++      Story.Host.publishActivity(box, "thread-2", { phase: "waiting_for_input" }),
++      Story.ok(),
++      Story.advance("11 minutes"),
++      deliver,
++      expectExpired("too late: both have it", [true, true]),
++    );
++  });
++});

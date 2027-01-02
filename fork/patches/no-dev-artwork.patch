@@ -1,0 +1,126 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 10:15:46 +0000
+Subject: [PATCH] web: "Dev artwork" is no choice, and no build paints
+ upstream's drawings
+
+Intent: the setting "Environment identification" offered "Dev artwork", upstream's blue blueprint behind the name and on the send button: the look of the official app, in ours. It is not offered any more. For somebody who had chosen it, the saved value is one this build does not know, so it becomes the default, the look their build has without a choice; every other setting stays. The stylesheet that covers the night sky now covers every drawing of that component, in a developer's own build too.
+
+Kind: fork-only
+
+Check: packages/shared/src/devArtwork.test.ts: a saved "dev-artwork" is read as "artwork" and the setting beside it stays; apps/web/src/components/stageBar.test.tsx: the stylesheet finds both drawings.
+
+Fork-Patch: no-dev-artwork.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/components/SidebarStageBackdrop.tsx b/apps/web/src/components/SidebarStageBackdrop.tsx
+index 4031bce21bb41146336022aa3c8958c9dc533301..6f029392f1ea873bc556390fc5dac6494940c71a 100644
+--- a/apps/web/src/components/SidebarStageBackdrop.tsx
++++ b/apps/web/src/components/SidebarStageBackdrop.tsx
+@@ -19,3 +19,2 @@ export function resolveSidebarStageBackdropVariant(
+   if (mode === "nightly-artwork") return "nightly";
+-  if (mode === "dev-artwork") return "dev";
+   if (mode !== "artwork") return null;
+diff --git a/apps/web/src/components/settings/AppearanceSettingsPanel.tsx b/apps/web/src/components/settings/AppearanceSettingsPanel.tsx
+index 299bc60189828f4097d9c2d413b158e253eabbe1..249489b0402bcf1b21132789f49c75631c542961 100644
+--- a/apps/web/src/components/settings/AppearanceSettingsPanel.tsx
++++ b/apps/web/src/components/settings/AppearanceSettingsPanel.tsx
+@@ -45,3 +45,2 @@ const ENVIRONMENT_IDENTIFICATION_LABELS: Record<EnvironmentIdentificationMode, s
+   "nightly-artwork": msg("Nightly artwork"),
+-  "dev-artwork": msg("Dev artwork"),
+   pill: msg("Version pill"),
+@@ -66,3 +65,2 @@ function environmentIdentificationOptions(
+       ["artwork", msg("Nightly artwork")],
+-      ["dev-artwork", msg("Dev artwork")],
+       ["pill", msg("Version pill")],
+@@ -74,3 +72,2 @@ function environmentIdentificationOptions(
+     ["nightly-artwork", msg("Nightly artwork")],
+-    ["dev-artwork", msg("Dev artwork")],
+   ];
+diff --git a/apps/web/src/components/stageBar.css b/apps/web/src/components/stageBar.css
+index 0c11ea2a9bec74dca17dff80a8ec9f26af575d62..92356770791f7d213dc124aa1face5c4f5665a02 100644
+--- a/apps/web/src/components/stageBar.css
++++ b/apps/web/src/components/stageBar.css
+@@ -1,4 +1,4 @@
+-/* A test build's bar, in the colors of its app icon: ink, a yellow name and a thin yellow line.
+-   It stands in for upstream's night sky, which stays in the code and is never painted. */
+-[data-stage-art="nightly"] {
++/* A test build's bar, in the colors of its app icon: ink, and a thin yellow line.
++   It stands in for upstream's night sky and blueprint, which are in the code and never painted. */
++[data-stage-art] {
+   display: none;
+@@ -6,3 +6,3 @@
+ 
+-.sidebar-stage-backdrop:has([data-stage-art="nightly"]) {
++.sidebar-stage-backdrop:has([data-stage-art]) {
+   height: 100%;
+@@ -16,7 +16,2 @@
+   }
+-
+-  /* The name is the only link in the header. */
+-  & ~ * a {
+-    color: #ffc21a;
+-  }
+ }
+@@ -24,3 +19,3 @@
+ /* The send button. */
+-button:has([data-stage-art="nightly"]) {
++button:has([data-stage-art]) {
+   border: 2px solid #ffc21a;
+diff --git a/apps/web/src/components/stageBar.test.tsx b/apps/web/src/components/stageBar.test.tsx
+index 36ac334f116af2998465f41554fbfb3eedb483cd..af1e3a860920ea828e6366e6bc52f042f237f0b4 100644
+--- a/apps/web/src/components/stageBar.test.tsx
++++ b/apps/web/src/components/stageBar.test.tsx
+@@ -5,8 +5,8 @@ import { SidebarStageBackdrop, StageBackdropButtonArt } from "./SidebarStageBack
+ 
+-// stageBar.css finds upstream's night sky by these names. Without them the sky is painted again.
+-describe("a test build's bar", () => {
++// stageBar.css finds upstream's drawings by these names. Without them they are painted again.
++describe.each(["nightly", "dev"] as const)("a test build's bar, %s", (variant) => {
+   it("is found in the sidebar's header", () => {
+-    const header = renderToStaticMarkup(<SidebarStageBackdrop variant="nightly" />);
++    const header = renderToStaticMarkup(<SidebarStageBackdrop variant={variant} />);
+     expect(header).toMatch(/^<div[^>]* class="[^"]*\bsidebar-stage-backdrop\b/);
+-    expect(header).toContain('data-stage-art="nightly"');
++    expect(header).toContain('data-stage-art="');
+   });
+@@ -14,4 +14,4 @@ describe("a test build's bar", () => {
+   it("is found in the send button", () => {
+-    expect(renderToStaticMarkup(<StageBackdropButtonArt variant="nightly" />)).toContain(
+-      'data-stage-art="nightly"',
++    expect(renderToStaticMarkup(<StageBackdropButtonArt variant={variant} />)).toContain(
++      'data-stage-art="',
+     );
+diff --git a/packages/contracts/src/settings.ts b/packages/contracts/src/settings.ts
+index 770ed14b3e905f93d84898b6bef70c6b4e63e3ea..dbe478db5181414ba3ffe9c78680d676ef812664 100644
+--- a/packages/contracts/src/settings.ts
++++ b/packages/contracts/src/settings.ts
+@@ -225,3 +225,2 @@ export const EnvironmentIdentificationMode = Schema.Literals([
+   "nightly-artwork",
+-  "dev-artwork",
+   "pill",
+diff --git a/packages/shared/src/devArtwork.test.ts b/packages/shared/src/devArtwork.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..98bbe58055f08873ca56ed9da2aff355f81d224d
+--- /dev/null
++++ b/packages/shared/src/devArtwork.test.ts
+@@ -0,0 +1,19 @@
++import { expect, it } from "@effect/vitest";
++import * as Effect from "effect/Effect";
++
++import { decodeClientSettingsJson } from "./clientSettingsFile.ts";
++
++const read = (environmentIdentificationMode: string) =>
++  decodeClientSettingsJson(JSON.stringify({ environmentIdentificationMode, glassOpacity: 55 }));
++
++it.effect("a saved choice of Dev artwork becomes the normal look, and nothing else changes", () =>
++  Effect.gen(function* () {
++    expect(yield* read("dev-artwork")).toMatchObject({
++      environmentIdentificationMode: "artwork",
++      glassOpacity: 55,
++    });
++    for (const mode of ["nightly-artwork", "pill", "none"]) {
++      expect((yield* read(mode)).environmentIdentificationMode).toBe(mode);
++    }
++  }),
++);

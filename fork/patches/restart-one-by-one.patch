@@ -1,0 +1,2032 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 19:44:56 +0000
+Subject: [PATCH] server: threads that a restart cut go on one after another,
+ and say so
+
+Intent: After a restart every thread whose turn was cut went on by itself, all at the same moment, and each agent started its
+command again. Many of them together could fill the computer's memory. The waiting thread said only that its turn was
+cancelled, and one that was given up after three restarts in a row said nothing else either. Now three go on at once, then one
+every ten seconds, from the fourth on while enough memory is free or fewer than three of them count as at work. One with a thread of
+its own below it that goes on or waits for that is not counted, whether it works meanwhile or not, and such a thread is the next to go.
+Memory that cannot be read holds nobody back. Any message starts a waiting thread at once, without a second turn afterwards.
+One that an agent, a schedule or the server sent also tells the agent to go on with the cut turn; a person's goes as it was typed.
+The thread says that it goes on by itself, or that it no longer does. In the web app both notices wrap: their point stands at the
+end, and one line cut it off.
+
+Not covered: when a person settles a thread while it waits and a scheduled message opens it again, the agent is still told to go on
+with the cut turn. When the turn that carries this note fails before the agent read it, the note is not repeated. Due scheduled
+tasks are not paced.
+
+Kind: temporary. Goes when upstream paces the threads it continues after a restart.
+Upstream: none known.
+
+Check: apps/server/stories/RestartOneByOne.story.ts
+Check: apps/server/stories/RestartNotice.story.ts
+Check: apps/server/src/orchestration-v2/restartLane.test.ts
+Check: apps/server/src/orchestration-v2/restartNotice.test.ts
+Check: apps/server/src/orchestration-v2/restartCutTurnNote.test.ts
+Check: packages/client-runtime/src/restartNotices.test.ts
+Check: apps/web/src/components/chat/restartNoticeWraps.browser.test.tsx
+
+Fork-Patch: restart-one-by-one.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/server/src/orchestration-v2/EffectOutbox.ts b/apps/server/src/orchestration-v2/EffectOutbox.ts
+index 349c2b6d55d326b38102d5d607b574f9ce5f1078..298fa443ef1b506cdd06aaaf55171b9a2bf5b36c 100644
+--- a/apps/server/src/orchestration-v2/EffectOutbox.ts
++++ b/apps/server/src/orchestration-v2/EffectOutbox.ts
+@@ -37,2 +37,3 @@ import type * as Statement from "effect/sql/Statement";
+ import { forkParked } from "../serverActivation.ts";
++import { type RestartClaim, restartClaimable } from "./restartLane.ts";
+ 
+@@ -180,3 +181,3 @@ export const PROCESS_BOUND_EFFECT_TYPES = [
+ 
+-export const EFFECT_LANES = ["control", "turns", "titles", "housekeeping"] as const;
++export const EFFECT_LANES = ["control", "turns", "restarts", "titles", "housekeeping"] as const;
+ export type EffectLane = (typeof EFFECT_LANES)[number];
+@@ -195,3 +196,3 @@ const EFFECT_LANE_BY_TYPE: Record<OrchestrationEffectRequestV2["type"], EffectLa
+   "provider-turn.steer": "turns",
+-  "provider-runtime.continue": "turns",
++  "provider-runtime.continue": "restarts",
+   "thread-title.generate": "titles",
+@@ -212,2 +213,3 @@ const EFFECT_TYPES_BY_LANE: Record<
+     turns: [],
++    restarts: [],
+     titles: [],
+@@ -289,2 +291,3 @@ export interface ClaimOptions {
+   readonly delegateFilter?: "foreground" | readonly [string, string | null][] | undefined;
++  readonly restartClaim?: RestartClaim | undefined;
+ }
+@@ -429,2 +432,3 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
+       turns: yield* Queue.dropping<void>(64),
++      restarts: yield* Queue.dropping<void>(64),
+       titles: yield* Queue.dropping<void>(64),
+@@ -482,3 +486,3 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
+       availableBefore?: string,
+-      excludeRestartContinuations = false,
++      restartClaim?: RestartClaim,
+       lane?: EffectLane,
+@@ -493,2 +497,3 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
+         AND candidate.status = 'pending'
++        AND ${restartClaimable(sql, restartClaim, availableBefore)}
+         AND ${
+@@ -546,7 +551,4 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
+                 AND active.rowid < candidate.rowid
+-                AND ${
+-                  excludeRestartContinuations
+-                    ? sql`active.effect_type != 'provider-runtime.continue'`
+-                    : sql`1 = 1`
+-                }
++                -- It ends by itself once the thread has a newer turn, so it holds nothing up.
++                AND active.effect_type != 'provider-runtime.continue'
+               )
+@@ -920,3 +922,3 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
+       claimNext: Effect.fnUntraced(
+-        function* ({ workerId, lane, excludeRestartContinuations = false, delegateFilter }) {
++        function* ({ workerId, lane, excludeRestartContinuations = false, ...filter }) {
+           const now = yield* DateTime.now;
+@@ -928,3 +930,3 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
+             FROM orchestration_v2_effect_outbox AS candidate
+-            WHERE ${claimableCandidatePredicate(nowIso, excludeRestartContinuations, lane, delegateFilter)}
++            WHERE ${claimableCandidatePredicate(nowIso, filter.restartClaim, lane, filter.delegateFilter)}
+               AND ${excludeRestartContinuations ? sql`candidate.effect_type != 'provider-runtime.continue'` : sql`1 = 1`}
+@@ -984,3 +986,3 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
+             FROM orchestration_v2_effect_outbox AS candidate
+-            WHERE ${claimableCandidatePredicate(undefined, false, lane, delegateFilter)}
++            WHERE ${claimableCandidatePredicate(undefined, undefined, lane, delegateFilter)}
+             ORDER BY candidate.available_at, candidate.created_at, candidate.effect_id
+diff --git a/apps/server/src/orchestration-v2/EffectWorker.ts b/apps/server/src/orchestration-v2/EffectWorker.ts
+index a817acf40c09f1e8e355ebbd0ebad2055df6a924..ef37bcad9a11f70bbe0b8382453c5894a8a5fd23 100644
+--- a/apps/server/src/orchestration-v2/EffectWorker.ts
++++ b/apps/server/src/orchestration-v2/EffectWorker.ts
+@@ -32,2 +32,3 @@ import * as ResourceCleanupService from "./ResourceCleanupService.ts";
+ import { DelegateLaunches, type LaunchSlot } from "./DelegateLaunches.ts";
++import { type HostMemory, runRestartLane } from "./restartLane.ts";
+ import * as EffectOutbox from "./EffectOutbox.ts";
+@@ -1168,2 +1169,3 @@ export interface OrchestrationEffectDaemonOptions {
+   readonly livenessPollIntervalMs?: number;
++  readonly hostMemory?: HostMemory;
+   readonly lanes?: Partial<
+@@ -1173,3 +1175,4 @@ export interface OrchestrationEffectDaemonOptions {
+ 
+-const DEFAULT_EFFECT_LANE_OPTIONS: Record<EffectOutbox.EffectLane, OrchestrationEffectLaneOptions> =
++type EffectLaneWithFiberPool = Exclude<EffectOutbox.EffectLane, "restarts">;
++const DEFAULT_EFFECT_LANE_OPTIONS: Record<EffectLaneWithFiberPool, OrchestrationEffectLaneOptions> =
+   {
+@@ -1200,3 +1203,3 @@ export const runDaemonWithOptions = (options: OrchestrationEffectDaemonOptions =
+       // Long-lived daemon loop: untraced so every worker claim starts its own span cleanly.
+-      const runLane = Effect.fnUntraced(function* (lane: EffectOutbox.EffectLane) {
++      const runLane = Effect.fnUntraced(function* (lane: EffectLaneWithFiberPool) {
+         const override = options.lanes?.[lane];
+@@ -1316,6 +1319,10 @@ export const runDaemonWithOptions = (options: OrchestrationEffectDaemonOptions =
+ 
+-      return yield* Effect.forEach(EffectOutbox.EFFECT_LANES, runLane, {
+-        concurrency: "unbounded",
+-        discard: true,
+-      });
++      return yield* Effect.forEach(
++        EffectOutbox.EFFECT_LANES,
++        (lane) =>
++          lane === "restarts"
++            ? runRestartLane({ worker, scope, hostMemory: options.hostMemory })
++            : runLane(lane),
++        { concurrency: "unbounded", discard: true },
++      );
+     }),
+diff --git a/apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.ts b/apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.ts
+index 411eb4df456d8b278f5f90742d0037bae907539c..dbcd00bf4185bd8270b23a67a045412428d44114 100644
+--- a/apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.ts
++++ b/apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.ts
+@@ -63,2 +63,3 @@ import {
+ } from "./RestartBackgroundNote.ts";
++import { withRestartNotice } from "./restartNotice.ts";
+ 
+@@ -1414,2 +1415,12 @@ export const make = Effect.gen(function* () {
+         : [];
++      const toldEvents = yield* withRestartNotice({
++        events,
++        effects,
++        projection,
++        outbox,
++        projections,
++        noticeId: (runId) => ids.derive.runSignalTurnItem({ runId, signal: "server-recovery" }),
++        allocateEventId,
++        now,
++      });
+       const stoppedSessions = projection.providerSessions.filter(
+@@ -1445,3 +1456,3 @@ export const make = Effect.gen(function* () {
+             acceptedAt: now,
+-            events: events.map((event, index) =>
++            events: toldEvents.map((event, index) =>
+               index < cutRunEventCount ? event : { ...event, cleanup: true as const },
+diff --git a/apps/server/src/orchestration-v2/ProviderTurnStartService.ts b/apps/server/src/orchestration-v2/ProviderTurnStartService.ts
+index eeb86979f61e9f0eb919d120f8bfa89de8780847..5684c8ade6751c9c833864dd348d614dd8013f5e 100644
+--- a/apps/server/src/orchestration-v2/ProviderTurnStartService.ts
++++ b/apps/server/src/orchestration-v2/ProviderTurnStartService.ts
+@@ -77,2 +77,3 @@ import type * as TaskFolders from "../workspace/TaskFolders.ts";
+ import * as DelegateLaunches from "./DelegateLaunches.ts";
++import * as EffectOutbox from "./EffectOutbox.ts";
+ import * as EventSink from "./EventSink.ts";
+@@ -151,2 +152,3 @@ import {
+ } from "./RestartBackgroundNote.ts";
++import { restartCutTurnNote } from "./restartCutTurnNote.ts";
+ 
+@@ -564,2 +566,3 @@ export const layer: Layer.Layer<
+   | DelegateLaunches.DelegateLaunches
++  | EffectOutbox.EffectOutboxV2
+   | EventSink.EventSinkV2
+@@ -587,2 +590,3 @@ export const layer: Layer.Layer<
+     const launches = yield* DelegateLaunches.DelegateLaunches;
++    const outbox = yield* EffectOutbox.EffectOutboxV2;
+     const eventSink = yield* EventSink.EventSinkV2;
+@@ -2716,2 +2720,13 @@ export const layer: Layer.Layer<
+           });
++      const cutTurnNote =
++        compactionMessageIds().has(run.userMessageId) || attempt.reason === "steering_restart"
++          ? ""
++          : yield* restartCutTurnNote({
++              run,
++              message,
++              projection,
++              outbox,
++              projections: projectionStore,
++              settings: serverSettings,
++            });
+       const turnContext = [
+@@ -2724,2 +2739,3 @@ export const layer: Layer.Layer<
+           : restartCancelledBackgroundWorkNote(restartCancelledWork),
++        cutTurnNote,
+         stoppedTasks.length === 0 ? "" : stoppedDelegatedTasksNote(stoppedTasks),
+diff --git a/apps/server/src/orchestration-v2/RestartContinuation.ts b/apps/server/src/orchestration-v2/RestartContinuation.ts
+index 836c155b20fbc4daeb80c7fa314ca7b2a040c076..32c3bf282c4be3fa8d6ae75a0eba3d2872decba7 100644
+--- a/apps/server/src/orchestration-v2/RestartContinuation.ts
++++ b/apps/server/src/orchestration-v2/RestartContinuation.ts
+@@ -22,2 +22,3 @@ import { originalTaskId } from "./captain.ts";
+ import { isPromptCacheWarm } from "./IdleCompaction.ts";
++import { MAX_CONTINUATION_CHAIN } from "./restartLane.ts";
+ import * as ThreadManagementService from "./ThreadManagementService.ts";
+@@ -42,3 +43,2 @@ const CONTINUE_PROMPT =
+ 
+-const MAX_CONTINUATION_CHAIN = 3;
+ const CONTINUATION_LOOP_WINDOW_MS = 5 * 60 * 1_000;
+diff --git a/apps/server/src/orchestration-v2/restartCutTurnNote.test.ts b/apps/server/src/orchestration-v2/restartCutTurnNote.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..28fd89cc77a2b570a7665ab13f927f3779cc9feb
+--- /dev/null
++++ b/apps/server/src/orchestration-v2/restartCutTurnNote.test.ts
+@@ -0,0 +1,199 @@
++import { assert, it } from "@effect/vitest";
++import { CommandId, MessageId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
++import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
++import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
++import * as DateTime from "effect/DateTime";
++import * as Effect from "effect/Effect";
++import * as Layer from "effect/Layer";
++import * as SqlClient from "effect/sql/SqlClient";
++import * as TestClock from "effect/testing/TestClock";
++
++import {
++  makeRun,
++  makeThread,
++  messageUpdatedEvent,
++  runEvent,
++  threadCreatedEvent,
++  turnItemUpdatedEvent,
++} from "../../testkit/PersistenceFixtures.ts";
++import { makePersistenceLayers } from "../../testkit/PersistenceLayers.ts";
++import * as ServerSettings from "../serverSettings.ts";
++import * as EffectOutbox from "./EffectOutbox.ts";
++import * as EventSink from "./EventSink.ts";
++import * as ProjectionStore from "./ProjectionStore.ts";
++import { CUT_TURN_NOTE, restartCutTurnNote } from "./restartCutTurnNote.ts";
++
++const { layerAll } = makePersistenceLayers();
++const threadId = ThreadId.make("thread");
++const cutId = RunId.make("cut");
++const againId = RunId.make("again");
++const thread = makeThread(threadId, DateTime.makeUnsafe(0));
++
++interface Given {
++  readonly cut: string;
++  readonly expected: string;
++  readonly createdBy?: "user";
++  readonly asked?: string;
++  /** The turn that was cut, and another one after it. */
++  readonly run?: Partial<OrchestrationV2Run>;
++  readonly later?: Partial<OrchestrationV2Run>;
++  readonly stopped?: true;
++  readonly settingOff?: true;
++  readonly job?: "none" | "given up" | "ended" | "unreadable" | "of the later turn";
++}
++
++const failedToStart = { status: "failed", startedAt: null } as const;
++const goesOn = { restartContinuationOfRunId: cutId };
++const lostWork = [{ kind: "subagent", label: "review" }] as const;
++
++it.effect.each<Given>([
++  { cut: "waits to go on", expected: CUT_TURN_NOTE },
++  { cut: "waits, but a person wrote", createdBy: "user", expected: "" },
++  { cut: "went on already", later: goesOn, expected: "" },
++  {
++    cut: "failed to go on, and tries again later",
++    later: { ...goesOn, ...failedToStart },
++    job: "of the later turn",
++    expected: CUT_TURN_NOTE,
++  },
++  {
++    cut: "had ended, and only its lost work failed to go on",
++    run: { status: "completed", restartCancelledBackgroundWork: lostWork },
++    later: { ...goesOn, ...failedToStart },
++    job: "of the later turn",
++    expected: "",
++  },
++  { cut: "is older than a turn that never got its workspace", later: failedToStart, expected: "" },
++  {
++    cut: "ran with another provider",
++    run: { providerInstanceId: ProviderInstanceId.make("other") },
++    expected: "",
++  },
++  { cut: "was given up", job: "given up", expected: "" },
++  { cut: "had a reason of its own not to go on", job: "ended", expected: "" },
++  { cut: "had the setting off at the restart", job: "none", expected: "" },
++  { cut: "has the setting off now", settingOff: true, expected: "" },
++  { cut: "was stopped by a person", stopped: true, expected: "" },
++  { cut: "was a /compact", asked: "/compact", expected: "" },
++  { cut: "has a job that this build cannot read", job: "unreadable", expected: "" },
++])("a message tells of the cut turn only if that would go on: it $cut", (given) =>
++  Effect.gen(function* () {
++    const sql = yield* SqlClient.SqlClient;
++    const outbox = yield* EffectOutbox.EffectOutboxV2;
++    const projections = yield* ProjectionStore.ProjectionStoreV2;
++    const sink = yield* EventSink.EventSinkV2;
++    const add = Effect.fnUntraced(function* (
++      id: RunId,
++      ordinal: number,
++      text: string,
++      overrides: Partial<OrchestrationV2Run>,
++      createdBy: "user" | "agent" = "user",
++    ) {
++      yield* TestClock.adjust("1 second");
++      const now = yield* DateTime.now;
++      const run = makeRun(threadId, id, now, { ordinal, completedAt: now, ...overrides });
++      yield* sink.write({
++        events: [
++          runEvent(`run:${id}`, "run.created", run),
++          messageUpdatedEvent(`message:${id}`, {
++            id: MessageId.make(run.userMessageId),
++            threadId,
++            runId: id,
++            nodeId: null,
++            role: "user",
++            text,
++            attachments: [],
++            streaming: false,
++            createdBy,
++            creationSource: "web",
++            createdAt: now,
++            updatedAt: now,
++          }),
++        ],
++      });
++    });
++    yield* sink.write({ events: [threadCreatedEvent("thread", thread)] });
++    yield* add(cutId, 1, given.asked ?? "long job", { status: "cancelled", ...given.run });
++    if (given.later !== undefined) yield* add(againId, 2, "go on", given.later);
++    if (given.stopped === true) {
++      const now = yield* DateTime.now;
++      yield* sink.write({
++        events: [
++          turnItemUpdatedEvent("stop", {
++            id: TurnItemId.make("stop"),
++            type: "run_interrupt_request",
++            threadId,
++            runId: cutId,
++            nodeId: null,
++            providerThreadId: null,
++            providerTurnId: null,
++            nativeItemRef: null,
++            parentItemId: null,
++            ordinal: 1,
++            status: "completed",
++            title: "Interrupt requested",
++            message: "Stop",
++            startedAt: now,
++            completedAt: now,
++            updatedAt: now,
++          }),
++        ],
++      });
++    }
++    const sourceRunId = given.job === "of the later turn" ? againId : cutId;
++    const effectId = `effect:restart-continuation:${sourceRunId}`;
++    if (given.job !== "none")
++      yield* outbox.enqueue([
++        {
++          id: effectId,
++          commandId: CommandId.make("restart"),
++          threadId,
++          request: {
++            type: "provider-runtime.continue",
++            sourceRunId,
++            processLossCount: given.job === "given up" ? 4 : 1,
++          },
++        },
++      ]);
++    if (given.job === "ended") {
++      yield* outbox.claimNext({ workerId: "worker" });
++      yield* outbox.succeed({ effectId, workerId: "worker" });
++    }
++    if (given.job === "unreadable")
++      yield* sql`UPDATE orchestration_v2_effect_outbox SET payload_json = '{"type":"unknown"}'`;
++    const messageRunId = RunId.make("message");
++    yield* add(
++      messageRunId,
++      3,
++      "the helper is done",
++      { status: "starting", completedAt: null },
++      given.createdBy ?? "agent",
++    );
++
++    // What the server has at hand when it starts the turn, no more.
++    const projection = yield* projections.getTurnStartContext(threadId, messageRunId);
++    const run = projection.runs.find(({ id }) => id === messageRunId)!;
++    const note = yield* restartCutTurnNote({
++      run,
++      message: projection.messages.find(({ id }) => id === run.userMessageId)!,
++      projection,
++      outbox,
++      projections,
++      settings: yield* ServerSettings.ServerSettingsService,
++    });
++    assert.equal(note, given.expected);
++  }).pipe(
++    Effect.provide([
++      Layer.fresh(layerAll),
++      ServerSettings.layerTest({
++        continueThreadsAfterServerUpdate: true,
++        projectSettingsOverrides:
++          given.settingOff === true
++            ? { [thread.projectId!]: { continueThreadsAfterServerUpdate: false } }
++            : {},
++      }),
++    ]),
++    Effect.scoped,
++    Effect.orDie,
++  ),
++);
+diff --git a/apps/server/src/orchestration-v2/restartCutTurnNote.ts b/apps/server/src/orchestration-v2/restartCutTurnNote.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..986a99d833c8c7022f87c70e9a3c05ab38b93070
+--- /dev/null
++++ b/apps/server/src/orchestration-v2/restartCutTurnNote.ts
+@@ -0,0 +1,125 @@
++import {
++  type OrchestrationV2ConversationMessage,
++  type OrchestrationV2Run,
++  type OrchestrationV2ThreadProjection,
++  isNativeMaintenanceCommand,
++} from "@t3tools/contracts/orchestrationV2";
++import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
++import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
++import * as Cause from "effect/Cause";
++import * as DateTime from "effect/DateTime";
++import * as Effect from "effect/Effect";
++import * as Option from "effect/Option";
++
++import type { ServerSettingsService } from "../serverSettings.ts";
++import type { EffectOutboxV2Shape } from "./EffectOutbox.ts";
++import type { ProjectionStoreV2Shape } from "./ProjectionStore.ts";
++import {
++  cancelledBeforeStart,
++  continuationFailedBeforePrompt,
++  isRestartContinuationSource,
++  isRestartNoteSource,
++  latestStartedRun,
++  restartContinuationBlockReason,
++  restartContinuationNote,
++} from "./RestartBackgroundNote.ts";
++import { restartStopRequested } from "./RestartContinuation.ts";
++import { MAX_CONTINUATION_CHAIN } from "./restartLane.ts";
++
++export const CUT_TURN_NOTE =
++  "Note: A restart of the server cut your previous turn short, and the message below came before you could go on with it. Go on with that work as well. A command or other action it started may have finished or may still be running. Before you repeat one that changes state, confirm it did not take effect and is not still running; if you cannot tell, say so instead of repeating it.";
++
++/**
++ * What a message nobody typed says besides its own text when it reaches a thread whose cut turn
++ * waits to go on. Its turn is the newer one, so the restart job makes none, and without this note
++ * the agent would never hear of the work it left. "" when `continueRestartedRun` would skip that
++ * work too, and when this cannot be read: the message matters more.
++ */
++export const restartCutTurnNote = Effect.fn("RestartCutTurnNote.restartCutTurnNote")(
++  function* (input: {
++    readonly run: OrchestrationV2Run;
++    readonly message: Pick<OrchestrationV2ConversationMessage, "createdBy" | "scheduledTaskId">;
++    readonly projection: Pick<
++      OrchestrationV2ThreadProjection,
++      "thread" | "runs" | "providerTurns" | "attempts"
++    >;
++    readonly outbox: Pick<EffectOutboxV2Shape, "get">;
++    readonly projections: Pick<ProjectionStoreV2Shape, "getThreadRecords">;
++    readonly settings: Pick<ServerSettingsService["Service"], "getSettings">;
++  }) {
++    const { run, message, projection } = input;
++    const { thread, providerTurns } = projection;
++    if (
++      (message.createdBy === "user" && message.scheduledTaskId === undefined) ||
++      run.restartContinuationOfRunId !== undefined ||
++      run.manualContinuationOfRunId !== undefined
++    )
++      return "";
++    const others = projection.runs.filter((other) => other.id !== run.id);
++    const cut = latestStartedRun(others, run.providerThreadId);
++    if (
++      cut === undefined ||
++      !(
++        isRestartContinuationSource(cut, providerTurns) ||
++        continuationFailedBeforePrompt(cut, providerTurns)
++      ) ||
++      // A turn that had ended and only lost its background work has a note of its own.
++      restartContinuationNote(cut, projection.runs, providerTurns, projection.attempts).settled ||
++      thread.providerInstanceId !== cut.providerInstanceId ||
++      others.some(
++        (other) =>
++          other.id !== cut.id &&
++          other.status !== "queued" &&
++          !cancelledBeforeStart(other) &&
++          runRanAfter(other, cut),
++      )
++    )
++      return "";
++    const settings = resolveProjectSettings(yield* input.settings.getSettings, thread.projectId);
++    if (!settings.settings.continueThreadsAfterServerUpdate) return "";
++    const job = Option.getOrUndefined(
++      yield* input.outbox.get(`effect:restart-continuation:${cut.id}`),
++    );
++    if (
++      job?.request.type !== "provider-runtime.continue" ||
++      job.status === "cancelled" ||
++      (job.request.processLossCount ?? 0) > MAX_CONTINUATION_CHAIN ||
++      // It ended before this message came, so it had another reason not to go on.
++      (job.completedAt !== null && job.completedAt < DateTime.formatIso(run.requestedAt))
++    )
++      return "";
++    const records = yield* input.projections.getThreadRecords(
++      thread.id,
++      ["runtimeRequests", "turnItems", "messages"],
++      {
++        turnItemRunIds: [cut.id],
++        turnItemTypes: ["secret_request"],
++        messageIds: [cut.userMessageId],
++      },
++    );
++    if (records.messages.some(isNativeMaintenanceCommand)) return "";
++    const now = yield* DateTime.now;
++    if (
++      restartContinuationBlockReason(
++        { ...records, thread, providerTurns },
++        cut,
++        now,
++        isRestartNoteSource(cut, providerTurns),
++      ) !== undefined ||
++      (yield* restartStopRequested(input.projections.getThreadRecords, thread, cut))
++    )
++      return "";
++    return CUT_TURN_NOTE;
++  },
++  (effect, { run }) =>
++    effect.pipe(
++      Effect.catchCauseIf(
++        (cause) => !Cause.hasInterruptsOnly(cause),
++        (cause) =>
++          Effect.logWarning("Could not tell the agent about a turn that a restart cut", {
++            runId: run.id,
++            cause,
++          }).pipe(Effect.as("")),
++      ),
++    ),
++);
+diff --git a/apps/server/src/orchestration-v2/restartLane.test.ts b/apps/server/src/orchestration-v2/restartLane.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..e401d914f343104a1d278761b461c7738dde158c
+--- /dev/null
++++ b/apps/server/src/orchestration-v2/restartLane.test.ts
+@@ -0,0 +1,317 @@
++import { assert, it } from "@effect/vitest";
++import { CommandId, EventId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
++import * as Clock from "effect/Clock";
++import * as DateTime from "effect/DateTime";
++import * as Deferred from "effect/Deferred";
++import * as Effect from "effect/Effect";
++import * as Layer from "effect/Layer";
++import * as Queue from "effect/Queue";
++import type * as Scope from "effect/Scope";
++import * as TestClock from "effect/testing/TestClock";
++
++import {
++  makeRun,
++  makeThread,
++  runEvent,
++  threadCreatedEvent,
++} from "../../testkit/PersistenceFixtures.ts";
++import { makePersistenceLayers } from "../../testkit/PersistenceLayers.ts";
++import * as EffectOutbox from "./EffectOutbox.ts";
++import * as EffectWorker from "./EffectWorker.ts";
++import * as EventSink from "./EventSink.ts";
++import type { HostMemory } from "./restartLane.ts";
++
++const GIB = 1024 ** 3;
++const memory = (available: number, total = 8 * GIB): HostMemory =>
++  Effect.succeed({ availableMemoryBytes: available, totalMemoryBytes: total });
++const runOf = (name: string) => RunId.make(`run:${name}`);
++const threadOf = (name: string) => ThreadId.make(`thread:${name}`);
++
++const addThread = Effect.fnUntraced(function* (
++  name: string,
++  overrides: Parameters<typeof makeRun>[3] = { status: "cancelled" },
++  parent?: string,
++) {
++  const now = yield* DateTime.now;
++  const thread = makeThread(threadOf(name), now);
++  const lineage =
++    parent === undefined
++      ? thread.lineage
++      : {
++          ...thread.lineage,
++          parentThreadId: threadOf(parent),
++          relationshipToParent: "subagent" as const,
++        };
++  yield* (yield* EventSink.EventSinkV2).write({
++    events: [
++      threadCreatedEvent(`${name}:thread`, { ...thread, lineage }),
++      runEvent(`${name}:run`, "run.created", makeRun(threadOf(name), runOf(name), now, overrides)),
++    ],
++  });
++});
++
++const restartJob = (
++  name: string,
++  more: { readonly cause?: "provider_exit"; readonly processLossCount?: number } = {},
++) => ({
++  id: `effect:${name}`,
++  commandId: CommandId.make(`command:${name}`),
++  threadId: threadOf(name),
++  request: {
++    type: "provider-runtime.continue" as const,
++    sourceRunId: runOf(name),
++    ...more,
++  },
++});
++
++/** The turn that continues `name`: at work, or done. */
++const continued = Effect.fnUntraced(function* (name: string, status: "running" | "completed") {
++  yield* (yield* EventSink.EventSinkV2).write({
++    events: [
++      runEvent(
++        `${name}:again:${status}`,
++        status === "running" ? "run.created" : "run.updated",
++        makeRun(threadOf(name), RunId.make(`run:${name}:again`), yield* DateTime.now, {
++          status,
++          ordinal: 2,
++          restartContinuationOfRunId: runOf(name),
++        }),
++      ),
++    ],
++  });
++});
++
++/** Runs the real worker on `jobs` and tells which one was taken in which second. */
++const taken = Effect.fnUntraced(function* (
++  jobs: ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>,
++  hostMemory?: HostMemory,
++) {
++  const outbox = yield* EffectOutbox.EffectOutboxV2;
++  const sink = yield* EventSink.EventSinkV2;
++  const beganAt = yield* Clock.currentTimeMillis;
++  const queue = yield* Queue.unbounded<readonly [string, number]>();
++  yield* outbox.enqueue(jobs);
++  const layerWorker = EffectWorker.layer.pipe(
++    Layer.provide(Layer.succeed(EffectOutbox.EffectOutboxV2, outbox)),
++    Layer.provide(
++      Layer.succeed(
++        EffectWorker.OrchestrationEffectExecutorV2,
++        EffectWorker.OrchestrationEffectExecutorV2.of({
++          execute: (effect) =>
++            Effect.gen(function* () {
++              const name = effect.id.slice(7);
++              const second = ((yield* Clock.currentTimeMillis) - beganAt) / 1_000;
++              yield* continued(name, "running").pipe(
++                Effect.provideService(EventSink.EventSinkV2, sink),
++                Effect.orDie,
++              );
++              yield* Queue.offer(queue, [name, second]);
++            }),
++        }),
++      ),
++    ),
++  );
++  yield* EffectWorker.runDaemonWithOptions(hostMemory === undefined ? {} : { hostMemory }).pipe(
++    Effect.provide(layerWorker),
++    Effect.forkScoped,
++  );
++  return queue;
++});
++
++const { layerAll } = makePersistenceLayers();
++type Services = EffectOutbox.EffectOutboxV2 | EventSink.EventSinkV2 | Scope.Scope;
++const fresh = <E>(body: Effect.Effect<void, E, Services>) =>
++  body.pipe(Effect.provide(Layer.fresh(layerAll)), Effect.scoped, Effect.orDie);
++const test = <E>(name: string, body: () => Effect.Effect<void, E, Services>) =>
++  it.effect(name, () => fresh(body()));
++
++const names = ["a", "b", "c", "d", "e"];
++
++test("with little memory the next ones still go on while fewer than three are at work", () =>
++  Effect.gen(function* () {
++    yield* Effect.forEach(names, (name) => addThread(name));
++    const queue = yield* taken(
++      names.map((name) => restartJob(name)),
++      memory(GIB),
++    );
++    const seconds = (yield* Queue.takeN(queue, 3)).map(([, second]) => second);
++    for (const ended of ["a", "b"]) {
++      yield* continued(ended, "completed");
++      yield* TestClock.adjust("10 seconds");
++      seconds.push((yield* Queue.take(queue))[1]);
++    }
++    assert.deepEqual(seconds, [0, 0, 0, 10, 20]);
++  }));
++
++/** Threads that were cut, in the order in which they go on; `parents` names those above some. */
++const cut = Effect.fnUntraced(function* (
++  order: ReadonlyArray<string>,
++  parents: Readonly<Record<string, string>>,
++) {
++  yield* Effect.forEach(order, (name) => addThread(name, { status: "cancelled" }, parents[name]));
++  return yield* taken(
++    order.map((name) => restartJob(name)),
++    memory(GIB),
++  );
++});
++const nextAfter = (queue: Queue.Queue<readonly [string, number]>, seconds: number) =>
++  TestClock.adjust(`${seconds} seconds`).pipe(Effect.andThen(Queue.take(queue)));
++
++test("with little memory, parents that wait for their children do not hold them back", () =>
++  Effect.gen(function* () {
++    // Not cut itself: its parent waits for it, and it waits for its own child.
++    yield* addThread("between", { status: "completed" }, "a3");
++    const parents = { c1: "a1", c2: "a2", c3: "between" };
++    const queue = yield* cut(["a1", "a2", "a3", "b-alone", "c1", "c2", "c3"], parents);
++    yield* Queue.takeN(queue, 3);
++    assert.deepEqual(yield* nextAfter(queue, 10), ["c1", 10]);
++    assert.deepEqual(yield* nextAfter(queue, 10), ["c2", 20]);
++    assert.deepEqual(yield* nextAfter(queue, 10), ["c3", 30]);
++    yield* TestClock.adjust("55 seconds");
++    // The one with nobody above it still waits, until fewer than three are at work.
++    yield* Effect.forEach(["c1", "c2", "c3", "a1"], (name) => continued(name, "completed"));
++    assert.deepEqual(yield* nextAfter(queue, 5), ["b-alone", 90]);
++  }));
++
++test("with little memory, children wait too once three count as at work, at any depth", () =>
++  Effect.gen(function* () {
++    const parents = { d1: "a1", e1: "d1", f1: "a1" };
++    const queue = yield* cut(["a1", "a2", "a3", "d1", "e1", "f1"], parents);
++    yield* Queue.takeN(queue, 3);
++    assert.deepEqual(yield* nextAfter(queue, 10), ["d1", 10]);
++    assert.deepEqual(yield* nextAfter(queue, 10), ["e1", 20]);
++    yield* TestClock.adjust("55 seconds");
++    // a2, a3 and e1 are at work. After e1 it is d1's turn to work, so f1 waits for both.
++    yield* continued("e1", "completed");
++    yield* TestClock.adjust("60 seconds");
++    yield* continued("d1", "completed");
++    assert.deepEqual(yield* nextAfter(queue, 5), ["f1", 140]);
++  }));
++
++test("with little memory, a chain that waits for its last thread holds no stranger back", () =>
++  Effect.gen(function* () {
++    // Only a3 works, or waits for a person; the two above it wait for it.
++    const queue = yield* cut(["a1", "a2", "a3", "b-alone"], { a2: "a1", a3: "a2" });
++    yield* Queue.takeN(queue, 3);
++    assert.deepEqual(yield* nextAfter(queue, 10), ["b-alone", 10]);
++  }));
++
++test("with little memory, a child whose next try is not due yet holds no stranger back", () =>
++  Effect.gen(function* () {
++    const first = ["a1", "a2", "a3", "b-alone"];
++    yield* Effect.forEach(first, (name) => addThread(name));
++    yield* addThread("c1", { status: "cancelled" }, "a1");
++    const availableAt = DateTime.add(yield* DateTime.now, { seconds: 60 });
++    const queue = yield* taken(
++      [...first.map((name) => restartJob(name)), { ...restartJob("c1"), availableAt }],
++      memory(GIB),
++    );
++    yield* Queue.takeN(queue, 3);
++    assert.deepEqual(yield* nextAfter(queue, 10), ["b-alone", 10]);
++    yield* TestClock.adjust("55 seconds");
++    yield* continued("a2", "completed");
++    assert.deepEqual(yield* nextAfter(queue, 5), ["c1", 70]);
++  }));
++
++test("a later retry looks at the memory like any other", () =>
++  Effect.gen(function* () {
++    const first = names.slice(0, 3);
++    const retries = ["r1", "r2", "r3"];
++    yield* Effect.forEach([...first, ...retries], (name) => addThread(name));
++    const availableAt = DateTime.add(yield* DateTime.now, { seconds: 60 });
++    const queue = yield* taken(
++      [
++        ...first.map((name) => restartJob(name)),
++        ...retries.map((name) => ({ ...restartJob(name), availableAt })),
++      ],
++      memory(GIB),
++    );
++    yield* Queue.takeN(queue, 3);
++    yield* TestClock.adjust("85 seconds");
++    yield* continued("a", "completed");
++    assert.deepEqual(yield* nextAfter(queue, 5), ["r1", 90]);
++  }));
++
++it.effect.each([
++  { reading: "fails", hostMemory: Effect.die("no reading") },
++  { reading: "says 0", hostMemory: memory(0) },
++  { reading: "never comes", hostMemory: Effect.never },
++  { reading: "is enough on a large computer", hostMemory: memory(5 * GIB, 64 * GIB) },
++])("a memory reading that $reading holds no thread back", ({ hostMemory }) =>
++  fresh(
++    Effect.gen(function* () {
++      yield* Effect.forEach(["x", "y", "z"], (name) =>
++        addThread(name, { status: "running", restartContinuationOfRunId: runOf("old") }),
++      );
++      const waiting = names.slice(0, 4);
++      yield* Effect.forEach(waiting, (name) => addThread(name));
++      const asked = yield* Deferred.make<void>();
++      const queue = yield* taken(
++        waiting.map((name) => restartJob(name)),
++        Deferred.succeed(asked, undefined).pipe(Effect.andThen(hostMemory)),
++      );
++      yield* Queue.takeN(queue, 3);
++      yield* TestClock.adjust("10 seconds");
++      yield* Deferred.await(asked);
++      // The reading is given up after five seconds.
++      yield* TestClock.adjust("5 seconds");
++      assert.isAtMost((yield* Queue.take(queue))[1], 15);
++    }),
++  ),
++);
++
++test("a job that starts no agent, or follows a lost provider process, waits for nobody", () =>
++  Effect.gen(function* () {
++    yield* Effect.forEach(names.slice(0, 4), (name) => addThread(name));
++    yield* Effect.forEach(["stopped", "archived", "exited", "too-often"], (name) =>
++      addThread(name),
++    );
++    const now = yield* DateTime.now;
++    yield* (yield* EventSink.EventSinkV2).write({
++      events: [
++        {
++          id: EventId.make("stop"),
++          type: "turn-item.updated",
++          threadId: threadOf("stopped"),
++          runId: runOf("stopped"),
++          occurredAt: now,
++          payload: {
++            id: TurnItemId.make("stop"),
++            type: "run_interrupt_request",
++            threadId: threadOf("stopped"),
++            runId: runOf("stopped"),
++            nodeId: null,
++            providerThreadId: null,
++            providerTurnId: null,
++            nativeItemRef: null,
++            parentItemId: null,
++            ordinal: 1,
++            status: "completed",
++            title: "Interrupt requested",
++            message: "Stop",
++            startedAt: now,
++            completedAt: now,
++            updatedAt: now,
++          },
++        },
++        {
++          id: EventId.make("archive"),
++          type: "thread.archived",
++          threadId: threadOf("archived"),
++          occurredAt: now,
++          payload: { ...makeThread(threadOf("archived"), now), archivedAt: now },
++        },
++      ],
++    });
++    const queue = yield* taken([
++      ...names.slice(0, 4).map((name) => restartJob(name)),
++      restartJob("stopped"),
++      restartJob("archived"),
++      restartJob("exited", { cause: "provider_exit" }),
++      restartJob("too-often", { processLossCount: 4 }),
++    ]);
++    const first = (yield* Queue.takeN(queue, 7)).map(([name]) => name);
++    assert.includeMembers(first, ["stopped", "archived", "exited", "too-often"]);
++    yield* TestClock.adjust("10 seconds");
++    assert.equal((yield* Queue.take(queue))[1], 10);
++  }));
+diff --git a/apps/server/src/orchestration-v2/restartLane.ts b/apps/server/src/orchestration-v2/restartLane.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..806b52fba2a5b45079052c7457da97403edea58c
+--- /dev/null
++++ b/apps/server/src/orchestration-v2/restartLane.ts
+@@ -0,0 +1,216 @@
++import type { HostResourcesSnapshot } from "@t3tools/contracts/resourceTelemetry";
++import * as Clock from "effect/Clock";
++import * as DateTime from "effect/DateTime";
++import * as Duration from "effect/Duration";
++import * as Effect from "effect/Effect";
++import * as Fiber from "effect/Fiber";
++import * as Option from "effect/Option";
++import type * as Scope from "effect/Scope";
++import type * as SqlClient from "effect/sql/SqlClient";
++
++import type { OrchestrationEffectWorkerV2Shape } from "./EffectWorker.ts";
++
++/** A turn that was cut more often than this in a row is given up. */
++export const MAX_CONTINUATION_CHAIN = 3;
++/** Threads that go on together after a restart; the others follow one per interval. */
++const AT_ONCE = 3;
++const INTERVAL_MS = 10_000;
++const IDLE_POLL_MS = 30_000;
++const GIB = 1024 ** 3;
++
++/**
++ * Which waiting restart jobs may be taken before their turn: "passed" ones start no agent, and
++ * "memory-short" adds those that `mayGoWithShortMemory` names.
++ */
++export type RestartClaim = "passed" | "memory-short";
++
++export type HostMemory = Effect.Effect<
++  Pick<HostResourcesSnapshot, "availableMemoryBytes" | "totalMemoryBytes">
++>;
++
++/**
++ * With short memory the next thread may go while fewer than three continued threads count as at
++ * work. One with a thread below it that goes on or waits for that does not count: it may only wait
++ * for it. A thread below a continued one goes first, so no parent holds back what it waits for.
++ * A parent that works meanwhile is not counted either: one agent too many beats a standstill.
++ */
++const mayGoWithShortMemory = (sql: SqlClient.SqlClient, now: string) => sql`(
++  WITH RECURSIVE
++    at_work(thread_id) AS (
++      -- The partial index needs all five statuses.
++      SELECT thread_id FROM orchestration_v2_projection_runs
++        INDEXED BY orchestration_v2_projection_runs_recovery_idx
++      WHERE status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
++        AND status <> 'queued'
++        AND json_extract(payload_json, '$.restartContinuationOfRunId') IS NOT NULL
++    ),
++    -- Every thread that goes on or waits for that, with itself and all threads above it. One whose
++    -- next try is not due yet cannot be taken, so it is not first in line and holds nobody back.
++    line(below, waits, thread_id) AS (
++      SELECT thread_id, 0, thread_id FROM at_work
++      UNION
++      SELECT thread_id, status = 'pending' AND available_at <= ${now}, thread_id
++      FROM orchestration_v2_effect_outbox
++      WHERE effect_type = 'provider-runtime.continue' AND status IN ('pending', 'running')
++      UNION
++      SELECT line.below, line.waits, json_extract(child.payload_json, '$.lineage.parentThreadId')
++      FROM line
++      JOIN orchestration_v2_projection_threads AS child ON child.thread_id = line.thread_id
++      WHERE json_extract(child.payload_json, '$.lineage.relationshipToParent') = 'subagent'
++        AND json_extract(child.payload_json, '$.lineage.parentThreadId') IS NOT NULL
++    ),
++    first_in_line(thread_id) AS (
++      SELECT line.below FROM line JOIN at_work ON at_work.thread_id = line.thread_id
++      WHERE line.waits = 1
++    )
++  SELECT (
++      SELECT COUNT(*) FROM at_work
++      WHERE thread_id NOT IN (SELECT thread_id FROM line WHERE below <> thread_id)
++    ) < ${AT_ONCE}
++    AND (
++      candidate.thread_id IN (SELECT thread_id FROM first_in_line)
++      OR NOT EXISTS (SELECT 1 FROM first_in_line)
++    )
++)`;
++
++/** SQL on the outbox row `candidate`, a `provider-runtime.continue`. */
++export const restartClaimable = (
++  sql: SqlClient.SqlClient,
++  claim: RestartClaim | undefined,
++  now: string | undefined,
++) =>
++  claim === undefined || now === undefined
++    ? sql`1 = 1`
++    : sql`(
++        json_extract(candidate.payload_json, '$.cause') = 'provider_exit'
++        OR json_extract(candidate.payload_json, '$.processLossCount') > ${MAX_CONTINUATION_CHAIN}
++        OR EXISTS (
++          SELECT 1 FROM orchestration_v2_projection_threads AS thread
++          WHERE thread.thread_id = candidate.thread_id
++            AND (thread.archived_at IS NOT NULL OR thread.deleted_at IS NOT NULL)
++        )
++        OR EXISTS (
++          SELECT 1 FROM orchestration_v2_projection_turn_items AS stop
++          WHERE stop.thread_id = candidate.thread_id
++            AND stop.run_id = json_extract(candidate.payload_json, '$.sourceRunId')
++            AND stop.type = 'run_interrupt_request'
++            AND stop.status = 'completed'
++        )
++        OR EXISTS (
++          SELECT 1 FROM orchestration_v2_projection_runs AS source
++          JOIN orchestration_v2_projection_runs AS later
++            ON later.thread_id = source.thread_id AND later.run_id <> source.run_id
++          WHERE source.run_id = json_extract(candidate.payload_json, '$.sourceRunId')
++            AND later.status <> 'queued'
++            AND NOT (
++              later.status = 'cancelled'
++              AND json_extract(later.payload_json, '$.startedAt') IS NULL
++              AND json_extract(later.payload_json, '$.restartContinuationOfRunId') IS NULL
++            )
++            AND (
++              later.completed_at IS NULL
++              OR later.completed_at > source.completed_at
++              OR (later.completed_at = source.completed_at AND later.ordinal > source.ordinal)
++            )
++        )
++        OR ${claim === "passed" ? sql`1 = 0` : mayGoWithShortMemory(sql, now)}
++      )`;
++
++/**
++ * Agents may use all but a quarter of the RAM, at most 4 GiB (agentScope.ts); one more needs 1 GiB
++ * below that. A reading that fails, takes too long or says 0 never holds a thread back.
++ */
++const hasRoom = (memory: HostMemory | undefined) =>
++  memory === undefined
++    ? Effect.succeed(true)
++    : memory.pipe(
++        Effect.map(
++          ({ availableMemoryBytes: available, totalMemoryBytes: total }) =>
++            !(available > 0 && total > 0) || available >= Math.min(total / 4, 4 * GIB) + GIB,
++        ),
++        Effect.timeoutOption("5 seconds"),
++        Effect.map(Option.getOrElse(() => true)),
++        Effect.catchCause(() => Effect.succeed(true)),
++      );
++
++/**
++ * Continues the threads a restart cut, one after another. It waits before it takes a job, so a
++ * waiting job stays pending: it blocks nothing in its thread and outlives another restart.
++ */
++export const runRestartLane = Effect.fnUntraced(function* ({
++  worker,
++  scope,
++  hostMemory,
++}: {
++  readonly worker: OrchestrationEffectWorkerV2Shape;
++  readonly scope: Scope.Scope;
++  readonly hostMemory: HostMemory | undefined;
++}) {
++  // Counts on for the server's life: from 0 again, later retries would pass by the memory check.
++  let begun = 0;
++  let lastAt = Number.NEGATIVE_INFINITY;
++  let saidShort = false;
++
++  // A job that hangs is left running: the next one waits for it no longer than for its own turn.
++  const take = (count: number, restartClaim?: RestartClaim) =>
++    Effect.forEach(
++      Array.from({ length: count }),
++      () =>
++        worker.runOnce({ lane: "restarts", restartClaim }).pipe(
++          Effect.catchCause((cause) =>
++            Effect.logWarning("Orchestration effect worker failed", cause).pipe(Effect.as(false)),
++          ),
++          Effect.forkIn(scope),
++          Effect.flatMap(Fiber.join),
++          Effect.timeoutOption(Duration.millis(INTERVAL_MS)),
++          Effect.map(Option.getOrElse(() => true)),
++        ),
++      { concurrency: "unbounded" },
++    ).pipe(Effect.map((taken) => taken.filter(Boolean).length));
++
++  while (true) {
++    while ((yield* take(1, "passed")) > 0) yield* Effect.yieldNow;
++
++    const next = yield* worker
++      .nextClaimableAt({ lane: "restarts" })
++      .pipe(
++        Effect.catchCause((cause) =>
++          Effect.logWarning("Failed to read the next restart continuation", cause).pipe(
++            Effect.as(Option.none<DateTime.Utc>()),
++          ),
++        ),
++      );
++    const now = yield* Clock.currentTimeMillis;
++    const untilNext = Option.match(next, {
++      onNone: () => IDLE_POLL_MS,
++      onSome: (at) => DateTime.toEpochMillis(at) - now,
++    });
++    const due = untilNext <= 0;
++    const untilTurn = lastAt + INTERVAL_MS - now;
++    if (due && (begun < AT_ONCE || untilTurn <= 0)) {
++      const room = begun < AT_ONCE || (yield* hasRoom(hostMemory));
++      const taken = yield* take(Math.max(1, AT_ONCE - begun), room ? undefined : "memory-short");
++      if (taken > 0) {
++        begun += taken;
++        lastAt = yield* Clock.currentTimeMillis;
++        saidShort = false;
++        continue;
++      }
++      if (!room && !saidShort) {
++        saidShort = true;
++        yield* Effect.logInfo("orchestration-v2.restart-continuation.waits-for-memory");
++      }
++    }
++    const waitMs = !due
++      ? Math.min(untilNext, IDLE_POLL_MS)
++      : begun < AT_ONCE
++        ? 1_000
++        : untilTurn > 0
++          ? untilTurn
++          : INTERVAL_MS;
++    yield* Effect.raceFirst(
++      worker.awaitWork("restarts"),
++      Effect.sleep(Duration.millis(Math.max(1, waitMs))),
++    );
++  }
++});
+diff --git a/apps/server/src/orchestration-v2/restartNotice.test.ts b/apps/server/src/orchestration-v2/restartNotice.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..911bca1c412c99bdda511dd6e7a5591f1a48ef1d
+--- /dev/null
++++ b/apps/server/src/orchestration-v2/restartNotice.test.ts
+@@ -0,0 +1,46 @@
++import { assert, it } from "@effect/vitest";
++import {
++  CommandId,
++  EventId,
++  RunAttemptId,
++  RunId,
++  ThreadId,
++  TurnItemId,
++} from "@t3tools/contracts/baseSchemas";
++import * as DateTime from "effect/DateTime";
++import * as Effect from "effect/Effect";
++
++import { makeRun, makeThread, threadCreatedEvent } from "../../testkit/PersistenceFixtures.ts";
++import { withRestartNotice } from "./restartNotice.ts";
++
++it.effect("a finished turn that lost no work is not told that it goes on", () =>
++  Effect.gen(function* () {
++    const now = yield* DateTime.now;
++    const threadId = ThreadId.make("thread");
++    const run = makeRun(threadId, RunId.make("run"), now, {
++      activeAttemptId: RunAttemptId.make("attempt"),
++    });
++    const events = [threadCreatedEvent("any", makeThread(threadId, now))];
++    // The stop wrote the job while the work still ran, and then closed the session in order.
++    const job = {
++      id: `effect:restart-continuation:${run.id}`,
++      commandId: CommandId.make("stop"),
++      threadId,
++      request: { type: "provider-runtime.continue" as const, sourceRunId: run.id },
++    };
++    const told = yield* withRestartNotice({
++      events,
++      effects: [job],
++      projection: { thread: makeThread(threadId, now), runs: [run], providerTurns: [] },
++      outbox: { get: () => Effect.succeedNone },
++      projections: {
++        getThreadRecords: () => Effect.die("not read"),
++        getMessagesById: () => Effect.die("not read"),
++      },
++      noticeId: () => TurnItemId.make("notice"),
++      allocateEventId: () => Effect.succeed(EventId.make("event")),
++      now,
++    });
++    assert.deepEqual(told, events);
++  }),
++);
+diff --git a/apps/server/src/orchestration-v2/restartNotice.ts b/apps/server/src/orchestration-v2/restartNotice.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..69dde78002babf4a9a7b10536fcb871116069514
+--- /dev/null
++++ b/apps/server/src/orchestration-v2/restartNotice.ts
+@@ -0,0 +1,136 @@
++import type { EventId, RunId, TurnItemId } from "@t3tools/contracts/baseSchemas";
++import {
++  RESTART_GIVEN_UP_NOTICE,
++  RESTART_GOES_ON_NOTICE,
++  idleCompactionOf,
++  isCompactionCommandMessage,
++  isNativeMaintenanceCommand,
++  type OrchestrationV2DomainEvent,
++  type OrchestrationV2Run,
++} from "@t3tools/contracts/orchestrationV2";
++import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
++import type * as DateTime from "effect/DateTime";
++import * as Effect from "effect/Effect";
++import * as Option from "effect/Option";
++
++import type { EffectOutboxV2Shape, PendingOrchestrationEffectV2 } from "./EffectOutbox.ts";
++import type { ProjectionRuntimeRecoveryState, ProjectionStoreV2Shape } from "./ProjectionStore.ts";
++import { isRestartContinuationSource, neverStarted } from "./RestartBackgroundNote.ts";
++import { restartStopRequested } from "./RestartContinuation.ts";
++import { MAX_CONTINUATION_CHAIN } from "./restartLane.ts";
++
++const latestRun = (runs: ReadonlyArray<OrchestrationV2Run>) =>
++  runs
++    .filter((run) => run.status !== "queued" && !neverStarted(run))
++    .reduce<OrchestrationV2Run | undefined>(
++      (latest, run) => (latest === undefined || runRanAfter(run, latest) ? run : latest),
++      undefined,
++    );
++
++interface NoticeInput<E> {
++  readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
++  readonly effects: ReadonlyArray<PendingOrchestrationEffectV2>;
++  readonly projection: Pick<ProjectionRuntimeRecoveryState, "thread" | "runs" | "providerTurns">;
++  readonly outbox: Pick<EffectOutboxV2Shape, "get">;
++  readonly projections: Pick<ProjectionStoreV2Shape, "getThreadRecords" | "getMessagesById">;
++  readonly noticeId: (runId: RunId) => TurnItemId;
++  readonly allocateEventId: () => Effect.Effect<EventId, E>;
++  readonly now: DateTime.Utc;
++}
++
++const addNotice = Effect.fn("RestartNotice.addNotice")(function* <E>(input: NoticeInput<E>) {
++  const { events, projection, projections } = input;
++  const { thread } = projection;
++  const run = latestRun(projection.runs);
++  if (run === undefined || events.length === 0) return events;
++  // A normal stop wrote the job before this pass, and the first job written is the one that runs.
++  const id = `effect:restart-continuation:${run.id}`;
++  const written = Option.getOrUndefined(yield* input.outbox.get(id));
++  const request =
++    written === undefined
++      ? input.effects.find((effect) => effect.id === id)?.request
++      : written.status === "pending" || written.status === "running"
++        ? written.request
++        : undefined;
++  if (request?.type !== "provider-runtime.continue") return events;
++  const lost = events.findLast(
++    (event) => event.type === "run.background-work-cancelled" && event.payload.runId === run.id,
++  );
++  const source = lost?.type === "run.background-work-cancelled" ? { ...run, ...lost.payload } : run;
++  // A stop that closed the session in order lost no work, so a finished turn has nothing to go on.
++  if (run.status === "completed" && !isRestartContinuationSource(source, projection.providerTurns))
++    return events;
++  if (yield* restartStopRequested(projections.getThreadRecords, thread, run)) return events;
++  const message = (yield* projections.getMessagesById(thread.id, [run.userMessageId])).get(
++    run.userMessageId,
++  );
++  if (
++    message !== undefined &&
++    isNativeMaintenanceCommand(message) &&
++    (!isCompactionCommandMessage(message) || idleCompactionOf(message) === "beforeCacheExpires")
++  )
++    return events;
++  const text =
++    (request.processLossCount ?? 0) > MAX_CONTINUATION_CHAIN
++      ? RESTART_GIVEN_UP_NOTICE
++      : RESTART_GOES_ON_NOTICE;
++  const noticeId = input.noticeId(run.id);
++  let found = false;
++  const told = events.map((event): OrchestrationV2DomainEvent => {
++    if (
++      event.type !== "turn-item.updated" ||
++      event.payload.id !== noticeId ||
++      event.payload.type !== "system_notice"
++    )
++      return event;
++    found = true;
++    return { ...event, payload: { ...event.payload, message: text } };
++  });
++  // A finished turn whose background work was cut has no notice of its own yet.
++  if (found || run.status !== "completed") return told;
++  return [
++    ...told,
++    {
++      id: yield* input.allocateEventId(),
++      type: "turn-item.updated",
++      threadId: thread.id,
++      runId: run.id,
++      ...(run.rootNodeId === null ? {} : { nodeId: run.rootNodeId }),
++      providerInstanceId: run.providerInstanceId,
++      occurredAt: input.now,
++      payload: {
++        id: noticeId,
++        type: "system_notice",
++        threadId: thread.id,
++        runId: run.id,
++        nodeId: run.rootNodeId,
++        providerThreadId: run.providerThreadId,
++        providerTurnId: null,
++        nativeItemRef: null,
++        parentItemId: null,
++        ordinal: 0,
++        status: "completed",
++        title: "Server restarted",
++        message: text,
++        startedAt: input.now,
++        completedAt: input.now,
++        updatedAt: input.now,
++      },
++    } satisfies OrchestrationV2DomainEvent,
++  ];
++});
++
++/**
++ * The events of a thread's recovery, with the notice saying that the thread goes on by itself, or
++ * that it was given up. The notice stays as it was when neither is certain.
++ */
++export const withRestartNotice = <E>(input: NoticeInput<E>) =>
++  addNotice(input).pipe(
++    // Recovery matters more than its words: a thread is recovered with the old notice then.
++    Effect.catch((cause) =>
++      Effect.logWarning("Could not tell what a thread does after a restart", {
++        threadId: input.projection.thread.id,
++        cause,
++      }).pipe(Effect.as(input.events)),
++    ),
++  );
+diff --git a/apps/server/src/orchestration-v2/runtimeLayer.ts b/apps/server/src/orchestration-v2/runtimeLayer.ts
+index 3c4f05c26490665413222158372117a61cc8b989..eafc9973e6e08674a0aff63f16d8d8bee9c0fdde 100644
+--- a/apps/server/src/orchestration-v2/runtimeLayer.ts
++++ b/apps/server/src/orchestration-v2/runtimeLayer.ts
+@@ -190,2 +190,3 @@ const layerProviderTurnStartServiceProvided = ProviderTurnStartService.layer.pip
+       DelegateLaunches.layer,
++      EffectOutbox.layer,
+       BackgroundCompactionService.layer,
+diff --git a/apps/server/src/serverRuntimeStartup.test.ts b/apps/server/src/serverRuntimeStartup.test.ts
+index 4293f83d38fee4aa6ffb64a23b4c2572a4aeff17..4d4f9309f4e5804f98e00c0a62cda4593b515661 100644
+--- a/apps/server/src/serverRuntimeStartup.test.ts
++++ b/apps/server/src/serverRuntimeStartup.test.ts
+@@ -66,2 +66,3 @@ import * as PreviewAgentActivity from "./preview/PreviewAgentActivity.ts";
+ import * as ExternalLauncher from "./process/externalLauncher.ts";
++import * as HostResources from "./resourceTelemetry/HostResources.ts";
+ import * as ProjectEnrichmentService from "./project/ProjectEnrichmentService.ts";
+@@ -459,2 +460,10 @@ const layerStartupDependencies = (options: {
+     layerTestAnalytics,
++    Layer.succeed(
++      HostResources.HostResources,
++      HostResources.HostResources.of({
++        read: Effect.never,
++        pressure: Stream.never,
++        readPressure: Effect.never,
++      }),
++    ),
+     ExternalLauncher.layer.pipe(Layer.provide(layerCoreBase)),
+diff --git a/apps/server/src/serverRuntimeStartup.ts b/apps/server/src/serverRuntimeStartup.ts
+index 0621ac981c720890d090c2a4a6a15afe8d8df37e..75e773453bd76dd8b64a7713b9c3491128ab6e0c 100644
+--- a/apps/server/src/serverRuntimeStartup.ts
++++ b/apps/server/src/serverRuntimeStartup.ts
+@@ -59,2 +59,3 @@ import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
+ import * as AgentAwarenessRelay from "./relay/AgentAwarenessRelay.ts";
++import * as HostResources from "./resourceTelemetry/HostResources.ts";
+ import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
+@@ -564,2 +565,3 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
+   const httpListening = yield* Deferred.make<void>();
++  const hostResources = yield* HostResources.HostResources;
+   const effectWorkerFiber = yield* Ref.make<Fiber.Fiber<void, never> | null>(null);
+@@ -674,3 +676,3 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
+             startEffectWorkerWithRelay({
+-              runWorker: EffectWorker.runDaemon,
++              runWorker: EffectWorker.runDaemonWithOptions({ hostMemory: hostResources.read }),
+               startRelay: agentAwarenessRelay.start(),
+diff --git a/apps/server/stories/RestartNotice.story.ts b/apps/server/stories/RestartNotice.story.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..4d9263ef3c51b60e49c4f7d51de75574994a99f7
+--- /dev/null
++++ b/apps/server/stories/RestartNotice.story.ts
+@@ -0,0 +1,78 @@
++import { assert, describe, it } from "@effect/vitest";
++import type { ThreadId } from "@t3tools/contracts/baseSchemas";
++import {
++  RESTART_GIVEN_UP_NOTICE,
++  RESTART_GOES_ON_NOTICE,
++} from "@t3tools/contracts/orchestrationV2";
++import { Provider, Story, Thread } from "../testkit/story/Story.ts";
++
++/** What the thread says about each of its turns that a restart reached. */
++const says = (threadId: ThreadId, expected: ReadonlyArray<string>) =>
++  Story.projection(threadId, (p) =>
++    assert.deepEqual(
++      p.turnItems.flatMap((item) => (item.type === "system_notice" ? [item.message] : [])),
++      expected,
++    ),
++  );
++
++describe("Spec: what a thread says after a restart", () => {
++  const story = Story.make({ name: "restart-notice", continueThreadsAfterServerUpdate: true });
++  const off = Story.make({ name: "restart-notice-off", continueThreadsAfterServerUpdate: false });
++  const cancelled = "Cancelled because the server restarted before the provider work completed.";
++
++  it.effect("it goes on by itself, until it was cut too often", () => {
++    const t1 = Thread.ref("notice-chain");
++    const goesOn = (times: number) => Array.from({ length: times }, () => RESTART_GOES_ON_NOTICE);
++    return story(
++      Story.runningTurn(t1, "long job"),
++      [1, 2, 3].flatMap((times) => [
++        Story.advance("8 minutes"),
++        Story.reconcile("startup"),
++        says(t1, goesOn(times)),
++        ...Story.turnStarts(t1),
++      ]),
++      Story.advance("8 minutes"),
++      Story.reconcile("startup"),
++      Story.runs(t1, ["cancelled", "cancelled", "cancelled", "cancelled"]),
++      says(t1, [...goesOn(3), RESTART_GIVEN_UP_NOTICE]),
++    );
++  });
++
++  it.effect("it promises nothing when it does not go on", () => {
++    const disabled = Thread.ref("notice-disabled");
++    return off(
++      Story.runningTurn(disabled, "long job"),
++      Story.reconcile("startup"),
++      says(disabled, [cancelled]),
++    );
++  });
++
++  it.effect("it promises nothing after a Stop", () => {
++    const t1 = Thread.ref("notice-stop");
++    return story(
++      Story.runningTurn(t1, "stop me"),
++      Story.when(Thread.stop(t1)),
++      Story.call(Provider.interruptTurn, { threadId: t1 }),
++      Story.reconcile("startup", { abortInFlightCalls: true }),
++      says(t1, [cancelled]),
++      Story.runs(t1, ["cancelled"]),
++    );
++  });
++
++  it.effect("a finished turn whose background work was cut says it too", () => {
++    const t1 = Thread.ref("notice-background");
++    return story(
++      Story.runningTurn(t1, "watch the build"),
++      Story.emit(
++        Provider.backgroundTasks(t1, [
++          { taskId: "build", kind: "command", description: "build", awaited: true },
++        ]),
++      ),
++      Story.emit(Provider.turnCompleted(t1)),
++      Story.reconcile("startup"),
++      says(t1, [RESTART_GOES_ON_NOTICE]),
++      Story.turnStarts(t1, /build/),
++      Story.runs(t1, ["completed", "running"]),
++    );
++  });
++});
+diff --git a/apps/server/stories/RestartOneByOne.story.ts b/apps/server/stories/RestartOneByOne.story.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..9e3e97d9362b73d52b3588333c9c3d4bddd19290
+--- /dev/null
++++ b/apps/server/stories/RestartOneByOne.story.ts
+@@ -0,0 +1,440 @@
++import * as NodeServices from "@effect/platform-node/NodeServices";
++import { assert, describe, it } from "@effect/vitest";
++import {
++  CommandId,
++  MessageId,
++  ProjectId,
++  ScheduledTaskId,
++  ThreadId,
++} from "@t3tools/contracts/baseSchemas";
++import { RESTART_GOES_ON_NOTICE } from "@t3tools/contracts/orchestrationV2";
++import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
++import * as Clock from "effect/Clock";
++import * as Context from "effect/Context";
++import * as Effect from "effect/Effect";
++import * as Fiber from "effect/Fiber";
++import * as FileSystem from "effect/FileSystem";
++import * as Layer from "effect/Layer";
++import * as Option from "effect/Option";
++import * as Ref from "effect/Ref";
++import * as SqlClient from "effect/sql/SqlClient";
++import * as TestClock from "effect/testing/TestClock";
++
++import * as EffectOutbox from "../src/orchestration-v2/EffectOutbox.ts";
++import * as EffectWorker from "../src/orchestration-v2/EffectWorker.ts";
++import * as Orchestrator from "../src/orchestration-v2/Orchestrator.ts";
++import * as ProviderAdapterRegistry from "../src/orchestration-v2/ProviderAdapterRegistry.ts";
++import * as ProviderRuntimeRecovery from "../src/orchestration-v2/ProviderRuntimeRecoveryService.ts";
++import { CUT_TURN_NOTE } from "../src/orchestration-v2/restartCutTurnNote.ts";
++import type { HostMemory } from "../src/orchestration-v2/restartLane.ts";
++import * as SqlitePersistence from "../src/persistence/Sqlite.ts";
++import { type CapturedTurn, makeCapturingCodexAdapter } from "../testkit/CapturingCodexAdapter.ts";
++import * as ProviderReplayHarness from "../testkit/ProviderReplayHarness.ts";
++
++const GIB = 1024 ** 3;
++const instanceId = ProviderInstanceId.make("codex");
++const modelSelection = { instanceId, model: "test-model" };
++
++const until = Effect.fnUntraced(function* <E, R>(check: Effect.Effect<boolean, E, R>) {
++  for (let tries = 0; !(yield* check); tries++) {
++    if (tries === 1_000) return yield* Effect.die("It did not happen.");
++    yield* TestClock.withLive(Effect.sleep("5 millis"));
++  }
++});
++
++/** A server on a database that others used before: its recovery, then its real worker. */
++const startServer = Effect.fnUntraced(function* (
++  hostMemory?: HostMemory,
++  // The turn runs until the server is gone.
++  holdTurn: Effect.Effect<void> = Effect.never,
++) {
++  const sql = yield* SqlClient.SqlClient;
++  const started = yield* Ref.make<ReadonlyArray<{ threadId: ThreadId; second: number }>>([]);
++  const captured = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
++  const adapter = makeCapturingCodexAdapter(captured, {
++    response: "unused",
++    modelSelection,
++    holdTurn,
++  });
++  const beganAt = yield* Clock.currentTimeMillis;
++  const runtime = yield* Layer.build(
++    ProviderReplayHarness.layerWithRegistry(
++      { name: "restart-one-by-one" },
++      ProviderAdapterRegistry.layerFromAdapters([
++        {
++          ...adapter,
++          openSession: (input) =>
++            Effect.map(adapter.openSession(input), (session) => ({
++              ...session,
++              startTurn: Effect.fnUntraced(function* (
++                turn: Parameters<typeof session.startTurn>[0],
++              ) {
++                const second = ((yield* Clock.currentTimeMillis) - beganAt) / 1_000;
++                yield* session.startTurn(turn);
++                yield* Ref.update(started, (all) => [...all, { threadId: turn.threadId, second }]);
++              }),
++            })),
++        },
++      ]),
++      {
++        runEffectWorker: false,
++        continueThreadsAfterServerUpdate: true,
++        databaseLayer: Layer.succeed(SqlClient.SqlClient, sql),
++        settings: {
++          providerInstances: {
++            [instanceId]: { driver: ProviderDriverKind.make("codex"), enabled: true },
++          },
++        },
++      },
++    ),
++  );
++  const orchestrator = Context.get(runtime, Orchestrator.OrchestratorV2);
++  const outbox = Context.get(runtime, EffectOutbox.EffectOutboxV2);
++  const recovery = Context.get(runtime, ProviderRuntimeRecovery.ProviderRuntimeRecoveryService);
++  yield* recovery.recover;
++  yield* orchestrator.recoverDelegatedTasks;
++  const worker = yield* EffectWorker.runDaemonWithOptions(
++    hostMemory === undefined ? {} : { hostMemory },
++  ).pipe(Effect.provideContext(runtime), Effect.forkScoped);
++
++  const runs = (threadId: ThreadId) =>
++    Effect.map(orchestrator.getThreadProjection(threadId), (projection) => projection.runs);
++  const send = (threadId: ThreadId, text: string) =>
++    orchestrator.dispatch({
++      type: "message.dispatch",
++      commandId: CommandId.make(`send:${threadId}:${text}`),
++      threadId,
++      messageId: MessageId.make(`message:${threadId}:${text}`),
++      text,
++      attachments: [],
++      dispatchMode: { type: "start_immediately" },
++      createdBy: "user",
++      creationSource: "web",
++    });
++  return {
++    orchestrator,
++    started: Ref.get(started),
++    sentTo: (threadId: ThreadId) =>
++      Effect.map(Ref.get(captured), (turns) =>
++        turns.flatMap((turn) => (turn.threadId === threadId ? [turn.text] : [])),
++      ),
++    runs,
++    send,
++    startedCount: (count: number) =>
++      until(Effect.map(Ref.get(started), (all) => all.length >= count)),
++    startThread: Effect.fnUntraced(function* (name: string) {
++      const threadId = ThreadId.make(name);
++      yield* orchestrator.dispatch({
++        type: "thread.create",
++        commandId: CommandId.make(`create:${name}`),
++        threadId,
++        projectId: ProjectId.make("project"),
++        title: name,
++        modelSelection,
++        runtimeMode: "full-access",
++        interactionMode: "default",
++        branch: null,
++        worktreePath: null,
++        createdBy: "user",
++        creationSource: "web",
++      });
++      yield* send(threadId, "work");
++      return threadId;
++    }),
++    working: (threadId: ThreadId) =>
++      until(
++        Effect.map(orchestrator.getThreadProjection(threadId), (projection) =>
++          projection.providerTurns.some((turn) => turn.status === "running"),
++        ),
++      ),
++    restartJob: Effect.fnUntraced(function* (threadId: ThreadId) {
++      const cut = (yield* runs(threadId))[0]!;
++      const job = yield* outbox.get(`effect:restart-continuation:${cut.id}`);
++      return Option.getOrThrow(job).status;
++    }),
++    // SIGKILL: nothing is written any more, and nothing is put in order.
++    kill: Fiber.interrupt(worker),
++    // A normal stop, in the server's own order.
++    stop: Fiber.interrupt(worker).pipe(
++      Effect.andThen(recovery.prepareForShutdown),
++      Effect.andThen(recovery.reconcile("shutdown")),
++    ),
++    notices: (threadId: ThreadId) =>
++      Effect.map(orchestrator.getThreadProjection(threadId), ({ turnItems }) =>
++        turnItems.flatMap((item) => (item.type === "system_notice" ? [item.message] : [])),
++      ),
++  };
++});
++
++const names = (count: number) => Array.from({ length: count }, (_, index) => `thread-${index}`);
++const cutThreads = Effect.fnUntraced(function* (count: number) {
++  const server = yield* startServer();
++  const threadIds = yield* Effect.forEach(names(count), server.startThread);
++  yield* Effect.forEach(threadIds, server.working);
++  yield* server.kill;
++  yield* TestClock.adjust("1 second");
++  return threadIds;
++});
++
++describe("Spec: many threads after a restart", () => {
++  it.effect(
++    "three go on at once, then one every ten seconds; none is lost, none goes on twice",
++    () =>
++      Effect.gen(function* () {
++        const threadIds = yield* cutThreads(6);
++        const server = yield* startServer();
++        yield* server.startedCount(3);
++        const early = new Set((yield* server.started).map(({ threadId }) => threadId));
++        for (const threadId of threadIds) {
++          assert.deepEqual(yield* server.notices(threadId), [RESTART_GOES_ON_NOTICE]);
++          if (!early.has(threadId)) assert.equal(yield* server.restartJob(threadId), "pending");
++        }
++        for (const count of [4, 5, 6]) {
++          yield* TestClock.adjust("10 seconds");
++          yield* server.startedCount(count);
++        }
++        yield* TestClock.adjust("2 minutes");
++        const started = yield* server.started;
++        assert.deepEqual(
++          started.map(({ second }) => second),
++          [0, 0, 0, 10, 20, 30],
++        );
++        assert.sameMembers(
++          started.map(({ threadId }) => threadId),
++          threadIds,
++        );
++        for (const threadId of threadIds) {
++          yield* server.working(threadId);
++          const runs = yield* server.runs(threadId);
++          assert.deepEqual(
++            runs.map((run) => run.restartContinuationOfRunId),
++            [undefined, runs[0]!.id],
++          );
++        }
++      }).pipe(Effect.provide(SqlitePersistence.layerMemory), Effect.scoped),
++  );
++
++  it.effect(
++    "a message starts a waiting thread at once, and its restart job makes no second turn",
++    () =>
++      Effect.gen(function* () {
++        const threadIds = yield* cutThreads(5);
++        const server = yield* startServer();
++        yield* server.startedCount(3);
++        const early = new Set((yield* server.started).map(({ threadId }) => threadId));
++        const [asked, other] = threadIds.filter((threadId) => !early.has(threadId));
++        assert.equal(yield* server.restartJob(asked!), "pending");
++
++        yield* server.send(asked!, "now");
++        yield* server.startedCount(4);
++        // Without a turn of its own: the clock has not moved.
++        yield* until(Effect.map(server.restartJob(asked!), (status) => status === "succeeded"));
++        yield* TestClock.adjust("10 seconds");
++        yield* server.startedCount(5);
++        yield* TestClock.adjust("2 minutes");
++
++        assert.deepEqual(
++          (yield* server.started).slice(3).map(({ threadId, second }) => [threadId, second]),
++          [
++            [asked, 0],
++            [other, 10],
++          ],
++        );
++        const { runs, messages } = yield* server.orchestrator.getThreadProjection(asked!);
++        assert.lengthOf(runs, 2);
++        assert.isUndefined(runs[1]!.restartContinuationOfRunId);
++        assert.equal(messages.find((message) => message.runId === runs[1]!.id)?.text, "now");
++        assert.deepEqual(yield* server.sentTo(asked!), ["now"]);
++      }).pipe(Effect.provide(SqlitePersistence.layerMemory), Effect.scoped),
++  );
++
++  it.effect(
++    "a message nobody typed starts a waiting thread at once and takes the cut turn along",
++    () =>
++      Effect.gen(function* () {
++        const threadIds = yield* cutThreads(5);
++        const server = yield* startServer(undefined, Effect.void);
++        yield* server.startedCount(3);
++        const early = new Set((yield* server.started).map(({ threadId }) => threadId));
++        const [helped, scheduled] = threadIds.filter((threadId) => !early.has(threadId));
++        const sendFrom = (threadId: ThreadId, text: string, sender: object = {}) =>
++          server.orchestrator.dispatch({
++            type: "message.dispatch",
++            commandId: CommandId.make(`send:${text}`),
++            threadId,
++            messageId: MessageId.make(`message:${text}`),
++            text,
++            attachments: [],
++            dispatchMode: { type: "queue_after_active" },
++            createdBy: "agent",
++            creationSource: "mcp",
++            ...sender,
++          });
++        const completed = (threadId: ThreadId, count: number) =>
++          until(
++            Effect.map(
++              server.runs(threadId),
++              (runs) => runs.filter(({ status }) => status === "completed").length === count,
++            ),
++          );
++        yield* sendFrom(helped!, "the helper is done");
++        yield* sendFrom(scheduled!, "the nightly check", {
++          createdBy: "user",
++          creationSource: "web",
++          scheduledTaskId: ScheduledTaskId.make("nightly"),
++        });
++        yield* server.startedCount(5);
++        for (const [threadId, text] of [
++          [helped!, "the helper is done"],
++          [scheduled!, "the nightly check"],
++        ] as const) {
++          const sent = (yield* server.sentTo(threadId))[0]!;
++          assert.include(sent, CUT_TURN_NOTE);
++          assert.include(sent, text);
++          yield* until(Effect.map(server.restartJob(threadId), (status) => status === "succeeded"));
++          yield* completed(threadId, 1);
++          const { messages } = yield* server.orchestrator.getThreadProjection(threadId);
++          assert.isTrue(messages.some((message) => message.text === text));
++        }
++        // The next one finds the cut turn told of already.
++        yield* sendFrom(helped!, "the second helper is done");
++        yield* completed(helped!, 2);
++        assert.notInclude((yield* server.sentTo(helped!))[1]!, CUT_TURN_NOTE);
++
++        yield* TestClock.adjust("2 minutes");
++        assert.sameDeepMembers(
++          (yield* server.started).slice(3).map(({ threadId, second }) => [threadId, second]),
++          [helped, scheduled, helped].map((threadId) => [threadId, 0]),
++        );
++        for (const threadId of [helped!, scheduled!])
++          for (const run of yield* server.runs(threadId))
++            assert.isUndefined(run.restartContinuationOfRunId);
++      }).pipe(Effect.provide(SqlitePersistence.layerMemory), Effect.scoped),
++  );
++
++  it.effect.each([{ end: "normal stop" }, { end: "sudden death" }])(
++    "a $end while threads wait loses none and continues none twice",
++    ({ end }) =>
++      Effect.gen(function* () {
++        const threadIds = yield* cutThreads(5);
++        const first = yield* startServer();
++        yield* first.startedCount(3);
++        const early = new Set((yield* first.started).map(({ threadId }) => threadId));
++        yield* Effect.forEach(early, first.working);
++        const sql = yield* SqlClient.SqlClient;
++        let database: Layer.Layer<SqlClient.SqlClient> = Layer.succeed(SqlClient.SqlClient, sql);
++        if (end === "normal stop") yield* first.stop;
++        else {
++          // The disk as it is at this moment: nothing the first server does later reaches it.
++          const fs = yield* FileSystem.FileSystem;
++          const file = `${yield* fs.makeTempDirectoryScoped({ prefix: "restart-story-" })}/state.sqlite`;
++          yield* sql`VACUUM INTO ${file}`;
++          database = SqlitePersistence.layerFromPath(file).pipe(
++            Layer.provide(NodeServices.layer),
++            Layer.orDie,
++          );
++        }
++        yield* TestClock.adjust("1 second");
++
++        yield* Effect.gen(function* () {
++          const second = yield* startServer();
++          yield* second.startedCount(3);
++          for (const count of [4, 5]) {
++            yield* TestClock.adjust("10 seconds");
++            yield* second.startedCount(count);
++          }
++          yield* TestClock.adjust("2 minutes");
++          const started = yield* second.started;
++          assert.deepEqual(
++            started.map((turn) => turn.second),
++            [0, 0, 0, 10, 20],
++          );
++          assert.sameMembers(
++            started.map(({ threadId }) => threadId),
++            threadIds,
++          );
++          for (const threadId of threadIds) {
++            const cuts = early.has(threadId) ? 2 : 1;
++            assert.lengthOf(yield* second.runs(threadId), cuts + 1);
++            assert.deepEqual(
++              yield* second.notices(threadId),
++              Array.from({ length: cuts }, () => RESTART_GOES_ON_NOTICE),
++            );
++          }
++        }).pipe(Effect.provide(database));
++      }).pipe(Effect.provide([SqlitePersistence.layerMemory, NodeServices.layer]), Effect.scoped),
++  );
++
++  it.effect("the fourth waits for free memory, and says so by staying in the line", () =>
++    Effect.gen(function* () {
++      const threadIds = yield* cutThreads(4);
++      const available = yield* Ref.make(2.9 * GIB);
++      const server = yield* startServer(
++        Effect.map(Ref.get(available), (availableMemoryBytes) => ({
++          availableMemoryBytes,
++          totalMemoryBytes: 8 * GIB,
++        })),
++      );
++      yield* server.startedCount(3);
++      yield* Effect.forEach(
++        (yield* server.started).map(({ threadId }) => threadId),
++        server.working,
++      );
++      yield* TestClock.adjust("60 seconds");
++      const early = new Set((yield* server.started).map(({ threadId }) => threadId));
++      const waiting = threadIds.find((threadId) => !early.has(threadId))!;
++      assert.equal(yield* server.restartJob(waiting), "pending");
++      yield* Ref.set(available, 3 * GIB);
++      yield* TestClock.adjust("10 seconds");
++      yield* server.startedCount(4);
++      assert.isAtLeast((yield* server.started)[3]!.second, 60);
++    }).pipe(Effect.provide(SqlitePersistence.layerMemory), Effect.scoped),
++  );
++
++  it.effect("a parent does not give up a child that waits for its turn", () =>
++    Effect.gen(function* () {
++      const before = yield* startServer();
++      // Threads cut at the same moment go on by name, so the child is the fourth.
++      const threadIds = yield* Effect.forEach(["a", "b", "c"], before.startThread);
++      yield* Effect.forEach(threadIds, before.working);
++      const parentId = threadIds[0]!;
++      const parentRun = (yield* before.runs(parentId))[0]!;
++      yield* before.orchestrator.dispatch({
++        type: "delegated_task.request",
++        commandId: CommandId.make("delegate"),
++        parentThreadId: parentId,
++        parentRunId: parentRun.id,
++        parentNodeId: parentRun.rootNodeId!,
++        task: "review",
++        modelSelection,
++        runtimeMode: "full-access",
++        interactionMode: "default",
++        completionWake: "always",
++        createdBy: "agent",
++        creationSource: "mcp",
++      });
++      const task = Effect.fnUntraced(function* (server: typeof before) {
++        return (yield* server.orchestrator.getThreadProjection(parentId)).subagents[0]!;
++      });
++      const childId = (yield* task(before)).childThreadId!;
++      yield* before.working(childId);
++      yield* before.kill;
++      yield* TestClock.adjust("1 second");
++
++      const server = yield* startServer();
++      yield* server.startedCount(3);
++      assert.notInclude(
++        (yield* server.started).map(({ threadId }) => threadId),
++        childId,
++      );
++      assert.equal((yield* server.runs(childId))[0]?.status, "cancelled");
++      yield* TestClock.adjust("9 seconds");
++      assert.include(yield* task(server), { status: "running", result: null });
++      yield* TestClock.adjust("1 second");
++      yield* server.startedCount(4);
++      yield* server.working(childId);
++      assert.include(yield* task(server), { status: "running", result: null });
++      assert.lengthOf(yield* server.runs(parentId), 2);
++    }).pipe(Effect.provide(SqlitePersistence.layerMemory), Effect.scoped),
++  );
++});
+diff --git a/apps/web/src/components/chat/TimelineWorkEntryRow.tsx b/apps/web/src/components/chat/TimelineWorkEntryRow.tsx
+index 2034fa43b65d52479df06b820eb14cc5fae4ed91..ba8b542b59ced81ff13955e3105865d03a3c94a3 100644
+--- a/apps/web/src/components/chat/TimelineWorkEntryRow.tsx
++++ b/apps/web/src/components/chat/TimelineWorkEntryRow.tsx
+@@ -15,2 +15,3 @@ import {
+ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
++import { isRestartNotice } from "@t3tools/client-runtime/contract-labels";
+ import { splitThreadNames } from "@t3tools/client-runtime/thread-origin";
+@@ -483,3 +484,6 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
+   // Every name in the label is a link, so none may be cut off.
+-  const wrapLabel = labelUncut || threadNames.parts.length > 1;
++  const wrapLabel =
++    labelUncut ||
++    threadNames.parts.length > 1 ||
++    (item?.type === "system_notice" && isRestartNotice(item.message));
+   const selectableLabel = labelUncut || opensFileName;
+diff --git a/apps/web/src/components/chat/restartNoticeWraps.browser.test.tsx b/apps/web/src/components/chat/restartNoticeWraps.browser.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..3a1cc341246d097c5ada6a2a0f5453ca47866701
+--- /dev/null
++++ b/apps/web/src/components/chat/restartNoticeWraps.browser.test.tsx
+@@ -0,0 +1,62 @@
++import { TurnItemId } from "@t3tools/contracts/baseSchemas";
++import {
++  RESTART_GIVEN_UP_NOTICE,
++  RESTART_GOES_ON_NOTICE,
++} from "@t3tools/contracts/orchestrationV2";
++import type * as Context from "effect/Context";
++import { expect, it, vi } from "vite-plus/test";
++import { page } from "vite-plus/test/browser";
++
++// Without it nothing is ever cut off.
++import "~/index.css";
++// Loads the lazy chat route before the test's own time starts.
++import "~/components/ChatView";
++import {
++  ENVIRONMENT_ID,
++  installFakeEnvironment,
++  threadWithHistory,
++  type FakeDriver,
++} from "../../../test/fakeEnvironment";
++import { openApp } from "../../../test/openApp";
++
++// The socket is the only fake layer, as in upstream's own tests of the whole app.
++// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- the fake environment is reached only so.
++vi.mock(
++  "../../../../../packages/client-runtime/src/connection/driver.ts",
++  async (importOriginal) => {
++    const [actual, { fakeDriver }, Layer] = await Promise.all([
++      importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
++      import("../../../test/fakeEnvironment"),
++      import("effect/Layer"),
++    ]);
++    return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
++  },
++);
++
++it.each([
++  ["goes on by itself", RESTART_GOES_ON_NOTICE, true],
++  ["no longer goes on", RESTART_GIVEN_UP_NOTICE, true],
++  ["another one", `An agent's own words. ${"They are long. ".repeat(30)}`, false],
++])("shows a notice after a restart whole: %s", async (name, message, whole) => {
++  const { innerWidth, innerHeight } = window;
++  await page.viewport(1300, 900);
++  await using cleanup = new AsyncDisposableStack();
++  cleanup.defer(() => page.viewport(innerWidth, innerHeight));
++  const thread = threadWithHistory(`notice-${name.replaceAll(" ", "-")}`, 1);
++  const notice = {
++    ...thread.items[1]!,
++    id: TurnItemId.make(`${thread.id}-notice`),
++    type: "system_notice",
++    title: "Server restarted",
++    message,
++    ordinal: 2,
++  } as never;
++  using _environment = installFakeEnvironment([{ ...thread, items: [...thread.items, notice] }]);
++  await using app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
++  const label = () =>
++    app.container.querySelector<HTMLElement>('[data-v2-item-type="system_notice"] p > span');
++  await vi.waitFor(() => expect(label()?.textContent).toContain(message.slice(0, 40)));
++  await vi.waitFor(() => expect(label()!.clientWidth).toBeGreaterThan(0));
++  const { scrollWidth, clientWidth } = label()!;
++  expect(scrollWidth <= clientWidth).toBe(whole);
++});
+diff --git a/packages/client-runtime/src/contractLabels.ts b/packages/client-runtime/src/contractLabels.ts
+index bb15584a3d6b7079a1eec46c8f39e37d2a008ce2..530601d3d7957b9558423e22ad0d1e970412f5d4 100644
+--- a/packages/client-runtime/src/contractLabels.ts
++++ b/packages/client-runtime/src/contractLabels.ts
+@@ -26,2 +26,6 @@ import type { M } from "gt-i18n";
+ 
++import { restartNoticeLabel } from "./restartNotices.ts";
++
++export { isRestartNotice } from "./restartNotices.ts";
++
+ // Contracts decides each stage's English label; this table only makes that text translatable.
+@@ -61,3 +65,3 @@ export function systemNoticeLabel(message: string, resolve: M = mSource): string
+       )
+-    : runStopReasonLabel(message, resolve);
++    : restartNoticeLabel(runStopReasonLabel(message, resolve), resolve);
+ }
+diff --git a/packages/client-runtime/src/restartNotices.test.ts b/packages/client-runtime/src/restartNotices.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..96e8c929a6843dace4250d8e869fe5bbffb2a731
+--- /dev/null
++++ b/packages/client-runtime/src/restartNotices.test.ts
+@@ -0,0 +1,22 @@
++import {
++  RESTART_GIVEN_UP_NOTICE,
++  RESTART_GOES_ON_NOTICE,
++} from "@t3tools/contracts/orchestrationV2";
++import { describe, expect, it } from "vite-plus/test";
++
++import { isRestartNotice, systemNoticeLabel } from "./contractLabels.ts";
++
++const translate = ((text: string) => `translated: ${text}`) as Parameters<
++  typeof systemNoticeLabel
++>[1];
++
++describe("systemNoticeLabel", () => {
++  it("translates what a thread says after a restart, and nothing else", () => {
++    for (const notice of [RESTART_GOES_ON_NOTICE, RESTART_GIVEN_UP_NOTICE]) {
++      expect(systemNoticeLabel(notice, translate)).toMatch(/^translated: /);
++      expect(isRestartNotice(notice)).toBe(true);
++    }
++    expect(isRestartNotice("constructor")).toBe(false);
++    expect(systemNoticeLabel("an agent's words", translate)).toBe("an agent's words");
++  });
++});
+diff --git a/packages/client-runtime/src/restartNotices.ts b/packages/client-runtime/src/restartNotices.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..7cdfaa49d042b53abafeb5bb2bdda999c7af3917
+--- /dev/null
++++ b/packages/client-runtime/src/restartNotices.ts
+@@ -0,0 +1,24 @@
++import {
++  RESTART_GIVEN_UP_NOTICE,
++  RESTART_GOES_ON_NOTICE,
++} from "@t3tools/contracts/orchestrationV2";
++import { msg } from "gt-i18n";
++import type { M } from "gt-i18n";
++
++const RESTART_NOTICE_LABELS: Readonly<Record<string, string>> = {
++  [RESTART_GOES_ON_NOTICE]: msg(
++    "The server restarted while this thread was working. The thread goes on by itself. When there are many, they go on one after another, as soon as enough memory is free. Send a message to start it now.",
++  ),
++  [RESTART_GIVEN_UP_NOTICE]: msg(
++    "The server restarted several times in a row while this thread was working, so the thread no longer goes on by itself. Send a message to go on.",
++  ),
++};
++
++/** Their point stands at the end, so they are never cut off to one line. */
++export const isRestartNotice = (message: string) => Object.hasOwn(RESTART_NOTICE_LABELS, message);
++
++/** Any other notice is the server's or an agent's own words and shows as written. */
++export function restartNoticeLabel(message: string, resolve: M): string {
++  const label = RESTART_NOTICE_LABELS[message];
++  return label === undefined ? message : resolve(label);
++}
+diff --git a/packages/contracts/src/orchestrationV2.ts b/packages/contracts/src/orchestrationV2.ts
+index 112b6d159744def677a751a95165709a5ab3265d..06f6b568e4270d68cc202ec1546f58824f85fd5a 100644
+--- a/packages/contracts/src/orchestrationV2.ts
++++ b/packages/contracts/src/orchestrationV2.ts
+@@ -821,2 +821,8 @@ export const CHECKPOINT_TOO_LARGE_NOTICE =
+ 
++/** The notices of a thread that a restart cut. Clients show them translated. */
++export const RESTART_GOES_ON_NOTICE =
++  "The server restarted while this thread was working. The thread goes on by itself. When there are many, they go on one after another, as soon as enough memory is free. Send a message to start it now.";
++export const RESTART_GIVEN_UP_NOTICE =
++  "The server restarted several times in a row while this thread was working, so the thread no longer goes on by itself. Send a message to go on.";
++
+ interface CompactionMessageFields {

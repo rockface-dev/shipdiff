@@ -1,0 +1,2166 @@
+[
+  {
+    "patch": "restore-says-reach.patch",
+    "app": "web",
+    "after": "7d2a93d7aab29b08",
+    "key": "c227aecb2c9876ea",
+    "texts": {
+      "en": "Reset on the connected computers too, for all your devices:",
+      "de": "Auch auf den verbundenen Computern zurückgesetzt, für alle deine Geräte:",
+      "es": "Se restablece también en los equipos conectados, para todos tus dispositivos:",
+      "fr": "Réinitialisé aussi sur les ordinateurs connectés, pour tous vos appareils :",
+      "ja": "接続中のコンピューターでも、すべてのデバイスに対してリセットされます:",
+      "ko": "연결된 컴퓨터에서도 모든 기기에 대해 재설정됩니다:",
+      "pl": "Zostanie zresetowane także na połączonych komputerach, dla wszystkich Twoich urządzeń:",
+      "pt-BR": "Redefinido também nos computadores conectados, para todos os seus dispositivos:",
+      "ru": "Будет сброшено и на подключённых компьютерах, для всех ваших устройств:",
+      "sv": "Återställs även på de anslutna datorerna, för alla dina enheter:",
+      "zh": "已连接的计算机上也会重置，影响你的所有设备："
+    }
+  },
+  {
+    "patch": "restore-says-reach.patch",
+    "app": "web",
+    "after": "c227aecb2c9876ea",
+    "key": "cea576fe47fa622c",
+    "texts": {
+      "en": "Your text in “Thread title instructions” will be deleted.",
+      "de": "Dein Text in „Anweisungen für Thread-Titel“ wird gelöscht.",
+      "es": "Se eliminará tu texto de «Instrucciones para los títulos de hilos».",
+      "fr": "Votre texte dans « Instructions pour le titre des fils » sera supprimé.",
+      "ja": "「スレッドタイトルの指示」に入力したテキストは削除されます。",
+      "ko": "“스레드 제목 지침”에 입력한 텍스트가 삭제됩니다.",
+      "pl": "Twój tekst w polu „Instrukcje tytułów wątków” zostanie usunięty.",
+      "pt-BR": "Seu texto em “Instruções para o título das threads” será excluído.",
+      "ru": "Ваш текст в поле «Инструкции для заголовков тредов» будет удалён.",
+      "sv": "Din text i ”Instruktioner för trådtitlar” tas bort.",
+      "zh": "“会话标题生成说明”中的文本将被删除。"
+    }
+  },
+  {
+    "patch": "large-file-says-read-only.patch",
+    "app": "web",
+    "after": "0b1e6f5608826387",
+    "key": "90ddef2ac7d8e26d",
+    "texts": {
+      "en": "Files over 1 MB are read-only here.",
+      "de": "Dateien über 1 MB sind hier schreibgeschützt.",
+      "es": "Los archivos de más de 1 MB son de solo lectura aquí.",
+      "fr": "Les fichiers de plus de 1 Mo sont ici en lecture seule.",
+      "ja": "1 MB を超えるファイルは、ここでは読み取り専用です。",
+      "ko": "1MB가 넘는 파일은 여기서 읽기 전용입니다.",
+      "pl": "Pliki powyżej 1 MB są tutaj tylko do odczytu.",
+      "pt-BR": "Arquivos com mais de 1 MB são somente leitura aqui.",
+      "ru": "Файлы больше 1 МБ здесь доступны только для чтения.",
+      "sv": "Filer över 1 MB är skrivskyddade här.",
+      "zh": "超过 1 MB 的文件在此处为只读。"
+    }
+  },
+  {
+    "patch": "bulk-delete-names-threads.patch",
+    "app": "web",
+    "after": "f938bb483eb3d189",
+    "key": "c922dc56c925843d",
+    "texts": {
+      "en": "Deleted {deleted} of {count} threads",
+      "de": "{deleted} von {count} Threads gelöscht",
+      "es": "Hilos eliminados: {deleted} de {count}",
+      "fr": "Fils supprimés : {deleted} sur {count}",
+      "ja": "{count} 件中 {deleted} 件のスレッドを削除しました",
+      "ko": "스레드 {count}개 중 {deleted}개를 삭제했습니다",
+      "pl": "Usunięte wątki: {deleted} z {count}",
+      "pt-BR": "Threads excluídas: {deleted} de {count}",
+      "ru": "Удалено тредов: {deleted} из {count}",
+      "sv": "{deleted} av {count} trådar har tagits bort",
+      "zh": "已删除 {deleted} 个线程，共 {count} 个"
+    }
+  },
+  {
+    "patch": "archive-names-programs.patch",
+    "app": "mobile",
+    "after": "864ca44018ff0359",
+    "key": "4bc62b1c19ddcfc8",
+    "texts": {
+      "en": "Archive thread \"{title}\"?",
+      "de": "Thread „{title}“ archivieren?",
+      "es": "¿Archivar el hilo \"{title}\"?",
+      "fr": "Archiver le fil « {title} » ?",
+      "ja": "スレッド「{title}」をアーカイブしますか？",
+      "ko": "스레드 \"{title}\"을(를) 보관할까요?",
+      "pl": "Zarchiwizować wątek \\\"{title}\\\"?",
+      "pt-BR": "Arquivar a thread \"{title}\"?",
+      "ru": "Архивировать тред «{title}»?",
+      "sv": "Arkivera tråden ”{title}”?",
+      "zh": "归档会话“{title}”？"
+    }
+  },
+  {
+    "patch": "archive-names-programs.patch",
+    "app": "mobile",
+    "after": "4bc62b1c19ddcfc8",
+    "key": "678bd679e574b5e8",
+    "texts": {
+      "en": "Still running in a terminal, will be stopped:",
+      "de": "Läuft noch in einem Terminal und wird beendet:",
+      "es": "Aún en ejecución en un terminal, se detendrá:",
+      "fr": "Encore en cours dans un terminal, sera arrêté :",
+      "ja": "ターミナルで実行中のため停止されます:",
+      "ko": "터미널에서 아직 실행 중이며 중지됩니다:",
+      "pl": "Nadal działa w terminalu i zostanie zatrzymane:",
+      "pt-BR": "Ainda em execução em um terminal, será interrompido:",
+      "ru": "Ещё выполняется в терминале и будет остановлено:",
+      "sv": "Körs fortfarande i en terminal och kommer att stoppas:",
+      "zh": "仍在终端中运行，将被停止："
+    }
+  },
+  {
+    "patch": "plan-save-asks.patch",
+    "app": "mobile",
+    "after": "be8d454af1a073e6",
+    "key": "83431ee5464845ad",
+    "texts": {
+      "en": "A file already exists at this path.",
+      "de": "Unter diesem Pfad existiert bereits eine Datei.",
+      "es": "Ya existe un archivo en esta ruta.",
+      "fr": "Un fichier existe déjà à cet emplacement.",
+      "ja": "このパスにはすでにファイルが存在します。",
+      "ko": "이 경로에 이미 파일이 있습니다.",
+      "pl": "Pod tą ścieżką istnieje już plik.",
+      "pt-BR": "Já existe um arquivo neste caminho.",
+      "ru": "По этому пути уже есть файл.",
+      "sv": "Det finns redan en fil på den här sökvägen.",
+      "zh": "此路径下已存在文件。"
+    }
+  },
+  {
+    "patch": "plan-save-asks.patch",
+    "app": "mobile",
+    "after": "83431ee5464845ad",
+    "key": "80d941b1f52c7312",
+    "texts": {
+      "en": "Replace file",
+      "de": "Datei ersetzen",
+      "es": "Reemplazar archivo",
+      "fr": "Remplacer le fichier",
+      "ja": "ファイルを置き換え",
+      "ko": "파일 바꾸기",
+      "pl": "Zastąp plik",
+      "pt-BR": "Substituir arquivo",
+      "ru": "Заменить файл",
+      "sv": "Ersätt filen",
+      "zh": "替换文件"
+    }
+  },
+  {
+    "patch": "plan-save-asks.patch",
+    "app": "mobile",
+    "after": "24072b0c95f5549b",
+    "key": "71f5875b21018fce",
+    "texts": {
+      "en": "Enter a path relative to the thread's workspace.",
+      "de": "Gib einen Pfad relativ zum Arbeitsbereich des Threads ein.",
+      "es": "Introduce una ruta relativa al espacio de trabajo del hilo.",
+      "fr": "Saisissez un chemin relatif à l’espace de travail du fil.",
+      "ja": "スレッドのワークスペースからの相対パスを入力してください。",
+      "ko": "스레드 작업 영역 기준의 상대 경로를 입력하세요.",
+      "pl": "Podaj ścieżkę względną względem obszaru roboczego wątku.",
+      "pt-BR": "Informe um caminho relativo ao workspace da thread.",
+      "ru": "Введите путь относительно рабочей области треда.",
+      "sv": "Ange en sökväg relativt trådens arbetsyta.",
+      "zh": "输入相对于会话工作区的路径。"
+    }
+  },
+  {
+    "patch": "plan-save-asks.patch",
+    "app": "mobile",
+    "gone": "5775e5e751d0b204"
+  },
+  {
+    "patch": "waiting-message-says-so.patch",
+    "app": "web",
+    "after": "573cc24c455d486e",
+    "key": "8e97197aba83f527",
+    "texts": {
+      "en": "Waiting for connection…",
+      "de": "Warte auf Verbindung…",
+      "es": "Esperando la conexión…",
+      "fr": "En attente de connexion…",
+      "ja": "接続を待っています…",
+      "ko": "연결 대기 중…",
+      "pl": "Oczekiwanie na połączenie…",
+      "pt-BR": "Aguardando conexão…",
+      "ru": "Ожидание подключения…",
+      "sv": "Väntar på anslutning…",
+      "zh": "正在等待连接…"
+    }
+  },
+  {
+    "patch": "approval-shows-change.patch",
+    "app": "web",
+    "after": "e64a058cde21bcdc",
+    "key": "c49feec88fcf977b",
+    "texts": {
+      "en": "This card cannot show what would change.",
+      "de": "Diese Karte kann nicht zeigen, was sich ändern würde.",
+      "es": "Esta tarjeta no puede mostrar qué cambiaría.",
+      "fr": "Cette carte ne peut pas montrer ce qui changerait.",
+      "ja": "このカードには、変更される内容を表示できません。",
+      "ko": "이 카드에는 변경될 내용을 표시할 수 없습니다.",
+      "pl": "Ta karta nie może pokazać, co by się zmieniło.",
+      "pt-BR": "Este cartão não pode mostrar o que mudaria.",
+      "ru": "На этой карточке нельзя показать, что изменится.",
+      "sv": "Det här kortet kan inte visa vad som skulle ändras.",
+      "zh": "此卡片无法显示将要更改的内容。"
+    }
+  },
+  {
+    "patch": "approval-shows-change.patch",
+    "app": "web",
+    "after": "c49feec88fcf977b",
+    "key": "2cc4be4deea670c8",
+    "texts": {
+      "en": "The change is too long to show here.",
+      "de": "Die Änderung ist zu lang, um sie hier anzuzeigen.",
+      "es": "El cambio es demasiado largo para mostrarlo aquí.",
+      "fr": "La modification est trop longue pour être affichée ici.",
+      "ja": "変更が長すぎてここには表示できません。",
+      "ko": "변경 사항이 너무 길어서 여기에 표시할 수 없습니다.",
+      "pl": "Zmiana jest za długa, aby ją tutaj pokazać.",
+      "pt-BR": "A alteração é longa demais para ser mostrada aqui.",
+      "ru": "Изменение слишком длинное, чтобы показать его здесь.",
+      "sv": "Ändringen är för lång för att visas här.",
+      "zh": "更改过长，无法在此显示。"
+    }
+  },
+  {
+    "patch": "approval-shows-change.patch",
+    "app": "web",
+    "after": "2cc4be4deea670c8",
+    "key": "78682ed394492e53",
+    "texts": {
+      "en": "The agent sent this change earlier. It may not be all of it.",
+      "de": "Der Agent hat diese Änderung schon vorher gesendet. Sie ist vielleicht nicht vollständig.",
+      "es": "El agente envió este cambio antes. Puede que no esté completo.",
+      "fr": "L’agent a envoyé cette modification plus tôt. Elle est peut-être incomplète.",
+      "ja": "エージェントはこの変更を先に送信しました。これがすべてではない可能性があります。",
+      "ko": "에이전트가 이 변경 사항을 이전에 보냈습니다. 전체가 아닐 수 있습니다.",
+      "pl": "Agent wysłał tę zmianę wcześniej. Może nie być kompletna.",
+      "pt-BR": "O agente enviou esta alteração antes. Ela pode não estar completa.",
+      "ru": "Агент отправил это изменение раньше. Возможно, оно неполное.",
+      "sv": "Agenten skickade den här ändringen tidigare. Den kanske inte är fullständig.",
+      "zh": "智能体先前发送了此更改。它可能不完整。"
+    }
+  },
+  {
+    "patch": "approval-shows-change.patch",
+    "app": "mobile",
+    "after": "e64a058cde21bcdc",
+    "key": "c49feec88fcf977b",
+    "texts": {
+      "en": "This card cannot show what would change.",
+      "de": "Diese Karte kann nicht zeigen, was sich ändern würde.",
+      "es": "Esta tarjeta no puede mostrar qué cambiaría.",
+      "fr": "Cette carte ne peut pas montrer ce qui changerait.",
+      "ja": "このカードには、変更される内容を表示できません。",
+      "ko": "이 카드에는 변경될 내용을 표시할 수 없습니다.",
+      "pl": "Ta karta nie może pokazać, co by się zmieniło.",
+      "pt-BR": "Este cartão não pode mostrar o que mudaria.",
+      "ru": "На этой карточке нельзя показать, что изменится.",
+      "sv": "Det här kortet kan inte visa vad som skulle ändras.",
+      "zh": "此卡片无法显示将要更改的内容。"
+    }
+  },
+  {
+    "patch": "approval-shows-change.patch",
+    "app": "mobile",
+    "after": "c49feec88fcf977b",
+    "key": "2cc4be4deea670c8",
+    "texts": {
+      "en": "The change is too long to show here.",
+      "de": "Die Änderung ist zu lang, um sie hier anzuzeigen.",
+      "es": "El cambio es demasiado largo para mostrarlo aquí.",
+      "fr": "La modification est trop longue pour être affichée ici.",
+      "ja": "変更が長すぎてここには表示できません。",
+      "ko": "변경 사항이 너무 길어서 여기에 표시할 수 없습니다.",
+      "pl": "Zmiana jest za długa, aby ją tutaj pokazać.",
+      "pt-BR": "A alteração é longa demais para ser mostrada aqui.",
+      "ru": "Изменение слишком длинное, чтобы показать его здесь.",
+      "sv": "Ändringen är för lång för att visas här.",
+      "zh": "更改过长，无法在此显示。"
+    }
+  },
+  {
+    "patch": "approval-shows-change.patch",
+    "app": "mobile",
+    "after": "2cc4be4deea670c8",
+    "key": "78682ed394492e53",
+    "texts": {
+      "en": "The agent sent this change earlier. It may not be all of it.",
+      "de": "Der Agent hat diese Änderung schon vorher gesendet. Sie ist vielleicht nicht vollständig.",
+      "es": "El agente envió este cambio antes. Puede que no esté completo.",
+      "fr": "L’agent a envoyé cette modification plus tôt. Elle est peut-être incomplète.",
+      "ja": "エージェントはこの変更を先に送信しました。これがすべてではない可能性があります。",
+      "ko": "에이전트가 이 변경 사항을 이전에 보냈습니다. 전체가 아닐 수 있습니다.",
+      "pl": "Agent wysłał tę zmianę wcześniej. Może nie być kompletna.",
+      "pt-BR": "O agente enviou esta alteração antes. Ela pode não estar completa.",
+      "ru": "Агент отправил это изменение раньше. Возможно, оно неполное.",
+      "sv": "Agenten skickade den här ändringen tidigare. Den kanske inte är fullständig.",
+      "zh": "智能体先前发送了此更改。它可能不完整。"
+    }
+  },
+  {
+    "patch": "stricter-choice-holds.patch",
+    "app": "web",
+    "after": "0fc9b152837bf7de",
+    "key": "908cc7ba63199762",
+    "texts": {
+      "en": "{mode}, not saved yet",
+      "de": "{mode}, noch nicht gespeichert",
+      "es": "{mode}, aún sin guardar",
+      "fr": "{mode}, pas encore enregistré",
+      "ja": "{mode}（未保存）",
+      "ko": "{mode}, 아직 저장되지 않음",
+      "pl": "{mode}, jeszcze nie zapisano",
+      "pt-BR": "{mode}, ainda não salvo",
+      "ru": "{mode}, ещё не сохранено",
+      "sv": "{mode}, inte sparat än",
+      "zh": "{mode}，尚未保存"
+    }
+  },
+  {
+    "patch": "stricter-choice-holds.patch",
+    "app": "mobile",
+    "after": "0fc9b152837bf7de",
+    "key": "908cc7ba63199762",
+    "texts": {
+      "en": "{mode}, not saved yet",
+      "de": "{mode}, noch nicht gespeichert",
+      "es": "{mode}, aún sin guardar",
+      "fr": "{mode}, pas encore enregistré",
+      "ja": "{mode}（未保存）",
+      "ko": "{mode}, 아직 저장되지 않음",
+      "pl": "{mode}, jeszcze nie zapisano",
+      "pt-BR": "{mode}, ainda não salvo",
+      "ru": "{mode}, ещё не сохранено",
+      "sv": "{mode}, inte sparat än",
+      "zh": "{mode}，尚未保存"
+    }
+  },
+  {
+    "patch": "new-thread-names-other-branch.patch",
+    "app": "web",
+    "after": "e72703927086da32",
+    "key": "2707522601f259a9",
+    "texts": {
+      "en": ["This thread will start on ", ["current"], ", not on ", ["named"], "."],
+      "de": ["Dieser Thread startet auf ", ["current"], ", nicht auf ", ["named"], "."],
+      "es": ["Este hilo empezará en ", ["current"], ", no en ", ["named"], "."],
+      "fr": ["Ce fil démarrera sur ", ["current"], ", et non sur ", ["named"], "."],
+      "ja": ["このスレッドは ", ["named"], " ではなく ", ["current"], " で開始されます。"],
+      "ko": ["이 스레드는 ", ["named"], "이(가) 아니라 ", ["current"], "에서 시작됩니다."],
+      "pl": ["Ten wątek rozpocznie się na ", ["current"], ", a nie na ", ["named"], "."],
+      "pt-BR": ["Esta thread começará em ", ["current"], ", não em ", ["named"], "."],
+      "ru": ["Этот тред начнётся на ", ["current"], ", а не на ", ["named"], "."],
+      "sv": ["Den här tråden startar på ", ["current"], ", inte på ", ["named"], "."],
+      "zh": ["此会话将在 ", ["current"], " 上开始，而不是 ", ["named"], "。"]
+    }
+  },
+  {
+    "patch": "archive-names-programs.patch",
+    "app": "mobile",
+    "after": "678bd679e574b5e8",
+    "key": "4c8e3f1e6aaa226a",
+    "texts": {
+      "en": "Still running in the background, may be stopped:",
+      "de": "Läuft noch im Hintergrund und wird möglicherweise beendet:",
+      "es": "Aún en ejecución en segundo plano, puede que se detenga:",
+      "fr": "Encore en cours en arrière-plan, sera peut-être arrêté :",
+      "ja": "バックグラウンドで実行中です。停止される場合があります:",
+      "ko": "백그라운드에서 아직 실행 중이며 중지될 수 있습니다:",
+      "pl": "Nadal działa w tle i może zostać zatrzymane:",
+      "pt-BR": "Ainda em execução em segundo plano, pode ser interrompido:",
+      "ru": "Ещё выполняется в фоне и может быть остановлено:",
+      "sv": "Körs fortfarande i bakgrunden och kan komma att stoppas:",
+      "zh": "仍在后台运行，可能会被停止："
+    }
+  },
+  {
+    "patch": "approval-shows-change.patch",
+    "app": "web",
+    "after": "78682ed394492e53",
+    "key": "0a28a7370f073f0c",
+    "texts": {
+      "en": "The whole file is written. If it exists already, its old text goes.",
+      "de": "Die ganze Datei wird geschrieben. Gibt es sie schon, geht ihr alter Text verloren.",
+      "es": "Se escribe el archivo completo. Si ya existe, su texto anterior se pierde.",
+      "fr": "Le fichier entier est écrit. S’il existe déjà, son ancien texte est perdu.",
+      "ja": "ファイル全体が書き込まれます。すでに存在する場合、元の内容は失われます。",
+      "ko": "파일 전체를 씁니다. 이미 있는 파일이면 이전 내용은 사라집니다.",
+      "pl": "Zapisywany jest cały plik. Jeśli już istnieje, jego dotychczasowa treść przepadnie.",
+      "pt-BR": "O arquivo inteiro é gravado. Se ele já existir, o texto antigo será perdido.",
+      "ru": "Файл записывается целиком. Если он уже существует, его прежний текст будет потерян.",
+      "sv": "Hela filen skrivs. Om den redan finns försvinner den gamla texten.",
+      "zh": "将写入整个文件。如果文件已存在，原有内容会丢失。"
+    }
+  },
+  {
+    "patch": "approval-shows-change.patch",
+    "app": "mobile",
+    "after": "78682ed394492e53",
+    "key": "0a28a7370f073f0c",
+    "texts": {
+      "en": "The whole file is written. If it exists already, its old text goes.",
+      "de": "Die ganze Datei wird geschrieben. Gibt es sie schon, geht ihr alter Text verloren.",
+      "es": "Se escribe el archivo completo. Si ya existe, su texto anterior se pierde.",
+      "fr": "Le fichier entier est écrit. S’il existe déjà, son ancien texte est perdu.",
+      "ja": "ファイル全体が書き込まれます。すでに存在する場合、元の内容は失われます。",
+      "ko": "파일 전체를 씁니다. 이미 있는 파일이면 이전 내용은 사라집니다.",
+      "pl": "Zapisywany jest cały plik. Jeśli już istnieje, jego dotychczasowa treść przepadnie.",
+      "pt-BR": "O arquivo inteiro é gravado. Se ele já existir, o texto antigo será perdido.",
+      "ru": "Файл записывается целиком. Если он уже существует, его прежний текст будет потерян.",
+      "sv": "Hela filen skrivs. Om den redan finns försvinner den gamla texten.",
+      "zh": "将写入整个文件。如果文件已存在，原有内容会丢失。"
+    }
+  },
+  {
+    "patch": "restore-before-message.patch",
+    "app": "web",
+    "gone": "2028c02df18f2ccd"
+  },
+  {
+    "patch": "restart-one-by-one.patch",
+    "app": "web",
+    "after": "6d29eb163aa86dc7",
+    "key": "9a7e14fd197f7cb5",
+    "texts": {
+      "en": "The server restarted while this thread was working. The thread goes on by itself. When there are many, they go on one after another, as soon as enough memory is free. Send a message to start it now.",
+      "de": "Der Server wurde neu gestartet, während dieser Thread arbeitete. Der Thread macht von selbst weiter. Sind es viele, machen sie nacheinander weiter, sobald genug Arbeitsspeicher frei ist. Sende eine Nachricht, um ihn jetzt zu starten.",
+      "es": "El servidor se reinició mientras este hilo trabajaba. El hilo continúa por sí solo. Cuando hay muchos, continúan uno tras otro, en cuanto haya suficiente memoria libre. Envía un mensaje para iniciarlo ahora.",
+      "fr": "Le serveur a redémarré pendant que ce fil travaillait. Le fil reprend tout seul. S’il y en a beaucoup, ils reprennent l’un après l’autre, dès qu’il y a assez de mémoire libre. Envoyez un message pour le démarrer maintenant.",
+      "ja": "このスレッドの作業中にサーバーが再起動しました。スレッドは自動的に再開します。数が多い場合は、十分なメモリが空き次第、順番に再開します。今すぐ開始するにはメッセージを送信してください。",
+      "ko": "이 스레드가 작업하는 동안 서버가 다시 시작되었습니다. 스레드는 자동으로 계속됩니다. 스레드가 많으면 메모리가 충분히 확보되는 대로 하나씩 계속됩니다. 지금 시작하려면 메시지를 보내세요.",
+      "pl": "Serwer uruchomił się ponownie, gdy ten wątek pracował. Wątek sam wznowi pracę. Gdy jest ich wiele, wznawiają pracę jeden po drugim, gdy tylko jest dość wolnej pamięci. Wyślij wiadomość, aby uruchomić go teraz.",
+      "pt-BR": "O servidor reiniciou enquanto esta thread trabalhava. A thread continua sozinha. Quando há muitas, elas continuam uma após a outra, assim que houver memória livre suficiente. Envie uma mensagem para iniciá-la agora.",
+      "ru": "Сервер перезапустился, пока этот тред работал. Тред продолжит работу сам. Если их много, они продолжают по очереди, как только хватает свободной памяти. Отправьте сообщение, чтобы запустить его сейчас.",
+      "sv": "Servern startades om medan den här tråden arbetade. Tråden fortsätter av sig själv. Är de många fortsätter de en i taget, så snart det finns tillräckligt med ledigt minne. Skicka ett meddelande för att starta den nu.",
+      "zh": "此会话工作时服务器重新启动了。会话会自动继续。如果会话很多，它们会在有足够可用内存时依次继续。发送消息可立即启动。"
+    }
+  },
+  {
+    "patch": "restart-one-by-one.patch",
+    "app": "web",
+    "after": "9a7e14fd197f7cb5",
+    "key": "66e1efc995ab0497",
+    "texts": {
+      "en": "The server restarted several times in a row while this thread was working, so the thread no longer goes on by itself. Send a message to go on.",
+      "de": "Der Server wurde mehrmals hintereinander neu gestartet, während dieser Thread arbeitete. Deshalb macht der Thread nicht mehr von selbst weiter. Sende eine Nachricht, um weiterzumachen.",
+      "es": "El servidor se reinició varias veces seguidas mientras este hilo trabajaba, así que el hilo ya no continúa por sí solo. Envía un mensaje para continuar.",
+      "fr": "Le serveur a redémarré plusieurs fois de suite pendant que ce fil travaillait. Le fil ne reprend donc plus tout seul. Envoyez un message pour continuer.",
+      "ja": "このスレッドの作業中にサーバーが続けて何度も再起動したため、スレッドは自動的には再開しません。続けるにはメッセージを送信してください。",
+      "ko": "이 스레드가 작업하는 동안 서버가 연달아 여러 번 다시 시작되어 스레드가 더 이상 자동으로 계속되지 않습니다. 계속하려면 메시지를 보내세요.",
+      "pl": "Serwer uruchomił się ponownie kilka razy z rzędu, gdy ten wątek pracował, więc wątek nie wznawia już pracy sam. Wyślij wiadomość, aby kontynuować.",
+      "pt-BR": "O servidor reiniciou várias vezes seguidas enquanto esta thread trabalhava, por isso a thread não continua mais sozinha. Envie uma mensagem para continuar.",
+      "ru": "Сервер несколько раз подряд перезапустился, пока этот тред работал, поэтому тред больше не продолжает работу сам. Отправьте сообщение, чтобы продолжить.",
+      "sv": "Servern startades om flera gånger i rad medan den här tråden arbetade, så tråden fortsätter inte längre av sig själv. Skicka ett meddelande för att fortsätta.",
+      "zh": "此会话工作时服务器连续多次重新启动，因此会话不再自动继续。发送消息即可继续。"
+    }
+  },
+  {
+    "patch": "restart-one-by-one.patch",
+    "app": "mobile",
+    "after": "6d29eb163aa86dc7",
+    "key": "9a7e14fd197f7cb5",
+    "texts": {
+      "en": "The server restarted while this thread was working. The thread goes on by itself. When there are many, they go on one after another, as soon as enough memory is free. Send a message to start it now.",
+      "de": "Der Server wurde neu gestartet, während dieser Thread arbeitete. Der Thread macht von selbst weiter. Sind es viele, machen sie nacheinander weiter, sobald genug Arbeitsspeicher frei ist. Sende eine Nachricht, um ihn jetzt zu starten.",
+      "es": "El servidor se reinició mientras este hilo trabajaba. El hilo continúa por sí solo. Cuando hay muchos, continúan uno tras otro, en cuanto haya suficiente memoria libre. Envía un mensaje para iniciarlo ahora.",
+      "fr": "Le serveur a redémarré pendant que ce fil travaillait. Le fil reprend tout seul. S’il y en a beaucoup, ils reprennent l’un après l’autre, dès qu’il y a assez de mémoire libre. Envoyez un message pour le démarrer maintenant.",
+      "ja": "このスレッドの作業中にサーバーが再起動しました。スレッドは自動的に再開します。数が多い場合は、十分なメモリが空き次第、順番に再開します。今すぐ開始するにはメッセージを送信してください。",
+      "ko": "이 스레드가 작업하는 동안 서버가 다시 시작되었습니다. 스레드는 자동으로 계속됩니다. 스레드가 많으면 메모리가 충분히 확보되는 대로 하나씩 계속됩니다. 지금 시작하려면 메시지를 보내세요.",
+      "pl": "Serwer uruchomił się ponownie, gdy ten wątek pracował. Wątek sam wznowi pracę. Gdy jest ich wiele, wznawiają pracę jeden po drugim, gdy tylko jest dość wolnej pamięci. Wyślij wiadomość, aby uruchomić go teraz.",
+      "pt-BR": "O servidor reiniciou enquanto esta thread trabalhava. A thread continua sozinha. Quando há muitas, elas continuam uma após a outra, assim que houver memória livre suficiente. Envie uma mensagem para iniciá-la agora.",
+      "ru": "Сервер перезапустился, пока этот тред работал. Тред продолжит работу сам. Если их много, они продолжают по очереди, как только хватает свободной памяти. Отправьте сообщение, чтобы запустить его сейчас.",
+      "sv": "Servern startades om medan den här tråden arbetade. Tråden fortsätter av sig själv. Är de många fortsätter de en i taget, så snart det finns tillräckligt med ledigt minne. Skicka ett meddelande för att starta den nu.",
+      "zh": "此会话工作时服务器重新启动了。会话会自动继续。如果会话很多，它们会在有足够可用内存时依次继续。发送消息可立即启动。"
+    }
+  },
+  {
+    "patch": "restart-one-by-one.patch",
+    "app": "mobile",
+    "after": "9a7e14fd197f7cb5",
+    "key": "66e1efc995ab0497",
+    "texts": {
+      "en": "The server restarted several times in a row while this thread was working, so the thread no longer goes on by itself. Send a message to go on.",
+      "de": "Der Server wurde mehrmals hintereinander neu gestartet, während dieser Thread arbeitete. Deshalb macht der Thread nicht mehr von selbst weiter. Sende eine Nachricht, um weiterzumachen.",
+      "es": "El servidor se reinició varias veces seguidas mientras este hilo trabajaba, así que el hilo ya no continúa por sí solo. Envía un mensaje para continuar.",
+      "fr": "Le serveur a redémarré plusieurs fois de suite pendant que ce fil travaillait. Le fil ne reprend donc plus tout seul. Envoyez un message pour continuer.",
+      "ja": "このスレッドの作業中にサーバーが続けて何度も再起動したため、スレッドは自動的には再開しません。続けるにはメッセージを送信してください。",
+      "ko": "이 스레드가 작업하는 동안 서버가 연달아 여러 번 다시 시작되어 스레드가 더 이상 자동으로 계속되지 않습니다. 계속하려면 메시지를 보내세요.",
+      "pl": "Serwer uruchomił się ponownie kilka razy z rzędu, gdy ten wątek pracował, więc wątek nie wznawia już pracy sam. Wyślij wiadomość, aby kontynuować.",
+      "pt-BR": "O servidor reiniciou várias vezes seguidas enquanto esta thread trabalhava, por isso a thread não continua mais sozinha. Envie uma mensagem para continuar.",
+      "ru": "Сервер несколько раз подряд перезапустился, пока этот тред работал, поэтому тред больше не продолжает работу сам. Отправьте сообщение, чтобы продолжить.",
+      "sv": "Servern startades om flera gånger i rad medan den här tråden arbetade, så tråden fortsätter inte längre av sig själv. Skicka ett meddelande för att fortsätta.",
+      "zh": "此会话工作时服务器连续多次重新启动，因此会话不再自动继续。发送消息即可继续。"
+    }
+  },
+  {
+    "patch": "gone-thread-says-so.patch",
+    "app": "web",
+    "after": "7675677d0e0f3d4d",
+    "key": "2ad2772c31bbed70",
+    "texts": {
+      "en": ["Your unsent message stays in “", ["title"], "”. Unarchive the thread to go on."],
+      "de": [
+        "Deine nicht gesendete Nachricht bleibt in „",
+        ["title"],
+        "“. Hol den Thread aus dem Archiv, um weiterzumachen."
+      ],
+      "es": [
+        "Tu mensaje sin enviar se queda en «",
+        ["title"],
+        "». Desarchiva el hilo para continuar."
+      ],
+      "fr": [
+        "Votre message non envoyé reste dans « ",
+        ["title"],
+        " ». Désarchivez le fil pour continuer."
+      ],
+      "ja": [
+        "未送信のメッセージは「",
+        ["title"],
+        "」に残っています。続けるにはスレッドのアーカイブを解除してください。"
+      ],
+      "ko": [
+        "보내지 않은 메시지는 “",
+        ["title"],
+        "”에 남아 있습니다. 계속하려면 스레드의 보관을 해제하세요."
+      ],
+      "pl": [
+        "Twoja niewysłana wiadomość pozostaje w „",
+        ["title"],
+        "”. Przywróć wątek z archiwum, aby kontynuować."
+      ],
+      "pt-BR": [
+        "Sua mensagem não enviada continua em “",
+        ["title"],
+        "”. Desarquive a thread para continuar."
+      ],
+      "ru": [
+        "Неотправленное сообщение остаётся в «",
+        ["title"],
+        "». Разархивируйте тред, чтобы продолжить."
+      ],
+      "sv": [
+        "Ditt oskickade meddelande finns kvar i ”",
+        ["title"],
+        "”. Avarkivera tråden för att fortsätta."
+      ],
+      "zh": ["你未发送的消息仍保留在“", ["title"], "”中。取消归档该会话即可继续。"]
+    }
+  },
+  {
+    "patch": "lost-commit-says-so.patch",
+    "app": "web",
+    "after": "908cc7ba63199762",
+    "key": "2e03088615b0dd17",
+    "texts": {
+      "en": "The connection dropped before the answer came. Check whether it was done.",
+      "de": "Die Verbindung brach ab, bevor die Antwort kam. Prüfe, ob es ausgeführt wurde.",
+      "es": "La conexión se cortó antes de que llegara la respuesta. Comprueba si se completó.",
+      "fr": "La connexion a été interrompue avant l’arrivée de la réponse. Vérifiez si l’opération a été effectuée.",
+      "ja": "応答が届く前に接続が切断されました。実行されたかどうかを確認してください。",
+      "ko": "응답이 오기 전에 연결이 끊어졌습니다. 작업이 완료되었는지 확인하세요.",
+      "pl": "Połączenie zerwało się, zanim nadeszła odpowiedź. Sprawdź, czy operacja została wykonana.",
+      "pt-BR": "A conexão caiu antes de a resposta chegar. Verifique se a operação foi concluída.",
+      "ru": "Соединение прервалось до получения ответа. Проверьте, выполнена ли операция.",
+      "sv": "Anslutningen bröts innan svaret kom. Kontrollera om det blev gjort.",
+      "zh": "收到回复前连接已断开。请检查操作是否已完成。"
+    }
+  },
+  {
+    "patch": "lost-commit-says-so.patch",
+    "app": "mobile",
+    "after": "908cc7ba63199762",
+    "key": "2e03088615b0dd17",
+    "texts": {
+      "en": "The connection dropped before the answer came. Check whether it was done.",
+      "de": "Die Verbindung brach ab, bevor die Antwort kam. Prüfe, ob es ausgeführt wurde.",
+      "es": "La conexión se cortó antes de que llegara la respuesta. Comprueba si se completó.",
+      "fr": "La connexion a été interrompue avant l’arrivée de la réponse. Vérifiez si l’opération a été effectuée.",
+      "ja": "応答が届く前に接続が切断されました。実行されたかどうかを確認してください。",
+      "ko": "응답이 오기 전에 연결이 끊어졌습니다. 작업이 완료되었는지 확인하세요.",
+      "pl": "Połączenie zerwało się, zanim nadeszła odpowiedź. Sprawdź, czy operacja została wykonana.",
+      "pt-BR": "A conexão caiu antes de a resposta chegar. Verifique se a operação foi concluída.",
+      "ru": "Соединение прервалось до получения ответа. Проверьте, выполнена ли операция.",
+      "sv": "Anslutningen bröts innan svaret kom. Kontrollera om det blev gjort.",
+      "zh": "收到回复前连接已断开。请检查操作是否已完成。"
+    }
+  },
+  {
+    "patch": "approval-says-outside.patch",
+    "app": "web",
+    "after": "e64a058cde21bcdc",
+    "key": "888ae284cf19c70a",
+    "texts": {
+      "en": "Outside this thread's folder:",
+      "de": "Außerhalb des Ordners dieses Threads:",
+      "es": "Fuera de la carpeta de este hilo:",
+      "fr": "En dehors du dossier de ce fil :",
+      "ja": "このスレッドのフォルダーの外:",
+      "ko": "이 스레드의 폴더 밖:",
+      "pl": "Poza folderem tego wątku:",
+      "pt-BR": "Fora da pasta desta thread:",
+      "ru": "Вне папки этого треда:",
+      "sv": "Utanför den här trådens mapp:",
+      "zh": "在此会话的文件夹之外："
+    }
+  },
+  {
+    "patch": "approval-says-what-goes.patch",
+    "app": "web",
+    "after": "0a28a7370f073f0c",
+    "key": "8e9efa9021248316",
+    "texts": {
+      "en": "A file with the new name exists already. Its text goes.",
+      "de": "Eine Datei mit dem neuen Namen gibt es schon. Ihr Text geht verloren.",
+      "es": "Ya existe un archivo con el nombre nuevo. Su texto se perderá.",
+      "fr": "Un fichier portant le nouveau nom existe déjà. Son texte sera perdu.",
+      "ja": "新しい名前のファイルはすでに存在します。そのテキストは失われます。",
+      "ko": "새 이름의 파일이 이미 있습니다. 그 파일의 텍스트는 사라집니다.",
+      "pl": "Plik o nowej nazwie już istnieje. Jego tekst przepadnie.",
+      "pt-BR": "Já existe um arquivo com o novo nome. O texto dele será perdido.",
+      "ru": "Файл с новым именем уже существует. Его текст пропадёт.",
+      "sv": "Det finns redan en fil med det nya namnet. Dess text går förlorad.",
+      "zh": "已存在使用新名称的文件，其中的文本将会丢失。"
+    }
+  },
+  {
+    "patch": "approval-says-what-goes.patch",
+    "app": "web",
+    "after": "8e9efa9021248316",
+    "key": "7b1fe81f97e98f14",
+    "texts": {
+      "en": "The file on the disk is not what the agent takes it for. Text in it may be lost.",
+      "de": "Die Datei auf der Festplatte ist nicht so, wie der Agent annimmt. Text darin kann verloren gehen.",
+      "es": "El archivo del disco no es como el agente supone. Puede perderse texto que contiene.",
+      "fr": "Le fichier sur le disque n’est pas tel que l’agent le croit. Du texte qu’il contient peut être perdu.",
+      "ja": "ディスク上のファイルは、エージェントが想定している内容と異なります。ファイル内のテキストが失われる可能性があります。",
+      "ko": "디스크의 파일이 에이전트가 생각하는 내용과 다릅니다. 파일의 텍스트가 사라질 수 있습니다.",
+      "pl": "Plik na dysku różni się od tego, co zakłada agent. Zawarty w nim tekst może przepaść.",
+      "pt-BR": "O arquivo no disco não é como o agente supõe. O texto que há nele pode ser perdido.",
+      "ru": "Файл на диске не такой, каким его считает агент. Текст в нём может пропасть.",
+      "sv": "Filen på disken är inte som agenten tror. Text i den kan gå förlorad.",
+      "zh": "磁盘上的文件与智能体所认为的不同，其中的文本可能会丢失。"
+    }
+  },
+  {
+    "patch": "approval-says-what-goes.patch",
+    "app": "web",
+    "after": "7b1fe81f97e98f14",
+    "key": "c1ae448c45aa3811",
+    "texts": {
+      "en": "The file on the disk has more text than the agent names here. The rest may be lost.",
+      "de": "Die Datei auf der Festplatte enthält mehr Text, als der Agent hier nennt. Der Rest kann verloren gehen.",
+      "es": "El archivo del disco tiene más texto del que el agente indica aquí. El resto puede perderse.",
+      "fr": "Le fichier sur le disque contient plus de texte que l’agent n’en indique ici. Le reste peut être perdu.",
+      "ja": "ディスク上のファイルには、エージェントがここで示しているより多くのテキストがあります。残りは失われる可能性があります。",
+      "ko": "디스크의 파일에는 에이전트가 여기에 표시한 것보다 많은 텍스트가 있습니다. 나머지는 사라질 수 있습니다.",
+      "pl": "Plik na dysku zawiera więcej tekstu, niż agent tu podaje. Reszta może przepaść.",
+      "pt-BR": "O arquivo no disco tem mais texto do que o agente indica aqui. O restante pode ser perdido.",
+      "ru": "В файле на диске больше текста, чем агент указывает здесь. Остальное может пропасть.",
+      "sv": "Filen på disken har mer text än agenten anger här. Resten kan gå förlorad.",
+      "zh": "磁盘上的文件所含文本比智能体在此处列出的更多，其余部分可能会丢失。"
+    }
+  },
+  {
+    "patch": "approval-says-what-goes.patch",
+    "app": "web",
+    "after": "c1ae448c45aa3811",
+    "key": "828c70b51e8e1fb0",
+    "texts": {
+      "en": "The file on the disk could not be compared with this change.",
+      "de": "Die Datei auf der Festplatte konnte nicht mit dieser Änderung verglichen werden.",
+      "es": "No se pudo comparar el archivo del disco con este cambio.",
+      "fr": "Le fichier sur le disque n’a pas pu être comparé à cette modification.",
+      "ja": "ディスク上のファイルをこの変更と比較できませんでした。",
+      "ko": "디스크의 파일을 이 변경 사항과 비교할 수 없었습니다.",
+      "pl": "Nie udało się porównać pliku na dysku z tą zmianą.",
+      "pt-BR": "Não foi possível comparar o arquivo no disco com esta alteração.",
+      "ru": "Не удалось сравнить файл на диске с этим изменением.",
+      "sv": "Filen på disken kunde inte jämföras med den här ändringen.",
+      "zh": "无法将磁盘上的文件与此更改进行比较。"
+    }
+  },
+  {
+    "patch": "approval-says-outside.patch",
+    "app": "mobile",
+    "after": "e64a058cde21bcdc",
+    "key": "888ae284cf19c70a",
+    "texts": {
+      "en": "Outside this thread's folder:",
+      "de": "Außerhalb des Ordners dieses Threads:",
+      "es": "Fuera de la carpeta de este hilo:",
+      "fr": "En dehors du dossier de ce fil :",
+      "ja": "このスレッドのフォルダーの外:",
+      "ko": "이 스레드의 폴더 밖:",
+      "pl": "Poza folderem tego wątku:",
+      "pt-BR": "Fora da pasta desta thread:",
+      "ru": "Вне папки этого треда:",
+      "sv": "Utanför den här trådens mapp:",
+      "zh": "在此会话的文件夹之外："
+    }
+  },
+  {
+    "patch": "approval-says-what-goes.patch",
+    "app": "mobile",
+    "after": "0a28a7370f073f0c",
+    "key": "8e9efa9021248316",
+    "texts": {
+      "en": "A file with the new name exists already. Its text goes.",
+      "de": "Eine Datei mit dem neuen Namen gibt es schon. Ihr Text geht verloren.",
+      "es": "Ya existe un archivo con el nombre nuevo. Su texto se perderá.",
+      "fr": "Un fichier portant le nouveau nom existe déjà. Son texte sera perdu.",
+      "ja": "新しい名前のファイルはすでに存在します。そのテキストは失われます。",
+      "ko": "새 이름의 파일이 이미 있습니다. 그 파일의 텍스트는 사라집니다.",
+      "pl": "Plik o nowej nazwie już istnieje. Jego tekst przepadnie.",
+      "pt-BR": "Já existe um arquivo com o novo nome. O texto dele será perdido.",
+      "ru": "Файл с новым именем уже существует. Его текст пропадёт.",
+      "sv": "Det finns redan en fil med det nya namnet. Dess text går förlorad.",
+      "zh": "已存在使用新名称的文件，其中的文本将会丢失。"
+    }
+  },
+  {
+    "patch": "approval-says-what-goes.patch",
+    "app": "mobile",
+    "after": "8e9efa9021248316",
+    "key": "7b1fe81f97e98f14",
+    "texts": {
+      "en": "The file on the disk is not what the agent takes it for. Text in it may be lost.",
+      "de": "Die Datei auf der Festplatte ist nicht so, wie der Agent annimmt. Text darin kann verloren gehen.",
+      "es": "El archivo del disco no es como el agente supone. Puede perderse texto que contiene.",
+      "fr": "Le fichier sur le disque n’est pas tel que l’agent le croit. Du texte qu’il contient peut être perdu.",
+      "ja": "ディスク上のファイルは、エージェントが想定している内容と異なります。ファイル内のテキストが失われる可能性があります。",
+      "ko": "디스크의 파일이 에이전트가 생각하는 내용과 다릅니다. 파일의 텍스트가 사라질 수 있습니다.",
+      "pl": "Plik na dysku różni się od tego, co zakłada agent. Zawarty w nim tekst może przepaść.",
+      "pt-BR": "O arquivo no disco não é como o agente supõe. O texto que há nele pode ser perdido.",
+      "ru": "Файл на диске не такой, каким его считает агент. Текст в нём может пропасть.",
+      "sv": "Filen på disken är inte som agenten tror. Text i den kan gå förlorad.",
+      "zh": "磁盘上的文件与智能体所认为的不同，其中的文本可能会丢失。"
+    }
+  },
+  {
+    "patch": "approval-says-what-goes.patch",
+    "app": "mobile",
+    "after": "7b1fe81f97e98f14",
+    "key": "c1ae448c45aa3811",
+    "texts": {
+      "en": "The file on the disk has more text than the agent names here. The rest may be lost.",
+      "de": "Die Datei auf der Festplatte enthält mehr Text, als der Agent hier nennt. Der Rest kann verloren gehen.",
+      "es": "El archivo del disco tiene más texto del que el agente indica aquí. El resto puede perderse.",
+      "fr": "Le fichier sur le disque contient plus de texte que l’agent n’en indique ici. Le reste peut être perdu.",
+      "ja": "ディスク上のファイルには、エージェントがここで示しているより多くのテキストがあります。残りは失われる可能性があります。",
+      "ko": "디스크의 파일에는 에이전트가 여기에 표시한 것보다 많은 텍스트가 있습니다. 나머지는 사라질 수 있습니다.",
+      "pl": "Plik na dysku zawiera więcej tekstu, niż agent tu podaje. Reszta może przepaść.",
+      "pt-BR": "O arquivo no disco tem mais texto do que o agente indica aqui. O restante pode ser perdido.",
+      "ru": "В файле на диске больше текста, чем агент указывает здесь. Остальное может пропасть.",
+      "sv": "Filen på disken har mer text än agenten anger här. Resten kan gå förlorad.",
+      "zh": "磁盘上的文件所含文本比智能体在此处列出的更多，其余部分可能会丢失。"
+    }
+  },
+  {
+    "patch": "approval-says-what-goes.patch",
+    "app": "mobile",
+    "after": "c1ae448c45aa3811",
+    "key": "828c70b51e8e1fb0",
+    "texts": {
+      "en": "The file on the disk could not be compared with this change.",
+      "de": "Die Datei auf der Festplatte konnte nicht mit dieser Änderung verglichen werden.",
+      "es": "No se pudo comparar el archivo del disco con este cambio.",
+      "fr": "Le fichier sur le disque n’a pas pu être comparé à cette modification.",
+      "ja": "ディスク上のファイルをこの変更と比較できませんでした。",
+      "ko": "디스크의 파일을 이 변경 사항과 비교할 수 없었습니다.",
+      "pl": "Nie udało się porównać pliku na dysku z tą zmianą.",
+      "pt-BR": "Não foi possível comparar o arquivo no disco com esta alteração.",
+      "ru": "Не удалось сравнить файл на диске с этим изменением.",
+      "sv": "Filen på disken kunde inte jämföras med den här ändringen.",
+      "zh": "无法将磁盘上的文件与此更改进行比较。"
+    }
+  },
+  {
+    "patch": "task-permission.patch",
+    "app": "web",
+    "after": "171d2bd28d10fcc1",
+    "key": "90d9d4e29a241cef",
+    "texts": {
+      "en": "If the agent asks, the run waits for your answer, even at night.",
+      "de": "Wenn der Agent nachfragt, wartet der Lauf auf deine Antwort, auch nachts.",
+      "es": "Si el agente pregunta, la ejecución espera tu respuesta, incluso de noche.",
+      "fr": "Si l’agent pose une question, l’exécution attend votre réponse, même la nuit.",
+      "ja": "エージェントが確認を求めると、夜間でも、実行はあなたの回答を待ちます。",
+      "ko": "에이전트가 확인을 요청하면 밤에도 실행이 사용자의 응답을 기다립니다.",
+      "pl": "Jeśli agent o coś zapyta, uruchomienie czeka na Twoją odpowiedź, także w nocy.",
+      "pt-BR": "Se o agente perguntar, a execução aguarda sua resposta, mesmo à noite.",
+      "ru": "Если агент задаст вопрос, запуск будет ждать вашего ответа, даже ночью.",
+      "sv": "Om agenten frågar väntar körningen på ditt svar, även på natten.",
+      "zh": "如果智能体询问，运行会等待你的答复，夜间也是如此。"
+    }
+  },
+  {
+    "patch": "task-permission-phone.patch",
+    "app": "mobile",
+    "after": "171d2bd28d10fcc1",
+    "key": "90d9d4e29a241cef",
+    "texts": {
+      "en": "If the agent asks, the run waits for your answer, even at night.",
+      "de": "Wenn der Agent nachfragt, wartet der Lauf auf deine Antwort, auch nachts.",
+      "es": "Si el agente pregunta, la ejecución espera tu respuesta, incluso de noche.",
+      "fr": "Si l’agent pose une question, l’exécution attend votre réponse, même la nuit.",
+      "ja": "エージェントが確認を求めると、夜間でも、実行はあなたの回答を待ちます。",
+      "ko": "에이전트가 확인을 요청하면 밤에도 실행이 사용자의 응답을 기다립니다.",
+      "pl": "Jeśli agent o coś zapyta, uruchomienie czeka na Twoją odpowiedź, także w nocy.",
+      "pt-BR": "Se o agente perguntar, a execução aguarda sua resposta, mesmo à noite.",
+      "ru": "Если агент задаст вопрос, запуск будет ждать вашего ответа, даже ночью.",
+      "sv": "Om agenten frågar väntar körningen på ditt svar, även på natten.",
+      "zh": "如果智能体询问，运行会等待你的答复，夜间也是如此。"
+    }
+  },
+  {
+    "patch": "revert-keeps-commits.patch",
+    "app": "web",
+    "after": "987f9aa263ef7cfd",
+    "key": "c85791f1026dfb5a",
+    "texts": {
+      "en": "Rewind chat to before this message. Your prompt and attachments return to the composer. “Revert files too” also undoes your own edits since this message. Earlier ones usually stay. So do changes from later commits, except in files that also changed while the agent worked.",
+      "de": "Chat auf den Stand vor dieser Nachricht zurückspulen. Dein Prompt und deine Anhänge kehren ins Eingabefeld zurück. „Auch Dateien zurücksetzen“ macht auch deine eigenen Änderungen seit dieser Nachricht rückgängig. Frühere bleiben meist erhalten. Ebenso Änderungen aus späteren Commits, außer in Dateien, die sich auch während der Arbeit des Agenten geändert haben.",
+      "es": "Vuelve atrás en el chat hasta antes de este mensaje. Tu prompt y tus adjuntos vuelven al cuadro de mensaje. «Revertir también los archivos» también deshace tus propias ediciones hechas desde este mensaje. Las anteriores normalmente se conservan. También los cambios de commits posteriores, salvo en archivos que también cambiaron mientras el agente trabajaba.",
+      "fr": "Ramène la discussion avant ce message. Votre prompt et vos pièces jointes reviennent dans la zone de saisie. « Annuler aussi les fichiers » annule également vos propres modifications faites depuis ce message. Les précédentes sont généralement conservées. Les changements issus de commits ultérieurs aussi, sauf dans les fichiers qui ont également changé pendant que l’agent travaillait.",
+      "ja": "このメッセージの前までチャットを巻き戻します。プロンプトと添付ファイルは入力欄に戻ります。「ファイルも元に戻す」を選ぶと、このメッセージ以降に自分で行った編集も元に戻ります。それ以前の編集は通常そのまま残ります。以降のコミットによる変更も残りますが、エージェントの作業中にも変更されたファイルは除きます。",
+      "ko": "이 메시지 이전으로 채팅을 되감습니다. 프롬프트와 첨부 파일은 입력창으로 돌아갑니다. “파일도 되돌리기”를 선택하면 이 메시지 이후 직접 수정한 내용도 취소됩니다. 그 이전에 수정한 내용은 보통 그대로 남습니다. 이후 커밋의 변경 사항도 남지만, 에이전트가 작업하는 동안에도 변경된 파일은 제외됩니다.",
+      "pl": "Przewiń czat do miejsca przed tą wiadomością. Twój prompt i załączniki wracają do kompozytora. Opcja “Przywróć też pliki” cofa również Twoje własne edycje wprowadzone od tej wiadomości. Wcześniejsze zwykle pozostają. Zmiany z późniejszych commitów także, z wyjątkiem plików, które zmieniły się również podczas pracy agenta.",
+      "pt-BR": "Volta o chat para antes desta mensagem. Seu prompt e seus anexos voltam para o editor de mensagens. “Reverter arquivos também” desfaz também suas próprias edições feitas desde esta mensagem. As anteriores normalmente permanecem. As mudanças de commits posteriores também, exceto em arquivos que também mudaram enquanto o agente trabalhava.",
+      "ru": "Чат откатится к моменту перед этим сообщением. Ваш промпт и вложения вернутся в поле ввода. «Откатить и файлы» также отменяет ваши собственные правки, сделанные после этого сообщения. Более ранние обычно сохраняются. Изменения из более поздних коммитов тоже, кроме файлов, которые менялись и во время работы агента.",
+      "sv": "Spola tillbaka chatten till före det här meddelandet. Din prompt och dina bilagor kommer tillbaka till inmatningsfältet. ”Återställ även filer” ångrar också dina egna ändringar sedan det här meddelandet. Tidigare ändringar finns oftast kvar. Det gör även ändringar från senare commits, utom i filer som också ändrades medan agenten arbetade.",
+      "zh": "聊天将回退到这条消息之前，你的提示词和附件会回到输入框。选择“同时还原文件”还会撤销你在这条消息之后自己做的修改。更早的修改通常会保留。之后的提交带来的更改也会保留，但在智能体工作期间也有改动的文件除外。"
+    }
+  },
+  {
+    "patch": "deleted-thread-keeps-env.patch",
+    "app": "web",
+    "after": "152b32038c047f5d",
+    "key": "60782a898850159a",
+    "texts": {
+      "en": "Remove unused worktrees when active or archived threads are deleted.",
+      "de": "Ungenutzte Worktrees entfernen, wenn aktive oder archivierte Threads gelöscht werden.",
+      "es": "Quita los worktrees sin uso cuando se eliminan hilos activos o archivados.",
+      "fr": "Supprime les worktrees inutilisés quand des fils actifs ou archivés sont supprimés.",
+      "ja": "アクティブまたはアーカイブ済みのスレッドを削除したときに、使われていないワークツリーを削除します。",
+      "ko": "활성 또는 보관된 스레드가 삭제되면 사용하지 않는 워크트리를 제거합니다.",
+      "pl": "Usuwaj nieużywane worktree po usunięciu aktywnych lub zarchiwizowanych wątków.",
+      "pt-BR": "Remove worktrees sem uso quando threads ativas ou arquivadas são excluídas.",
+      "ru": "Удалять неиспользуемые рабочие деревья при удалении активных или архивных тредов.",
+      "sv": "Ta bort oanvända worktrees när aktiva eller arkiverade trådar tas bort.",
+      "zh": "删除活跃或已归档会话时，移除不再使用的工作树。"
+    }
+  },
+  {
+    "patch": "deleted-thread-keeps-env.patch",
+    "app": "web",
+    "after": "69753ecd20aba656",
+    "key": "26cda308c06c1931",
+    "texts": {
+      "en": "Worktrees with local files, ignored ones too, are kept.",
+      "de": "Worktrees mit lokalen Dateien, auch ignorierten, bleiben erhalten.",
+      "es": "Se conservan los worktrees con archivos locales, también los ignorados.",
+      "fr": "Les worktrees avec des fichiers locaux, même ignorés, sont conservés.",
+      "ja": "無視されたものを含め、ローカルのファイルがあるワークツリーは保持されます。",
+      "ko": "무시된 파일을 포함해 로컬 파일이 있는 워크트리는 유지됩니다.",
+      "pl": "Worktree z lokalnymi plikami, także ignorowanymi, są zachowywane.",
+      "pt-BR": "Worktrees com arquivos locais, inclusive ignorados, são mantidos.",
+      "ru": "Рабочие деревья с локальными файлами, в том числе игнорируемыми, сохраняются.",
+      "sv": "Worktrees med lokala filer, även ignorerade, behålls.",
+      "zh": "保留有本地文件（包括已忽略的文件）的工作树。"
+    }
+  },
+  {
+    "patch": "deleted-thread-keeps-env.patch",
+    "app": "mobile",
+    "after": "69753ecd20aba656",
+    "key": "26cda308c06c1931",
+    "texts": {
+      "en": "Worktrees with local files, ignored ones too, are kept.",
+      "de": "Worktrees mit lokalen Dateien, auch ignorierten, bleiben erhalten.",
+      "es": "Se conservan los worktrees con archivos locales, también los ignorados.",
+      "fr": "Les worktrees avec des fichiers locaux, même ignorés, sont conservés.",
+      "ja": "無視されたものを含め、ローカルのファイルがあるワークツリーは保持されます。",
+      "ko": "무시된 파일을 포함해 로컬 파일이 있는 워크트리는 유지됩니다.",
+      "pl": "Worktree z lokalnymi plikami, także ignorowanymi, są zachowywane.",
+      "pt-BR": "Worktrees com arquivos locais, inclusive ignorados, são mantidos.",
+      "ru": "Рабочие деревья с локальными файлами, в том числе игнорируемыми, сохраняются.",
+      "sv": "Worktrees med lokala filer, även ignorerade, behålls.",
+      "zh": "保留有本地文件（包括已忽略的文件）的工作树。"
+    }
+  },
+  {
+    "patch": "deleted-thread-keeps-env.patch",
+    "app": "web",
+    "after": "26cda308c06c1931",
+    "key": "bbd68c5914e41946",
+    "texts": {
+      "en": "Worktrees with local changes, or with an .env file that differs from the project's, are kept. Other ignored files are deleted.",
+      "de": "Worktrees mit lokalen Änderungen oder mit einer .env-Datei, die von der des Projekts abweicht, bleiben erhalten. Andere ignorierte Dateien werden gelöscht.",
+      "es": "Se conservan los worktrees con cambios locales o con un archivo .env distinto del que tiene el proyecto. Los demás archivos ignorados se eliminan.",
+      "fr": "Les worktrees avec des modifications locales, ou avec un fichier .env différent de celui du projet, sont conservés. Les autres fichiers ignorés sont supprimés.",
+      "ja": "ローカルの変更があるワークツリーと、プロジェクトのものと異なる .env ファイルがあるワークツリーは保持されます。その他の無視されたファイルは削除されます。",
+      "ko": "로컬 변경 사항이 있거나 프로젝트의 것과 다른 .env 파일이 있는 워크트리는 유지됩니다. 그 밖의 무시된 파일은 삭제됩니다.",
+      "pl": "Worktree z lokalnymi zmianami lub z plikiem .env innym niż w projekcie są zachowywane. Pozostałe pliki ignorowane są usuwane.",
+      "pt-BR": "Worktrees com alterações locais, ou com um arquivo .env diferente do que há no projeto, são mantidos. Os outros arquivos ignorados são excluídos.",
+      "ru": "Рабочие деревья с локальными изменениями или с файлом .env, который отличается от файла проекта, сохраняются. Остальные игнорируемые файлы удаляются.",
+      "sv": "Worktrees med lokala ändringar, eller med en .env-fil som skiljer sig från projektets, behålls. Andra ignorerade filer tas bort.",
+      "zh": "保留有本地更改的工作树，以及 .env 文件与项目中不同的工作树。其他已忽略的文件会被删除。"
+    }
+  },
+  {
+    "patch": "deleted-thread-keeps-env.patch",
+    "app": "mobile",
+    "after": "26cda308c06c1931",
+    "key": "bbd68c5914e41946",
+    "texts": {
+      "en": "Worktrees with local changes, or with an .env file that differs from the project's, are kept. Other ignored files are deleted.",
+      "de": "Worktrees mit lokalen Änderungen oder mit einer .env-Datei, die von der des Projekts abweicht, bleiben erhalten. Andere ignorierte Dateien werden gelöscht.",
+      "es": "Se conservan los worktrees con cambios locales o con un archivo .env distinto del que tiene el proyecto. Los demás archivos ignorados se eliminan.",
+      "fr": "Les worktrees avec des modifications locales, ou avec un fichier .env différent de celui du projet, sont conservés. Les autres fichiers ignorés sont supprimés.",
+      "ja": "ローカルの変更があるワークツリーと、プロジェクトのものと異なる .env ファイルがあるワークツリーは保持されます。その他の無視されたファイルは削除されます。",
+      "ko": "로컬 변경 사항이 있거나 프로젝트의 것과 다른 .env 파일이 있는 워크트리는 유지됩니다. 그 밖의 무시된 파일은 삭제됩니다.",
+      "pl": "Worktree z lokalnymi zmianami lub z plikiem .env innym niż w projekcie są zachowywane. Pozostałe pliki ignorowane są usuwane.",
+      "pt-BR": "Worktrees com alterações locais, ou com um arquivo .env diferente do que há no projeto, são mantidos. Os outros arquivos ignorados são excluídos.",
+      "ru": "Рабочие деревья с локальными изменениями или с файлом .env, который отличается от файла проекта, сохраняются. Остальные игнорируемые файлы удаляются.",
+      "sv": "Worktrees med lokala ändringar, eller med en .env-fil som skiljer sig från projektets, behålls. Andra ignorerade filer tas bort.",
+      "zh": "保留有本地更改的工作树，以及 .env 文件与项目中不同的工作树。其他已忽略的文件会被删除。"
+    }
+  },
+  {
+    "patch": "deleted-thread-keeps-env.patch",
+    "app": "web",
+    "after": "bbd68c5914e41946",
+    "key": "db021125a97b78ac",
+    "texts": {
+      "en": "Worktrees with edited tracked files are kept. Untracked and ignored files are deleted, including .env.",
+      "de": "Worktrees mit bearbeiteten versionierten Dateien bleiben erhalten. Nicht versionierte und ignorierte Dateien werden gelöscht, einschließlich .env.",
+      "es": "Se conservan los worktrees con archivos con seguimiento editados. Los archivos sin seguimiento e ignorados se eliminan, incluido .env.",
+      "fr": "Les worktrees avec des fichiers suivis modifiés sont conservés. Les fichiers non suivis et ignorés sont supprimés, y compris .env.",
+      "ja": "追跡対象ファイルが編集されているワークツリーは保持されます。.env を含む、追跡対象外のファイルと無視されたファイルは削除されます。",
+      "ko": "추적 파일이 편집된 워크트리는 유지됩니다. .env를 포함해 추적되지 않은 파일과 무시된 파일은 삭제됩니다.",
+      "pl": "Worktree z edytowanymi plikami śledzonymi są zachowywane. Pliki nieśledzone i ignorowane, w tym .env, są usuwane.",
+      "pt-BR": "Worktrees com arquivos rastreados editados são mantidos. Arquivos não rastreados e ignorados são excluídos, incluindo .env.",
+      "ru": "Рабочие деревья с изменёнными отслеживаемыми файлами сохраняются. Неотслеживаемые и игнорируемые файлы удаляются, включая .env.",
+      "sv": "Worktrees med redigerade spårade filer behålls. Ospårade och ignorerade filer tas bort, inklusive .env.",
+      "zh": "保留跟踪文件已编辑的工作树。未跟踪和已忽略的文件会被删除，包括 .env。"
+    }
+  },
+  {
+    "patch": "deleted-thread-keeps-env.patch",
+    "app": "mobile",
+    "after": "bbd68c5914e41946",
+    "key": "db021125a97b78ac",
+    "texts": {
+      "en": "Worktrees with edited tracked files are kept. Untracked and ignored files are deleted, including .env.",
+      "de": "Worktrees mit bearbeiteten versionierten Dateien bleiben erhalten. Nicht versionierte und ignorierte Dateien werden gelöscht, einschließlich .env.",
+      "es": "Se conservan los worktrees con archivos con seguimiento editados. Los archivos sin seguimiento e ignorados se eliminan, incluido .env.",
+      "fr": "Les worktrees avec des fichiers suivis modifiés sont conservés. Les fichiers non suivis et ignorés sont supprimés, y compris .env.",
+      "ja": "追跡対象ファイルが編集されているワークツリーは保持されます。.env を含む、追跡対象外のファイルと無視されたファイルは削除されます。",
+      "ko": "추적 파일이 편집된 워크트리는 유지됩니다. .env를 포함해 추적되지 않은 파일과 무시된 파일은 삭제됩니다.",
+      "pl": "Worktree z edytowanymi plikami śledzonymi są zachowywane. Pliki nieśledzone i ignorowane, w tym .env, są usuwane.",
+      "pt-BR": "Worktrees com arquivos rastreados editados são mantidos. Arquivos não rastreados e ignorados são excluídos, incluindo .env.",
+      "ru": "Рабочие деревья с изменёнными отслеживаемыми файлами сохраняются. Неотслеживаемые и игнорируемые файлы удаляются, включая .env.",
+      "sv": "Worktrees med redigerade spårade filer behålls. Ospårade och ignorerade filer tas bort, inklusive .env.",
+      "zh": "保留跟踪文件已编辑的工作树。未跟踪和已忽略的文件会被删除，包括 .env。"
+    }
+  },
+  {
+    "patch": "deleted-thread-keeps-env.patch",
+    "app": "web",
+    "after": "db021125a97b78ac",
+    "key": "398052d516bad064",
+    "texts": {
+      "en": "The project folder stays on disk, but unused worktrees of its threads are deleted.",
+      "de": "Der Projektordner bleibt auf der Festplatte, aber ungenutzte Worktrees seiner Threads werden gelöscht.",
+      "es": "La carpeta del proyecto permanece en el disco, pero se eliminan los worktrees sin uso de sus hilos.",
+      "fr": "Le dossier du projet reste sur le disque, mais les worktrees inutilisés de ses fils sont supprimés.",
+      "ja": "プロジェクトのフォルダーはディスクに残りますが、そのスレッドの使われていないワークツリーは削除されます。",
+      "ko": "프로젝트 폴더는 디스크에 남지만, 해당 스레드의 사용하지 않는 워크트리는 삭제됩니다.",
+      "pl": "Folder projektu pozostaje na dysku, ale nieużywane worktree jego wątków są usuwane.",
+      "pt-BR": "A pasta do projeto permanece no disco, mas os worktrees sem uso de suas threads são excluídos.",
+      "ru": "Папка проекта остаётся на диске, но неиспользуемые рабочие деревья его тредов удаляются.",
+      "sv": "Projektmappen finns kvar på disken, men oanvända worktrees för dess trådar tas bort.",
+      "zh": "项目文件夹会保留在磁盘上，但其会话不再使用的工作树会被删除。"
+    }
+  },
+  {
+    "patch": "deleted-thread-keeps-env.patch",
+    "app": "mobile",
+    "after": "db021125a97b78ac",
+    "key": "398052d516bad064",
+    "texts": {
+      "en": "The project folder stays on disk, but unused worktrees of its threads are deleted.",
+      "de": "Der Projektordner bleibt auf der Festplatte, aber ungenutzte Worktrees seiner Threads werden gelöscht.",
+      "es": "La carpeta del proyecto permanece en el disco, pero se eliminan los worktrees sin uso de sus hilos.",
+      "fr": "Le dossier du projet reste sur le disque, mais les worktrees inutilisés de ses fils sont supprimés.",
+      "ja": "プロジェクトのフォルダーはディスクに残りますが、そのスレッドの使われていないワークツリーは削除されます。",
+      "ko": "프로젝트 폴더는 디스크에 남지만, 해당 스레드의 사용하지 않는 워크트리는 삭제됩니다.",
+      "pl": "Folder projektu pozostaje na dysku, ale nieużywane worktree jego wątków są usuwane.",
+      "pt-BR": "A pasta do projeto permanece no disco, mas os worktrees sem uso de suas threads são excluídos.",
+      "ru": "Папка проекта остаётся на диске, но неиспользуемые рабочие деревья его тредов удаляются.",
+      "sv": "Projektmappen finns kvar på disken, men oanvända worktrees för dess trådar tas bort.",
+      "zh": "项目文件夹会保留在磁盘上，但其会话不再使用的工作树会被删除。"
+    }
+  },
+  {
+    "patch": "deleted-thread-keeps-env.patch",
+    "app": "web",
+    "after": "728196a992e71c49",
+    "key": "299b828169f116ed",
+    "texts": {
+      "en": "Deletes the selected machine's checkout entries and their threads. Other machines are not touched. The project folder stays on disk.",
+      "de": "Löscht die Checkout-Einträge des ausgewählten Rechners und ihre Threads. Andere Rechner bleiben unberührt. Der Projektordner bleibt auf der Festplatte.",
+      "es": "Elimina las entradas de checkout de la máquina seleccionada y sus hilos. No se tocan las demás máquinas. La carpeta del proyecto permanece en el disco.",
+      "fr": "Supprime les entrées de checkout de la machine sélectionnée et leurs fils. Les autres machines ne sont pas touchées. Le dossier du projet reste sur le disque.",
+      "ja": "選択したマシンのチェックアウトのエントリとそのスレッドを削除します。他のマシンには影響しません。プロジェクトのフォルダーはディスクに残ります。",
+      "ko": "선택한 머신의 체크아웃 항목과 스레드를 삭제합니다. 다른 머신은 변경되지 않습니다. 프로젝트 폴더는 디스크에 남습니다.",
+      "pl": "Usuwa wpisy checkoutu wybranego komputera wraz z ich wątkami. Inne komputery pozostają nienaruszone. Folder projektu pozostaje na dysku.",
+      "pt-BR": "Exclui as entradas de checkout da máquina selecionada e as threads delas. Outras máquinas não são afetadas. A pasta do projeto permanece no disco.",
+      "ru": "Удаляет записи копий выбранной машины и их треды. Другие машины не затрагиваются. Папка проекта остаётся на диске.",
+      "sv": "Tar bort den valda datorns utcheckningsposter och deras trådar. Andra datorer berörs inte. Projektmappen finns kvar på disken.",
+      "zh": "删除所选机器上的工作副本条目及其会话。其他机器不受影响。项目文件夹会保留在磁盘上。"
+    }
+  },
+  {
+    "patch": "deleted-thread-keeps-env.patch",
+    "app": "web",
+    "after": "299b828169f116ed",
+    "key": "f2a59ec404f445a3",
+    "texts": {
+      "en": [
+        [
+          "count",
+          "plural",
+          {
+            "other": [
+              "Deletes all ",
+              ["count"],
+              " checkout entries and their threads on every machine. The project folders stay on disk."
+            ]
+          }
+        ]
+      ],
+      "de": [
+        [
+          "count",
+          "plural",
+          {
+            "one": [
+              "Löscht ",
+              ["count"],
+              " Checkout-Eintrag und seine Threads auf jedem Rechner. Die Projektordner bleiben auf der Festplatte."
+            ],
+            "other": [
+              "Löscht alle ",
+              ["count"],
+              " Checkout-Einträge und ihre Threads auf jedem Rechner. Die Projektordner bleiben auf der Festplatte."
+            ]
+          }
+        ]
+      ],
+      "es": [
+        [
+          "count",
+          "plural",
+          {
+            "one": "Elimina la entrada de checkout y sus hilos en todas las máquinas. Las carpetas del proyecto permanecen en el disco.",
+            "other": [
+              "Elimina las ",
+              ["count"],
+              " entradas de checkout y sus hilos en todas las máquinas. Las carpetas del proyecto permanecen en el disco."
+            ]
+          }
+        ]
+      ],
+      "fr": [
+        [
+          "count",
+          "plural",
+          {
+            "one": "Supprime l’entrée de checkout et ses fils sur chaque machine. Les dossiers du projet restent sur le disque.",
+            "other": [
+              "Supprime les ",
+              ["count"],
+              " entrées de checkout et leurs fils sur chaque machine. Les dossiers du projet restent sur le disque."
+            ]
+          }
+        ]
+      ],
+      "ja": [
+        [
+          "count",
+          "plural",
+          {
+            "other": [
+              "すべてのマシンで ",
+              ["count"],
+              " 件のチェックアウトのエントリとそのスレッドをすべて削除します。プロジェクトのフォルダーはディスクに残ります。"
+            ]
+          }
+        ]
+      ],
+      "ko": [
+        [
+          "count",
+          "plural",
+          {
+            "other": [
+              "모든 머신에서 체크아웃 항목 ",
+              ["count"],
+              "개와 스레드를 모두 삭제합니다. 프로젝트 폴더는 디스크에 남습니다."
+            ]
+          }
+        ]
+      ],
+      "pl": [
+        [
+          "count",
+          "plural",
+          {
+            "other": [
+              "Usuwa wszystkie wpisy checkoutu (",
+              ["count"],
+              ") i ich wątki na każdym komputerze. Foldery projektu pozostają na dysku."
+            ]
+          }
+        ]
+      ],
+      "pt-BR": [
+        [
+          "count",
+          "plural",
+          {
+            "one": "Exclui a entrada de checkout e as threads dela em todas as máquinas. As pastas do projeto permanecem no disco.",
+            "other": [
+              "Exclui todas as ",
+              ["count"],
+              " entradas de checkout e as threads delas em todas as máquinas. As pastas do projeto permanecem no disco."
+            ]
+          }
+        ]
+      ],
+      "ru": [
+        [
+          "count",
+          "plural",
+          {
+            "few": [
+              "Удаляет все ",
+              ["count"],
+              " записи копий и их треды на всех машинах. Папки проекта остаются на диске."
+            ],
+            "many": [
+              "Удаляет все ",
+              ["count"],
+              " записей копий и их треды на всех машинах. Папки проекта остаются на диске."
+            ],
+            "one": [
+              "Удаляет все записи копий (",
+              ["count"],
+              ") и их треды на всех машинах. Папки проекта остаются на диске."
+            ],
+            "other": [
+              "Удаляет все ",
+              ["count"],
+              " записи копий и их треды на всех машинах. Папки проекта остаются на диске."
+            ]
+          }
+        ]
+      ],
+      "sv": [
+        [
+          "count",
+          "plural",
+          {
+            "one": [
+              "Tar bort ",
+              ["count"],
+              " utcheckningspost och dess trådar på alla datorer. Projektmapparna finns kvar på disken."
+            ],
+            "other": [
+              "Tar bort alla ",
+              ["count"],
+              " utcheckningsposter och deras trådar på alla datorer. Projektmapparna finns kvar på disken."
+            ]
+          }
+        ]
+      ],
+      "zh": [
+        [
+          "count",
+          "plural",
+          {
+            "other": [
+              "删除所有机器上全部 ",
+              ["count"],
+              " 个工作副本条目及其会话。项目文件夹会保留在磁盘上。"
+            ]
+          }
+        ]
+      ]
+    }
+  },
+  {
+    "patch": "deleted-thread-keeps-env.patch",
+    "app": "web",
+    "after": "f2a59ec404f445a3",
+    "key": "cf9ef67f9290b65b",
+    "texts": {
+      "en": "Deletes the project entry and its threads. The project folder stays on disk.",
+      "de": "Löscht den Projekteintrag und seine Threads. Der Projektordner bleibt auf der Festplatte.",
+      "es": "Elimina la entrada del proyecto y sus hilos. La carpeta del proyecto permanece en el disco.",
+      "fr": "Supprime l’entrée du projet et ses fils. Le dossier du projet reste sur le disque.",
+      "ja": "プロジェクトのエントリとそのスレッドを削除します。プロジェクトのフォルダーはディスクに残ります。",
+      "ko": "프로젝트 항목과 스레드를 삭제합니다. 프로젝트 폴더는 디스크에 남습니다.",
+      "pl": "Usuwa wpis projektu i jego wątki. Folder projektu pozostaje na dysku.",
+      "pt-BR": "Exclui a entrada do projeto e as threads dela. A pasta do projeto permanece no disco.",
+      "ru": "Удаляет запись проекта и его треды. Папка проекта остаётся на диске.",
+      "sv": "Tar bort projektposten och dess trådar. Projektmappen finns kvar på disken.",
+      "zh": "删除项目条目及其会话。项目文件夹会保留在磁盘上。"
+    }
+  },
+  {
+    "patch": "deleted-thread-keeps-env.patch",
+    "app": "mobile",
+    "after": "728196a992e71c49",
+    "key": "299b828169f116ed",
+    "texts": {
+      "en": "Deletes the selected machine's checkout entries and their threads. Other machines are not touched. The project folder stays on disk.",
+      "de": "Löscht die Checkout-Einträge des ausgewählten Rechners und ihre Threads. Andere Rechner bleiben unberührt. Der Projektordner bleibt auf der Festplatte.",
+      "es": "Elimina las entradas de checkout de la máquina seleccionada y sus hilos. No se tocan las demás máquinas. La carpeta del proyecto permanece en el disco.",
+      "fr": "Supprime les entrées de checkout de la machine sélectionnée et leurs fils. Les autres machines ne sont pas touchées. Le dossier du projet reste sur le disque.",
+      "ja": "選択したマシンのチェックアウトのエントリとそのスレッドを削除します。他のマシンには影響しません。プロジェクトのフォルダーはディスクに残ります。",
+      "ko": "선택한 머신의 체크아웃 항목과 스레드를 삭제합니다. 다른 머신은 변경되지 않습니다. 프로젝트 폴더는 디스크에 남습니다.",
+      "pl": "Usuwa wpisy checkoutu wybranej maszyny i ich wątki. Inne maszyny pozostają nietknięte. Folder projektu pozostaje na dysku.",
+      "pt-BR": "Exclui as entradas de checkout da máquina selecionada e as threads delas. Outras máquinas não são afetadas. A pasta do projeto permanece no disco.",
+      "ru": "Удаляет записи копий выбранной машины и их треды. Другие машины не затрагиваются. Папка проекта остаётся на диске.",
+      "sv": "Tar bort den valda datorns utcheckningsposter och deras trådar. Andra datorer berörs inte. Projektmappen finns kvar på disken.",
+      "zh": "删除所选机器上的工作副本条目及其会话。其他机器不受影响。项目文件夹会保留在磁盘上。"
+    }
+  },
+  {
+    "patch": "deleted-thread-keeps-env.patch",
+    "app": "mobile",
+    "after": "299b828169f116ed",
+    "key": "f2a59ec404f445a3",
+    "texts": {
+      "en": [
+        [
+          "count",
+          "plural",
+          {
+            "other": [
+              "Deletes all ",
+              ["count"],
+              " checkout entries and their threads on every machine. The project folders stay on disk."
+            ]
+          }
+        ]
+      ],
+      "de": [
+        [
+          "count",
+          "plural",
+          {
+            "one": [
+              "Löscht ",
+              ["count"],
+              " Checkout-Eintrag und seine Threads auf jedem Rechner. Die Projektordner bleiben auf der Festplatte."
+            ],
+            "other": [
+              "Löscht alle ",
+              ["count"],
+              " Checkout-Einträge und ihre Threads auf jedem Rechner. Die Projektordner bleiben auf der Festplatte."
+            ]
+          }
+        ]
+      ],
+      "es": [
+        [
+          "count",
+          "plural",
+          {
+            "one": "Elimina la entrada de checkout y sus hilos en todas las máquinas. Las carpetas del proyecto permanecen en el disco.",
+            "other": [
+              "Elimina las ",
+              ["count"],
+              " entradas de checkout y sus hilos en todas las máquinas. Las carpetas del proyecto permanecen en el disco."
+            ]
+          }
+        ]
+      ],
+      "fr": [
+        [
+          "count",
+          "plural",
+          {
+            "one": "Supprime l’entrée de checkout et ses fils sur chaque machine. Les dossiers du projet restent sur le disque.",
+            "other": [
+              "Supprime les ",
+              ["count"],
+              " entrées de checkout et leurs fils sur chaque machine. Les dossiers du projet restent sur le disque."
+            ]
+          }
+        ]
+      ],
+      "ja": [
+        [
+          "count",
+          "plural",
+          {
+            "other": [
+              "すべてのマシンで ",
+              ["count"],
+              " 件のチェックアウトのエントリとそのスレッドをすべて削除します。プロジェクトのフォルダーはディスクに残ります。"
+            ]
+          }
+        ]
+      ],
+      "ko": [
+        [
+          "count",
+          "plural",
+          {
+            "other": [
+              "모든 머신에서 체크아웃 항목 ",
+              ["count"],
+              "개와 스레드를 모두 삭제합니다. 프로젝트 폴더는 디스크에 남습니다."
+            ]
+          }
+        ]
+      ],
+      "pl": [
+        [
+          "count",
+          "plural",
+          {
+            "few": [
+              "Usuwa wszystkie ",
+              ["count"],
+              " wpisy checkoutów i ich wątki na każdej maszynie. Foldery projektu pozostają na dysku."
+            ],
+            "many": [
+              "Usuwa wszystkie ",
+              ["count"],
+              " wpisów checkoutów i ich wątki na każdej maszynie. Foldery projektu pozostają na dysku."
+            ],
+            "other": [
+              "Usuwa wszystkie ",
+              ["count"],
+              " wpisów checkoutów i ich wątki na każdej maszynie. Foldery projektu pozostają na dysku."
+            ]
+          }
+        ]
+      ],
+      "pt-BR": [
+        [
+          "count",
+          "plural",
+          {
+            "one": "Exclui a entrada de checkout e as threads dela em todas as máquinas. As pastas do projeto permanecem no disco.",
+            "other": [
+              "Exclui todas as ",
+              ["count"],
+              " entradas de checkout e as threads delas em todas as máquinas. As pastas do projeto permanecem no disco."
+            ]
+          }
+        ]
+      ],
+      "ru": [
+        [
+          "count",
+          "plural",
+          {
+            "few": [
+              "Удаляет все ",
+              ["count"],
+              " записи копий и их треды на всех машинах. Папки проекта остаются на диске."
+            ],
+            "many": [
+              "Удаляет все ",
+              ["count"],
+              " записей копий и их треды на всех машинах. Папки проекта остаются на диске."
+            ],
+            "one": [
+              "Удаляет все записи копий (",
+              ["count"],
+              ") и их треды на всех машинах. Папки проекта остаются на диске."
+            ],
+            "other": [
+              "Удаляет все ",
+              ["count"],
+              " записи копий и их треды на всех машинах. Папки проекта остаются на диске."
+            ]
+          }
+        ]
+      ],
+      "sv": [
+        [
+          "count",
+          "plural",
+          {
+            "one": [
+              "Tar bort ",
+              ["count"],
+              " utcheckningspost och dess trådar på alla datorer. Projektmapparna finns kvar på disken."
+            ],
+            "other": [
+              "Tar bort alla ",
+              ["count"],
+              " utcheckningsposter och deras trådar på alla datorer. Projektmapparna finns kvar på disken."
+            ]
+          }
+        ]
+      ],
+      "zh": [
+        [
+          "count",
+          "plural",
+          {
+            "other": [
+              "删除所有机器上全部 ",
+              ["count"],
+              " 个工作副本条目及其会话。项目文件夹会保留在磁盘上。"
+            ]
+          }
+        ]
+      ]
+    }
+  },
+  {
+    "patch": "deleted-thread-keeps-env.patch",
+    "app": "mobile",
+    "after": "f2a59ec404f445a3",
+    "key": "cf9ef67f9290b65b",
+    "texts": {
+      "en": "Deletes the project entry and its threads. The project folder stays on disk.",
+      "de": "Löscht den Projekteintrag und seine Threads. Der Projektordner bleibt auf der Festplatte.",
+      "es": "Elimina la entrada del proyecto y sus hilos. La carpeta del proyecto permanece en el disco.",
+      "fr": "Supprime l’entrée du projet et ses fils. Le dossier du projet reste sur le disque.",
+      "ja": "プロジェクトのエントリとそのスレッドを削除します。プロジェクトのフォルダーはディスクに残ります。",
+      "ko": "프로젝트 항목과 스레드를 삭제합니다. 프로젝트 폴더는 디스크에 남습니다.",
+      "pl": "Usuwa wpis projektu i jego wątki. Folder projektu pozostaje na dysku.",
+      "pt-BR": "Exclui a entrada do projeto e as threads dela. A pasta do projeto permanece no disco.",
+      "ru": "Удаляет запись проекта и его треды. Папка проекта остаётся на диске.",
+      "sv": "Tar bort projektposten och dess trådar. Projektmappen finns kvar på disken.",
+      "zh": "删除项目条目及其会话。项目文件夹会保留在磁盘上。"
+    }
+  },
+  {
+    "patch": "deleted-thread-keeps-env.patch",
+    "app": "web",
+    "gone": "d58cd2a76b084587"
+  },
+  {
+    "patch": "deleted-thread-keeps-env.patch",
+    "app": "web",
+    "gone": "d99a4e78be52f928"
+  },
+  {
+    "patch": "deleted-thread-keeps-env.patch",
+    "app": "web",
+    "gone": "d179fae673996bf1"
+  },
+  {
+    "patch": "deleted-thread-keeps-env.patch",
+    "app": "mobile",
+    "gone": "d58cd2a76b084587"
+  },
+  {
+    "patch": "deleted-thread-keeps-env.patch",
+    "app": "mobile",
+    "gone": "d99a4e78be52f928"
+  },
+  {
+    "patch": "deleted-thread-keeps-env.patch",
+    "app": "mobile",
+    "gone": "d179fae673996bf1"
+  },
+  {
+    "patch": "deleted-thread-keeps-env.patch",
+    "app": "web",
+    "gone": "b56e53355a6f79d5"
+  },
+  {
+    "patch": "esc-asks-stored-task.patch",
+    "app": "web",
+    "after": "58fca99c5b0a5f3a",
+    "key": "7bc9afc2c2e0b43e",
+    "texts": {
+      "en": "Discard your changes to this task?",
+      "de": "Deine Änderungen an dieser Aufgabe verwerfen?",
+      "es": "¿Descartar tus cambios en esta tarea?",
+      "fr": "Abandonner vos modifications de cette tâche ?",
+      "ja": "このタスクへの変更を破棄しますか？",
+      "ko": "이 작업의 변경 사항을 취소할까요?",
+      "pl": "Odrzucić zmiany w tym zadaniu?",
+      "pt-BR": "Descartar suas alterações nesta tarefa?",
+      "ru": "Отменить изменения в этой задаче?",
+      "sv": "Kasta dina ändringar i den här uppgiften?",
+      "zh": "放弃对此任务的更改？"
+    }
+  },
+  {
+    "patch": "delete-task-run-goes-on.patch",
+    "app": "web",
+    "after": "cb7082b43eca91e3",
+    "key": "77cf17373c36e01d",
+    "texts": {
+      "en": "The run that is working now goes on.",
+      "de": "Die Ausführung, die gerade läuft, geht weiter.",
+      "es": "La ejecución que está en curso continúa.",
+      "fr": "L’exécution en cours se poursuit.",
+      "ja": "現在の実行はそのまま続きます。",
+      "ko": "지금 진행 중인 실행은 계속됩니다.",
+      "pl": "Trwające uruchomienie będzie kontynuowane.",
+      "pt-BR": "A execução em andamento continua.",
+      "ru": "Текущий запуск продолжится.",
+      "sv": "Körningen som pågår nu fortsätter.",
+      "zh": "当前正在进行的运行会继续。"
+    }
+  },
+  {
+    "patch": "delete-task-run-goes-on.patch",
+    "app": "web",
+    "after": "77cf17373c36e01d",
+    "key": "2ac26d4d52f6e0d3",
+    "texts": {
+      "en": "The run that is waiting still starts.",
+      "de": "Die Ausführung in der Warteschlange startet trotzdem noch.",
+      "es": "La ejecución en cola se iniciará de todos modos.",
+      "fr": "L’exécution en file d’attente démarrera quand même.",
+      "ja": "待機中の実行は、このあとも開始されます。",
+      "ko": "대기 중인 실행은 그대로 시작됩니다.",
+      "pl": "Uruchomienie w kolejce i tak się rozpocznie.",
+      "pt-BR": "A execução na fila ainda será iniciada.",
+      "ru": "Запуск в очереди всё равно начнётся.",
+      "sv": "Körningen i kön startar ändå.",
+      "zh": "排队中的运行仍会开始。"
+    }
+  },
+  {
+    "patch": "move-names-worktree.patch",
+    "app": "web",
+    "after": "012b7628608bc604",
+    "key": "1a639578d4df6638",
+    "texts": {
+      "en": "Files don't move. The thread leaves its worktree.",
+      "de": "Dateien ziehen nicht um. Der Thread verlässt seinen Worktree.",
+      "es": "Los archivos no se mueven. El hilo deja su worktree.",
+      "fr": "Les fichiers ne bougent pas. Le fil quitte son worktree.",
+      "ja": "ファイルは移動しません。スレッドはワークツリーを離れます。",
+      "ko": "파일은 이동하지 않습니다. 스레드가 워크트리를 떠납니다.",
+      "pl": "Pliki zostają na miejscu. Wątek opuszcza swój worktree.",
+      "pt-BR": "Os arquivos não são movidos. A thread sai do worktree dela.",
+      "ru": "Файлы не переносятся. Тред покидает своё рабочее дерево.",
+      "sv": "Filerna flyttas inte. Tråden lämnar sin worktree.",
+      "zh": "文件不会移动。会话将离开其工作树。"
+    }
+  },
+  {
+    "patch": "revert-says-no-snapshot.patch",
+    "app": "web",
+    "after": "912fdb97fe4427d7",
+    "key": "ee5a26273178bbc3",
+    "texts": {
+      "en": "This time earlier edits can be lost too, above all in files the agent also changed, because your files may not have been saved right before this message.",
+      "de": "Dieses Mal können auch frühere Änderungen verloren gehen, vor allem in Dateien, die auch der Agent geändert hat, weil deine Dateien direkt vor dieser Nachricht möglicherweise nicht gesichert wurden.",
+      "es": "Esta vez también pueden perderse ediciones anteriores, sobre todo en archivos que el agente también cambió, porque es posible que tus archivos no se guardaran justo antes de este mensaje.",
+      "fr": "Cette fois, des modifications antérieures peuvent aussi être perdues, surtout dans les fichiers que l’agent a également modifiés, car vos fichiers n’ont peut-être pas été sauvegardés juste avant ce message.",
+      "ja": "今回は、それ以前の編集も失われることがあります。特に、エージェントも変更したファイルで起こりえます。このメッセージの直前に、ファイルが保存されていなかった可能性があるためです。",
+      "ko": "이번에는 그 이전에 수정한 내용도 사라질 수 있습니다. 특히 에이전트도 변경한 파일이 그렇습니다. 이 메시지 직전에 파일이 저장되지 않았을 수 있기 때문입니다.",
+      "pl": "Tym razem mogą przepaść także wcześniejsze zmiany, przede wszystkim w plikach, które zmienił również agent, ponieważ Twoje pliki mogły nie zostać zapisane tuż przed tą wiadomością.",
+      "pt-BR": "Desta vez, edições anteriores também podem ser perdidas, principalmente em arquivos que o agente também mudou, porque seus arquivos podem não ter sido salvos logo antes desta mensagem.",
+      "ru": "На этот раз могут пропасть и более ранние правки, прежде всего в файлах, которые менял и агент: возможно, ваши файлы не были сохранены прямо перед этим сообщением.",
+      "sv": "Den här gången kan även tidigare ändringar gå förlorade, framför allt i filer som agenten också ändrade, eftersom dina filer kanske inte sparades precis före det här meddelandet.",
+      "zh": "这一次，更早的修改也可能会丢失，尤其是智能体也改动过的文件，因为在这条消息之前，你的文件可能没有被保存下来。"
+    }
+  },
+  {
+    "patch": "revert-keeps-ignored.patch",
+    "app": "web",
+    "after": "ee5a26273178bbc3",
+    "key": "a8ffa3dbd8faad2e",
+    "texts": {
+      "en": "An ignore file (.gitignore) the agent changed stays if it hides files of yours.",
+      "de": "Eine vom Agenten geänderte Ignore-Datei (.gitignore) bleibt, wenn sie Dateien von dir verbirgt.",
+      "es": "Un archivo de exclusiones (.gitignore) que el agente cambió se queda si oculta archivos tuyos.",
+      "fr": "Un fichier d’exclusion (.gitignore) modifié par l’agent reste en place s’il masque des fichiers à vous.",
+      "ja": "エージェントが変更した除外ファイル（.gitignore）は、あなたのファイルを隠している場合はそのまま残ります。",
+      "ko": "에이전트가 변경한 무시 파일(.gitignore)은 사용자의 파일을 숨기고 있으면 그대로 남습니다.",
+      "pl": "Plik ignorowania (.gitignore) zmieniony przez agenta zostaje, jeśli ukrywa Twoje pliki.",
+      "pt-BR": "Um arquivo de exclusões (.gitignore) que o agente mudou permanece se ocultar arquivos seus.",
+      "ru": "Файл исключений (.gitignore), изменённый агентом, остаётся, если он скрывает ваши файлы.",
+      "sv": "En ignoreringsfil (.gitignore) som agenten ändrade blir kvar om den döljer filer som är dina.",
+      "zh": "如果智能体改动过的忽略文件（.gitignore）隐藏了你的文件，它会保留下来。"
+    }
+  },
+  {
+    "patch": "connect-cli-says-invitation.patch",
+    "app": "web",
+    "after": "44a4ac4b96c80f53",
+    "key": "23cf785ed9ef0445",
+    "texts": {
+      "en": "Accounts are by invitation for now. No account? Press Ctrl+C in your terminal and run `t3 up --lan`: on your own network it works without one.",
+      "de": "Konten gibt es vorerst nur auf Einladung. Kein Konto? Drücke Strg+C in deinem Terminal und führe `t3 up --lan` aus: In deinem eigenen Netzwerk geht es ohne Konto.",
+      "es": "Por ahora, las cuentas son solo por invitación. ¿No tienes cuenta? Pulsa Ctrl+C en tu terminal y ejecuta `t3 up --lan`: en tu propia red funciona sin cuenta.",
+      "fr": "Pour l’instant, les comptes sont sur invitation. Pas de compte ? Appuyez sur Ctrl+C dans votre terminal et lancez `t3 up --lan` : sur votre propre réseau, cela fonctionne sans compte.",
+      "ja": "アカウントは現在、招待制です。アカウントがない場合は、ターミナルで Ctrl+C を押してから `t3 up --lan` を実行してください。自分のネットワーク内ならアカウントなしで使えます。",
+      "ko": "지금은 초대를 받아야 계정을 만들 수 있습니다. 계정이 없나요? 터미널에서 Ctrl+C를 누르고 `t3 up --lan`을 실행하세요. 본인의 네트워크에서는 계정 없이도 사용할 수 있습니다.",
+      "pl": "Na razie konta są dostępne tylko na zaproszenie. Nie masz konta? Naciśnij Ctrl+C w terminalu i uruchom `t3 up --lan`: we własnej sieci działa to bez konta.",
+      "pt-BR": "Por enquanto, as contas são só por convite. Não tem conta? Pressione Ctrl+C no terminal e execute `t3 up --lan`: na sua própria rede funciona sem conta.",
+      "ru": "Пока аккаунты доступны только по приглашению. Нет аккаунта? Нажмите Ctrl+C в терминале и выполните `t3 up --lan`: в вашей собственной сети всё работает без него.",
+      "sv": "Konton ges tills vidare bara på inbjudan. Inget konto? Tryck på Ctrl+C i terminalen och kör `t3 up --lan`: i ditt eget nätverk fungerar det utan konto.",
+      "zh": "目前账户仅限受邀使用。没有账户？在终端中按 Ctrl+C，然后运行 `t3 up --lan`：在你自己的网络中无需账户即可使用。"
+    }
+  },
+  {
+    "patch": "network-access-says-how.patch",
+    "app": "web",
+    "after": "95fdc73f6ac30759",
+    "key": "b5636f20feebf4bd",
+    "texts": {
+      "en": "Only this machine can connect. To let your other devices in, run `t3 up` in a terminal on it.",
+      "de": "Nur dieser Rechner kann sich verbinden. Um deine anderen Geräte zuzulassen, führe auf ihm `t3 up` in einem Terminal aus.",
+      "es": "Solo esta máquina puede conectarse. Para dar acceso a tus otros dispositivos, ejecuta `t3 up` en una terminal de esta máquina.",
+      "fr": "Seule cette machine peut se connecter. Pour donner accès à vos autres appareils, lancez `t3 up` dans un terminal sur cette machine.",
+      "ja": "接続できるのはこのマシンだけです。他のデバイスからも接続できるようにするには、このマシンのターミナルで `t3 up` を実行してください。",
+      "ko": "이 머신만 연결할 수 있습니다. 다른 기기에서도 연결하려면 이 머신의 터미널에서 `t3 up`을 실행하세요.",
+      "pl": "Tylko ten komputer może się połączyć. Aby dopuścić pozostałe urządzenia, uruchom na nim `t3 up` w terminalu.",
+      "pt-BR": "Só esta máquina pode se conectar. Para dar acesso aos seus outros dispositivos, execute `t3 up` em um terminal nesta máquina.",
+      "ru": "Подключиться может только эта машина. Чтобы открыть доступ другим вашим устройствам, выполните на ней `t3 up` в терминале.",
+      "sv": "Bara den här datorn kan ansluta. För att släppa in dina andra enheter kör du `t3 up` i en terminal på den.",
+      "zh": "仅本机可以连接。要让你的其他设备也能连接，请在本机的终端中运行 `t3 up`。"
+    }
+  },
+  {
+    "patch": "network-access-says-how.patch",
+    "app": "web",
+    "gone": "a85d67300d52c648"
+  },
+  {
+    "patch": "delete-question-checks-all.patch",
+    "app": "web",
+    "after": "7a852a806bf97a90",
+    "key": "11c0071c081d23cd",
+    "texts": {
+      "en": "Worktrees are deleted too if no other thread uses them.",
+      "de": "Worktrees werden ebenfalls gelöscht, wenn kein anderer Thread sie nutzt.",
+      "es": "Los worktrees también se eliminan si ningún otro hilo los usa.",
+      "fr": "Les worktrees sont aussi supprimés si aucun autre fil ne les utilise.",
+      "ja": "他のスレッドが使っていないワークツリーも削除されます。",
+      "ko": "다른 스레드가 사용하지 않는 워크트리도 삭제됩니다.",
+      "pl": "Worktree też są usuwane, jeśli nie używa ich żaden inny wątek.",
+      "pt-BR": "Os worktrees também são excluídos se nenhuma outra thread os usar.",
+      "ru": "Рабочие деревья тоже удаляются, если их не использует другой тред.",
+      "sv": "Worktrees tas också bort om ingen annan tråd använder dem.",
+      "zh": "没有其他会话使用的工作树也会被删除。"
+    }
+  },
+  {
+    "patch": "delete-question-checks-all.patch",
+    "app": "mobile",
+    "after": "7a852a806bf97a90",
+    "key": "11c0071c081d23cd",
+    "texts": {
+      "en": "Worktrees are deleted too if no other thread uses them.",
+      "de": "Worktrees werden ebenfalls gelöscht, wenn kein anderer Thread sie nutzt.",
+      "es": "Los worktrees también se eliminan si ningún otro hilo los usa.",
+      "fr": "Les worktrees sont aussi supprimés si aucun autre fil ne les utilise.",
+      "ja": "他のスレッドが使っていないワークツリーも削除されます。",
+      "ko": "다른 스레드가 사용하지 않는 워크트리도 삭제됩니다.",
+      "pl": "Worktree też są usuwane, jeśli nie używa ich żaden inny wątek.",
+      "pt-BR": "Os worktrees também são excluídos se nenhuma outra thread os usar.",
+      "ru": "Рабочие деревья тоже удаляются, если их не использует другой тред.",
+      "sv": "Worktrees tas också bort om ingen annan tråd använder dem.",
+      "zh": "没有其他会话使用的工作树也会被删除。"
+    }
+  },
+  {
+    "patch": "delete-question-checks-all.patch",
+    "app": "web",
+    "after": "11c0071c081d23cd",
+    "key": "6bed1ac654dc351f",
+    "texts": {
+      "en": "Could not check for scheduled tasks and running programs. Those would be deleted or stopped too.",
+      "de": "Geplante Aufgaben und laufende Programme konnten nicht geprüft werden. Sie würden ebenfalls gelöscht oder beendet.",
+      "es": "No se pudieron comprobar las tareas programadas ni los programas en ejecución. También se eliminarían o se detendrían.",
+      "fr": "Impossible de vérifier les tâches planifiées et les programmes en cours. Ils seraient aussi supprimés ou arrêtés.",
+      "ja": "スケジュールタスクと実行中のプログラムを確認できませんでした。ある場合は、それらも削除または停止されます。",
+      "ko": "예약된 작업과 실행 중인 프로그램을 확인할 수 없습니다. 있으면 함께 삭제되거나 중지됩니다.",
+      "pl": "Nie udało się sprawdzić zaplanowanych zadań i działających programów. One też zostałyby usunięte lub zatrzymane.",
+      "pt-BR": "Não foi possível verificar as tarefas agendadas e os programas em execução. Eles também seriam excluídos ou interrompidos.",
+      "ru": "Не удалось проверить запланированные задачи и работающие программы. Они тоже будут удалены или остановлены.",
+      "sv": "Kunde inte kontrollera schemalagda uppgifter och program som körs. De skulle också tas bort eller stoppas.",
+      "zh": "无法检查定时任务和正在运行的程序。如有，它们也将被删除或停止。"
+    }
+  },
+  {
+    "patch": "phones-name-what-goes.patch",
+    "app": "web",
+    "after": "6bed1ac654dc351f",
+    "key": "60954ec73090b597",
+    "texts": {
+      "en": "Scheduled task that will be deleted:",
+      "de": "Geplante Aufgabe, die gelöscht wird:",
+      "es": "Tarea programada que se eliminará:",
+      "fr": "Tâche planifiée qui sera supprimée :",
+      "ja": "削除されるスケジュールタスク:",
+      "ko": "삭제될 예약된 작업:",
+      "pl": "Zaplanowane zadanie, które zostanie usunięte:",
+      "pt-BR": "Tarefa agendada que será excluída:",
+      "ru": "Запланированная задача, которая будет удалена:",
+      "sv": "Schemalagd uppgift som tas bort:",
+      "zh": "将删除的定时任务："
+    }
+  },
+  {
+    "patch": "phones-name-what-goes.patch",
+    "app": "web",
+    "after": "60954ec73090b597",
+    "key": "03bcadd5833c1ed3",
+    "texts": {
+      "en": "Scheduled tasks that will be deleted:",
+      "de": "Geplante Aufgaben, die gelöscht werden:",
+      "es": "Tareas programadas que se eliminarán:",
+      "fr": "Tâches planifiées qui seront supprimées :",
+      "ja": "削除されるスケジュールタスクの数:",
+      "ko": "삭제될 예약된 작업 수:",
+      "pl": "Zaplanowane zadania, które zostaną usunięte:",
+      "pt-BR": "Tarefas agendadas que serão excluídas:",
+      "ru": "Запланированные задачи, которые будут удалены:",
+      "sv": "Schemalagda uppgifter som tas bort:",
+      "zh": "将删除的定时任务数："
+    }
+  },
+  {
+    "patch": "archive-names-programs.patch",
+    "app": "web",
+    "after": "03bcadd5833c1ed3",
+    "key": "678bd679e574b5e8",
+    "texts": {
+      "en": "Still running in a terminal, will be stopped:",
+      "de": "Läuft noch in einem Terminal und wird beendet:",
+      "es": "Aún en ejecución en un terminal, se detendrá:",
+      "fr": "Encore en cours dans un terminal, sera arrêté :",
+      "ja": "ターミナルで実行中のため停止されます:",
+      "ko": "터미널에서 아직 실행 중이며 중지됩니다:",
+      "pl": "Nadal działa w terminalu i zostanie zatrzymane:",
+      "pt-BR": "Ainda em execução em um terminal, será interrompido:",
+      "ru": "Ещё выполняется в терминале и будет остановлено:",
+      "sv": "Körs fortfarande i en terminal och kommer att stoppas:",
+      "zh": "仍在终端中运行，将被停止："
+    }
+  },
+  {
+    "patch": "archive-names-programs.patch",
+    "app": "web",
+    "after": "678bd679e574b5e8",
+    "key": "4c8e3f1e6aaa226a",
+    "texts": {
+      "en": "Still running in the background, may be stopped:",
+      "de": "Läuft noch im Hintergrund und wird möglicherweise beendet:",
+      "es": "Aún en ejecución en segundo plano, puede que se detenga:",
+      "fr": "Encore en cours en arrière-plan, sera peut-être arrêté :",
+      "ja": "バックグラウンドで実行中です。停止される場合があります:",
+      "ko": "백그라운드에서 아직 실행 중이며 중지될 수 있습니다:",
+      "pl": "Nadal działa w tle i może zostać zatrzymane:",
+      "pt-BR": "Ainda em execução em segundo plano, pode ser interrompido:",
+      "ru": "Ещё выполняется в фоне и может быть остановлено:",
+      "sv": "Körs fortfarande i bakgrunden och kan komma att stoppas:",
+      "zh": "仍在后台运行，可能会被停止："
+    }
+  },
+  {
+    "patch": "delete-question-checks-all.patch",
+    "app": "mobile",
+    "after": "11c0071c081d23cd",
+    "key": "6bed1ac654dc351f",
+    "texts": {
+      "en": "Could not check for scheduled tasks and running programs. Those would be deleted or stopped too.",
+      "de": "Geplante Aufgaben und laufende Programme konnten nicht geprüft werden. Sie würden ebenfalls gelöscht oder beendet.",
+      "es": "No se pudieron comprobar las tareas programadas ni los programas en ejecución. También se eliminarían o se detendrían.",
+      "fr": "Impossible de vérifier les tâches planifiées et les programmes en cours. Ils seraient aussi supprimés ou arrêtés.",
+      "ja": "スケジュールタスクと実行中のプログラムを確認できませんでした。ある場合は、それらも削除または停止されます。",
+      "ko": "예약된 작업과 실행 중인 프로그램을 확인할 수 없습니다. 있으면 함께 삭제되거나 중지됩니다.",
+      "pl": "Nie udało się sprawdzić zaplanowanych zadań i działających programów. One też zostałyby usunięte lub zatrzymane.",
+      "pt-BR": "Não foi possível verificar as tarefas agendadas e os programas em execução. Eles também seriam excluídos ou interrompidos.",
+      "ru": "Не удалось проверить запланированные задачи и работающие программы. Они тоже будут удалены или остановлены.",
+      "sv": "Kunde inte kontrollera schemalagda uppgifter och program som körs. De skulle också tas bort eller stoppas.",
+      "zh": "无法检查定时任务和正在运行的程序。如有，它们也将被删除或停止。"
+    }
+  },
+  {
+    "patch": "phones-name-what-goes.patch",
+    "app": "mobile",
+    "after": "6bed1ac654dc351f",
+    "key": "60954ec73090b597",
+    "texts": {
+      "en": "Scheduled task that will be deleted:",
+      "de": "Geplante Aufgabe, die gelöscht wird:",
+      "es": "Tarea programada que se eliminará:",
+      "fr": "Tâche planifiée qui sera supprimée :",
+      "ja": "削除されるスケジュールタスク:",
+      "ko": "삭제될 예약된 작업:",
+      "pl": "Zaplanowane zadanie, które zostanie usunięte:",
+      "pt-BR": "Tarefa agendada que será excluída:",
+      "ru": "Запланированная задача, которая будет удалена:",
+      "sv": "Schemalagd uppgift som tas bort:",
+      "zh": "将删除的定时任务："
+    }
+  },
+  {
+    "patch": "phones-name-what-goes.patch",
+    "app": "mobile",
+    "after": "60954ec73090b597",
+    "key": "03bcadd5833c1ed3",
+    "texts": {
+      "en": "Scheduled tasks that will be deleted:",
+      "de": "Geplante Aufgaben, die gelöscht werden:",
+      "es": "Tareas programadas que se eliminarán:",
+      "fr": "Tâches planifiées qui seront supprimées :",
+      "ja": "削除されるスケジュールタスクの数:",
+      "ko": "삭제될 예약된 작업 수:",
+      "pl": "Zaplanowane zadania, które zostaną usunięte:",
+      "pt-BR": "Tarefas agendadas que serão excluídas:",
+      "ru": "Запланированные задачи, которые будут удалены:",
+      "sv": "Schemalagda uppgifter som tas bort:",
+      "zh": "将删除的定时任务数："
+    }
+  },
+  {
+    "patch": "captain-names-own-threads.patch",
+    "app": "web",
+    "after": "4c8e3f1e6aaa226a",
+    "key": "466cc8cc71884338",
+    "texts": {
+      "en": "Still watching a pull request, will stop:",
+      "de": "Beobachtet noch einen Pull Request und hört damit auf:",
+      "es": "Aún vigila una pull request, dejará de hacerlo:",
+      "fr": "Surveille encore une pull request, cessera de le faire :",
+      "ja": "プルリクエストを監視中ですが、監視は終了します:",
+      "ko": "풀 리퀘스트를 아직 지켜보는 중이며 중지됩니다:",
+      "pl": "Nadal obserwuje pull request i przestanie:",
+      "pt-BR": "Ainda acompanha um pull request, vai parar:",
+      "ru": "Ещё следит за пул-реквестом и перестанет:",
+      "sv": "Bevakar fortfarande en pull request och slutar med det:",
+      "zh": "仍在关注 PR，将停止："
+    }
+  },
+  {
+    "patch": "captain-names-own-threads.patch",
+    "app": "mobile",
+    "after": "03bcadd5833c1ed3",
+    "key": "466cc8cc71884338",
+    "texts": {
+      "en": "Still watching a pull request, will stop:",
+      "de": "Beobachtet noch einen Pull Request und hört damit auf:",
+      "es": "Aún vigila una pull request, dejará de hacerlo:",
+      "fr": "Surveille encore une pull request, cessera de le faire :",
+      "ja": "プルリクエストを監視中ですが、監視は終了します:",
+      "ko": "풀 리퀘스트를 아직 지켜보는 중이며 중지됩니다:",
+      "pl": "Nadal obserwuje pull request i przestanie:",
+      "pt-BR": "Ainda acompanha um pull request, vai parar:",
+      "ru": "Ещё следит за пул-реквестом и перестанет:",
+      "sv": "Bevakar fortfarande en pull request och slutar med det:",
+      "zh": "仍在关注 PR，将停止："
+    }
+  },
+  {
+    "patch": "waiting-message-says-so.patch",
+    "app": "web",
+    "after": "56a3cb02e961194c",
+    "key": "9fbfd08266c021d7",
+    "texts": {
+      "en": "Waiting for connection…",
+      "de": "Warte auf Verbindung…",
+      "es": "Esperando la conexión…",
+      "fr": "En attente de connexion…",
+      "ja": "接続を待っています…",
+      "ko": "연결 대기 중…",
+      "pl": "Oczekiwanie na połączenie…",
+      "pt-BR": "Aguardando conexão…",
+      "ru": "Ожидание подключения…",
+      "sv": "Väntar på anslutning…",
+      "zh": "正在等待连接…"
+    }
+  },
+  {
+    "patch": "captain-names-own-threads.patch",
+    "app": "web",
+    "after": "7ac271fd763812bc",
+    "key": "89c89c7939a21d33",
+    "texts": {
+      "en": "Could not check for other threads that go with it, in this or other projects. Those would be deleted too.",
+      "de": "Es konnte nicht geprüft werden, ob in diesem oder in anderen Projekten weitere Threads dazugehören. Diese Threads würden ebenfalls gelöscht.",
+      "es": "No se pudo comprobar si hay otros hilos vinculados, en este u otros proyectos. Esos hilos también se eliminarían.",
+      "fr": "Impossible de vérifier si d’autres fils y sont liés, dans ce projet ou dans d’autres. Ces fils seraient aussi supprimés.",
+      "ja": "このプロジェクトや他のプロジェクトに、関連する他のスレッドがあるかどうかを確認できませんでした。該当するスレッドがあれば、それも削除されます。",
+      "ko": "이 프로젝트나 다른 프로젝트에 연결된 다른 스레드가 있는지 확인할 수 없습니다. 그런 스레드가 있으면 함께 삭제됩니다.",
+      "pl": "Nie udało się sprawdzić, czy w tym lub innych projektach są inne powiązane wątki. Takie wątki też zostałyby usunięte.",
+      "pt-BR": "Não foi possível verificar se há outras threads vinculadas, neste ou em outros projetos. Elas também seriam excluídas.",
+      "ru": "Не удалось проверить, есть ли в этом или других проектах другие связанные треды. Такие треды тоже будут удалены.",
+      "sv": "Kunde inte kontrollera om det finns andra trådar som hör till, i det här eller andra projekt. Sådana trådar skulle också tas bort.",
+      "zh": "无法检查此项目或其他项目中是否还有其他关联会话。如有，这些会话也将被删除。"
+    }
+  },
+  {
+    "patch": "captain-names-own-threads.patch",
+    "app": "web",
+    "after": "89c89c7939a21d33",
+    "key": "e78a3b82a2be28ba",
+    "texts": {
+      "en": "Threads moved to the captain will be deleted too:",
+      "de": "An den Captain übergebene Threads werden ebenfalls gelöscht:",
+      "es": "También se eliminarán los hilos movidos al capitán:",
+      "fr": "Les fils confiés au capitaine seront aussi supprimés :",
+      "ja": "キャプテンに移動したスレッドも削除されます:",
+      "ko": "캡틴에게 맡긴 스레드도 삭제됩니다:",
+      "pl": "Wątki przekazane kapitanowi też zostaną usunięte:",
+      "pt-BR": "As threads movidas para o capitão também serão excluídas:",
+      "ru": "Треды, переданные капитану, тоже будут удалены:",
+      "sv": "Trådar som har flyttats till kaptenen tas också bort:",
+      "zh": "移交给队长的会话也将被删除："
+    }
+  },
+  {
+    "patch": "captain-names-own-threads.patch",
+    "app": "web",
+    "after": "e78a3b82a2be28ba",
+    "key": "4e4add8a409e05cc",
+    "texts": {
+      "en": "To keep them, unarchive the captain first and choose \"Stop being captain\" in its menu.",
+      "de": "Um sie zu behalten, hole zuerst den Captain aus dem Archiv und wähle dann in seinem Menü „Kein Captain mehr sein“.",
+      "es": "Para conservarlos, desarchiva antes al capitán y elige «Dejar de ser capitán» en su menú.",
+      "fr": "Pour les conserver, désarchivez d’abord le capitaine, puis choisissez « Ne plus être capitaine » dans son menu.",
+      "ja": "残すには、先にキャプテンのアーカイブを解除し、キャプテンのメニューで「キャプテンをやめる」を選択してください。",
+      "ko": "유지하려면 먼저 캡틴을 보관 해제한 다음 캡틴의 메뉴에서 ‘캡틴 해제’를 선택하세요.",
+      "pl": "Aby je zachować, najpierw przywróć kapitana z archiwum, a potem wybierz „Przestań być kapitanem” w jego menu.",
+      "pt-BR": "Para mantê-las, desarquive antes o capitão e escolha “Deixar de ser capitão” no menu dele.",
+      "ru": "Чтобы сохранить их, сначала разархивируйте капитана, а затем выберите «Больше не капитан» в его меню.",
+      "sv": "Om du vill behålla dem avarkiverar du först kaptenen och väljer sedan ”Sluta vara kapten” i kaptenens meny.",
+      "zh": "如需保留，请先取消归档队长，然后在队长的菜单中选择“不再担任队长”。"
+    }
+  },
+  {
+    "patch": "captain-names-own-threads.patch",
+    "app": "web",
+    "after": "4e4add8a409e05cc",
+    "key": "48bcf7bd99aa261e",
+    "texts": {
+      "en": "To keep them, choose \"Stop being captain\" in the captain's menu first.",
+      "de": "Um sie zu behalten, wähle zuerst „Kein Captain mehr sein“ im Menü des Captains.",
+      "es": "Para conservarlos, elige antes «Dejar de ser capitán» en el menú del capitán.",
+      "fr": "Pour les conserver, choisissez d’abord « Ne plus être capitaine » dans le menu du capitaine.",
+      "ja": "残すには、先にキャプテンのメニューで「キャプテンをやめる」を選択してください。",
+      "ko": "유지하려면 먼저 캡틴의 메뉴에서 ‘캡틴 해제’를 선택하세요.",
+      "pl": "Aby je zachować, najpierw wybierz „Przestań być kapitanem” w menu kapitana.",
+      "pt-BR": "Para mantê-las, escolha antes “Deixar de ser capitão” no menu do capitão.",
+      "ru": "Чтобы сохранить их, сначала выберите «Больше не капитан» в меню капитана.",
+      "sv": "Om du vill behålla dem väljer du först ”Sluta vara kapten” i kaptenens meny.",
+      "zh": "如需保留，请先在队长的菜单中选择“不再担任队长”。"
+    }
+  },
+  {
+    "patch": "remove-names-threads-elsewhere.patch",
+    "app": "web",
+    "after": "48bcf7bd99aa261e",
+    "key": "fc3baaa00f9a4e59",
+    "texts": {
+      "en": "Threads its agents started in other projects will be deleted too:",
+      "de": "Threads, die seine Agenten in anderen Projekten gestartet haben, werden ebenfalls gelöscht:",
+      "es": "También se eliminarán los hilos que sus agentes iniciaron en otros proyectos:",
+      "fr": "Les fils que ses agents ont démarrés dans d’autres projets seront aussi supprimés :",
+      "ja": "エージェントが他のプロジェクトで開始したスレッドも削除されます:",
+      "ko": "에이전트가 다른 프로젝트에서 시작한 스레드도 삭제됩니다:",
+      "pl": "Wątki, które jego agenci rozpoczęli w innych projektach, też zostaną usunięte:",
+      "pt-BR": "As threads que seus agentes iniciaram em outros projetos também serão excluídas:",
+      "ru": "Треды, которые его агенты начали в других проектах, тоже будут удалены:",
+      "sv": "Trådar som dess agenter har startat i andra projekt tas också bort:",
+      "zh": "其智能体在其他项目中启动的会话也将被删除："
+    }
+  },
+  {
+    "patch": "remove-names-threads-elsewhere.patch",
+    "app": "web",
+    "after": "fc3baaa00f9a4e59",
+    "key": "3d8fe3709a66c56f",
+    "texts": {
+      "en": "Unused worktrees of its threads in {project} are deleted.",
+      "de": "Ungenutzte Worktrees seiner Threads in {project} werden gelöscht.",
+      "es": "Se eliminan los worktrees sin uso de sus hilos en {project}.",
+      "fr": "Les worktrees inutilisés de ses fils dans {project} sont supprimés.",
+      "ja": "{project} にあるそのスレッドの使われていないワークツリーは削除されます。",
+      "ko": "{project}에 있는 해당 스레드의 사용하지 않는 워크트리는 삭제됩니다.",
+      "pl": "Nieużywane worktree jego wątków w {project} są usuwane.",
+      "pt-BR": "Os worktrees sem uso de suas threads em {project} são excluídos.",
+      "ru": "Неиспользуемые рабочие деревья его тредов в {project} удаляются.",
+      "sv": "Oanvända worktrees för dess trådar i {project} tas bort.",
+      "zh": "其会话在 {project} 中不再使用的工作树会被删除。"
+    }
+  },
+  {
+    "patch": "remove-names-threads-elsewhere.patch",
+    "app": "web",
+    "after": "3d8fe3709a66c56f",
+    "key": "0ce6419c0d7ab367",
+    "texts": {
+      "en": "Threads in other projects may be deleted too. The server's version cannot say which.",
+      "de": "Threads in anderen Projekten werden möglicherweise ebenfalls gelöscht. Die Version des Servers kann nicht sagen, welche.",
+      "es": "También podrían eliminarse hilos de otros proyectos. La versión del servidor no puede indicar cuáles.",
+      "fr": "Des fils d’autres projets pourraient aussi être supprimés. La version du serveur ne peut pas dire lesquels.",
+      "ja": "他のプロジェクトのスレッドも削除される可能性があります。このサーバーのバージョンでは、どれが対象かを確認できません。",
+      "ko": "다른 프로젝트의 스레드도 삭제될 수 있습니다. 이 서버 버전에서는 어떤 스레드인지 확인할 수 없습니다.",
+      "pl": "Wątki w innych projektach też mogą zostać usunięte. Wersja serwera nie potrafi wskazać które.",
+      "pt-BR": "Talvez threads em outros projetos também sejam excluídas. A versão do servidor não consegue dizer quais.",
+      "ru": "Треды в других проектах тоже могут быть удалены. Версия сервера не может сообщить, какие.",
+      "sv": "Trådar i andra projekt kan också komma att tas bort. Serverns version kan inte säga vilka.",
+      "zh": "其他项目中的会话也可能被删除。该服务器的版本无法说明是哪些。"
+    }
+  },
+  {
+    "patch": "captain-names-own-threads.patch",
+    "app": "mobile",
+    "after": "45fefda8ed839d5d",
+    "key": "89c89c7939a21d33",
+    "texts": {
+      "en": "Could not check for other threads that go with it, in this or other projects. Those would be deleted too.",
+      "de": "Es konnte nicht geprüft werden, ob in diesem oder in anderen Projekten weitere Threads dazugehören. Diese Threads würden ebenfalls gelöscht.",
+      "es": "No se pudo comprobar si hay otros hilos vinculados, en este u otros proyectos. Esos hilos también se eliminarían.",
+      "fr": "Impossible de vérifier si d’autres fils y sont liés, dans ce projet ou dans d’autres. Ces fils seraient aussi supprimés.",
+      "ja": "このプロジェクトや他のプロジェクトに、関連する他のスレッドがあるかどうかを確認できませんでした。該当するスレッドがあれば、それも削除されます。",
+      "ko": "이 프로젝트나 다른 프로젝트에 연결된 다른 스레드가 있는지 확인할 수 없습니다. 그런 스레드가 있으면 함께 삭제됩니다.",
+      "pl": "Nie udało się sprawdzić, czy w tym lub innych projektach są inne powiązane wątki. Takie wątki też zostałyby usunięte.",
+      "pt-BR": "Não foi possível verificar se há outras threads vinculadas, neste ou em outros projetos. Elas também seriam excluídas.",
+      "ru": "Не удалось проверить, есть ли в этом или других проектах другие связанные треды. Такие треды тоже будут удалены.",
+      "sv": "Kunde inte kontrollera om det finns andra trådar som hör till, i det här eller andra projekt. Sådana trådar skulle också tas bort.",
+      "zh": "无法检查此项目或其他项目中是否还有其他关联会话。如有，这些会话也将被删除。"
+    }
+  },
+  {
+    "patch": "captain-names-own-threads.patch",
+    "app": "mobile",
+    "after": "89c89c7939a21d33",
+    "key": "e78a3b82a2be28ba",
+    "texts": {
+      "en": "Threads moved to the captain will be deleted too:",
+      "de": "An den Captain übergebene Threads werden ebenfalls gelöscht:",
+      "es": "También se eliminarán los hilos movidos al capitán:",
+      "fr": "Les fils confiés au capitaine seront aussi supprimés :",
+      "ja": "キャプテンに移動したスレッドも削除されます:",
+      "ko": "캡틴에게 맡긴 스레드도 삭제됩니다:",
+      "pl": "Wątki przekazane kapitanowi też zostaną usunięte:",
+      "pt-BR": "As threads movidas para o capitão também serão excluídas:",
+      "ru": "Треды, переданные капитану, тоже будут удалены:",
+      "sv": "Trådar som har flyttats till kaptenen tas också bort:",
+      "zh": "移交给队长的会话也将被删除："
+    }
+  },
+  {
+    "patch": "captain-names-own-threads.patch",
+    "app": "mobile",
+    "after": "e78a3b82a2be28ba",
+    "key": "4e4add8a409e05cc",
+    "texts": {
+      "en": "To keep them, unarchive the captain first and choose \"Stop being captain\" in its menu.",
+      "de": "Um sie zu behalten, hole zuerst den Captain aus dem Archiv und wähle dann in seinem Menü „Kein Captain mehr sein“.",
+      "es": "Para conservarlos, desarchiva antes al capitán y elige «Dejar de ser capitán» en su menú.",
+      "fr": "Pour les conserver, désarchivez d’abord le capitaine, puis choisissez « Ne plus être capitaine » dans son menu.",
+      "ja": "残すには、先にキャプテンのアーカイブを解除し、キャプテンのメニューで「キャプテンをやめる」を選択してください。",
+      "ko": "유지하려면 먼저 캡틴을 보관 해제한 다음 캡틴의 메뉴에서 ‘캡틴 해제’를 선택하세요.",
+      "pl": "Aby je zachować, najpierw przywróć kapitana z archiwum, a potem wybierz „Przestań być kapitanem” w jego menu.",
+      "pt-BR": "Para mantê-las, desarquive antes o capitão e escolha “Deixar de ser capitão” no menu dele.",
+      "ru": "Чтобы сохранить их, сначала разархивируйте капитана, а затем выберите «Больше не капитан» в его меню.",
+      "sv": "Om du vill behålla dem avarkiverar du först kaptenen och väljer sedan ”Sluta vara kapten” i kaptenens meny.",
+      "zh": "如需保留，请先取消归档队长，然后在队长的菜单中选择“不再担任队长”。"
+    }
+  },
+  {
+    "patch": "captain-names-own-threads.patch",
+    "app": "mobile",
+    "after": "4e4add8a409e05cc",
+    "key": "48bcf7bd99aa261e",
+    "texts": {
+      "en": "To keep them, choose \"Stop being captain\" in the captain's menu first.",
+      "de": "Um sie zu behalten, wähle zuerst „Kein Captain mehr sein“ im Menü des Captains.",
+      "es": "Para conservarlos, elige antes «Dejar de ser capitán» en el menú del capitán.",
+      "fr": "Pour les conserver, choisissez d’abord « Ne plus être capitaine » dans le menu du capitaine.",
+      "ja": "残すには、先にキャプテンのメニューで「キャプテンをやめる」を選択してください。",
+      "ko": "유지하려면 먼저 캡틴의 메뉴에서 ‘캡틴 해제’를 선택하세요.",
+      "pl": "Aby je zachować, najpierw wybierz „Przestań być kapitanem” w menu kapitana.",
+      "pt-BR": "Para mantê-las, escolha antes “Deixar de ser capitão” no menu do capitão.",
+      "ru": "Чтобы сохранить их, сначала выберите «Больше не капитан» в меню капитана.",
+      "sv": "Om du vill behålla dem väljer du först ”Sluta vara kapten” i kaptenens meny.",
+      "zh": "如需保留，请先在队长的菜单中选择“不再担任队长”。"
+    }
+  },
+  {
+    "patch": "remove-names-threads-elsewhere.patch",
+    "app": "mobile",
+    "after": "48bcf7bd99aa261e",
+    "key": "fc3baaa00f9a4e59",
+    "texts": {
+      "en": "Threads its agents started in other projects will be deleted too:",
+      "de": "Threads, die seine Agenten in anderen Projekten gestartet haben, werden ebenfalls gelöscht:",
+      "es": "También se eliminarán los hilos que sus agentes iniciaron en otros proyectos:",
+      "fr": "Les fils que ses agents ont démarrés dans d’autres projets seront aussi supprimés :",
+      "ja": "エージェントが他のプロジェクトで開始したスレッドも削除されます:",
+      "ko": "에이전트가 다른 프로젝트에서 시작한 스레드도 삭제됩니다:",
+      "pl": "Wątki, które jego agenci rozpoczęli w innych projektach, też zostaną usunięte:",
+      "pt-BR": "As threads que seus agentes iniciaram em outros projetos também serão excluídas:",
+      "ru": "Треды, которые его агенты начали в других проектах, тоже будут удалены:",
+      "sv": "Trådar som dess agenter har startat i andra projekt tas också bort:",
+      "zh": "其智能体在其他项目中启动的会话也将被删除："
+    }
+  },
+  {
+    "patch": "remove-names-threads-elsewhere.patch",
+    "app": "mobile",
+    "after": "fc3baaa00f9a4e59",
+    "key": "3d8fe3709a66c56f",
+    "texts": {
+      "en": "Unused worktrees of its threads in {project} are deleted.",
+      "de": "Ungenutzte Worktrees seiner Threads in {project} werden gelöscht.",
+      "es": "Se eliminan los worktrees sin uso de sus hilos en {project}.",
+      "fr": "Les worktrees inutilisés de ses fils dans {project} sont supprimés.",
+      "ja": "{project} にあるそのスレッドの使われていないワークツリーは削除されます。",
+      "ko": "{project}에 있는 해당 스레드의 사용하지 않는 워크트리는 삭제됩니다.",
+      "pl": "Nieużywane worktree jego wątków w {project} są usuwane.",
+      "pt-BR": "Os worktrees sem uso de suas threads em {project} são excluídos.",
+      "ru": "Неиспользуемые рабочие деревья его тредов в {project} удаляются.",
+      "sv": "Oanvända worktrees för dess trådar i {project} tas bort.",
+      "zh": "其会话在 {project} 中不再使用的工作树会被删除。"
+    }
+  },
+  {
+    "patch": "remove-names-threads-elsewhere.patch",
+    "app": "mobile",
+    "after": "3d8fe3709a66c56f",
+    "key": "0ce6419c0d7ab367",
+    "texts": {
+      "en": "Threads in other projects may be deleted too. The server's version cannot say which.",
+      "de": "Threads in anderen Projekten werden möglicherweise ebenfalls gelöscht. Die Version des Servers kann nicht sagen, welche.",
+      "es": "También podrían eliminarse hilos de otros proyectos. La versión del servidor no puede indicar cuáles.",
+      "fr": "Des fils d’autres projets pourraient aussi être supprimés. La version du serveur ne peut pas dire lesquels.",
+      "ja": "他のプロジェクトのスレッドも削除される可能性があります。このサーバーのバージョンでは、どれが対象かを確認できません。",
+      "ko": "다른 프로젝트의 스레드도 삭제될 수 있습니다. 이 서버 버전에서는 어떤 스레드인지 확인할 수 없습니다.",
+      "pl": "Wątki w innych projektach też mogą zostać usunięte. Wersja serwera nie potrafi wskazać które.",
+      "pt-BR": "Talvez threads em outros projetos também sejam excluídas. A versão do servidor não consegue dizer quais.",
+      "ru": "Треды в других проектах тоже могут быть удалены. Версия сервера не может сообщить, какие.",
+      "sv": "Trådar i andra projekt kan också komma att tas bort. Serverns version kan inte säga vilka.",
+      "zh": "其他项目中的会话也可能被删除。该服务器的版本无法说明是哪些。"
+    }
+  }
+]

@@ -1,0 +1,684 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 18:41:05 -0600
+Subject: [PATCH] web: "Connect devices" shows a computer that is away as
+ offline, last
+
+Intent: in the window "Set up T3 Connect" a computer that is switched off or asleep stood in red ("Failed to connect. Reconnecting...") among the computers that work, and two computers of one name could not be told apart. Such a row now says "Offline" in grey, after the others, and rows that share a name show when each was linked. No row moves while the pointer is over the list, so a click cannot land on another computer: the whole order is held, a computer that joins goes to the end, and the rows stay while the list is read again. What counts as away is the phone's rule, which now lives in client-runtime for both: only a tunnel that is down. An expired or refused session, a wrong version, a relay error, a timeout, or an app that does not answer on a computer that is awake keep their red line and their place. A tunnel that the relay removed after a long absence keeps its sentence about what to do, in grey. In Settings the computers that were added are another component and are unchanged: they say what failed and what to try. The computers that are not added yet are this same component, in Settings and on the empty home page: there, too, those that share a name show when each was linked; their order is unchanged.
+
+Kind: temporary. Goes when upstream shows computers that are away without an error in this list too.
+
+Upstream: #69178 (open; Settings, the map and the phone, not this list), #69550 (open; the account page does not say which of two computers of one name is offline).
+
+Check: apps/web/src/components/cloud/connectRowMarks.browser.test.tsx. By hand: switch a linked computer off, sign out and in, and go to "Connect devices".
+
+Fork-Patch: web-away-computers-quiet.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/mobile/src/features/connection/environmentRowMarks.ts b/apps/mobile/src/features/connection/environmentRowMarks.ts
+index 8ec10a4bfe6df774e8315d9ff6c2c3869288fe2d..097128dbfe9aa0f5196a17c22a4c00c2332e4980 100644
+--- a/apps/mobile/src/features/connection/environmentRowMarks.ts
++++ b/apps/mobile/src/features/connection/environmentRowMarks.ts
+@@ -1,13 +1,7 @@
+ import {
+-  AVAILABLE_CONNECTION_STATE,
+-  type ConnectionAttemptError,
+-  type SupervisorConnectionState,
+-} from "@t3tools/client-runtime/connection";
+-import type { Discovery } from "@t3tools/client-runtime/relay";
++  createAwayComputersAtoms,
++  linkedDates,
++} from "@t3tools/client-runtime/state/away-computers";
+ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+-import type { RelayEnvironmentStatusResponse } from "@t3tools/contracts/relay";
+ import { useAtomValue } from "@effect/atom-react";
+-import * as Option from "effect/Option";
+-import * as AsyncResult from "effect/reactivity/AsyncResult";
+-import * as Atom from "effect/reactivity/Atom";
+ import { msg, useMessages } from "gt-react-native";
+@@ -16,3 +10,2 @@ import { environmentCatalog } from "../../connection/catalog";
+ import { useFormattingLocale } from "../../i18n/formattingLocale";
+-import type { MessageResolver } from "../../i18n/messages";
+ import { relayEnvironmentDiscovery } from "../../state/relay";
+@@ -21,2 +14,4 @@ import type { RelayEnvironmentView } from "./useConnectionController";
+ 
++export { isAway } from "@t3tools/client-runtime/state/away-computers";
++
+ export interface EnvironmentRowMark {
+@@ -28,106 +23,7 @@ export interface EnvironmentRowMark {
+ 
+-/**
+- * Whether the attempt itself found nobody there. A tunnel the relay removed after a long absence
+- * leaves an address that no longer resolves, which the relay then reports. A timeout, a tunnel
+- * that is off or still being set up, or this device's own network stay faults.
+- */
+-function foundNobody(failure: ConnectionAttemptError, released: boolean): boolean {
+-  if (failure.failureCause === "tunnel_down") return true;
+-  return (
+-    released &&
+-    failure.failureCause === "dns" &&
+-    failure.via === "relay" &&
+-    failure.reason === "endpoint-unavailable"
+-  );
+-}
+-
+-/**
+- * Whether a computer is simply not there. Only its tunnel being down says that; a computer that
+- * answers and refuses, or a relay or sign-in that fails, stays a fault a person can act on.
+- */
+-export function isAway(
+-  state: Pick<SupervisorConnectionState, "phase" | "network" | "lastFailure">,
+-  status: Pick<
+-    RelayEnvironmentStatusResponse,
+-    "status" | "endpointFailure" | "offlineReason"
+-  > | null,
+-): boolean {
+-  if (state.phase === "connected" || state.phase === "offline" || state.network === "offline") {
+-    return false;
+-  }
+-  const offline = status?.status === "offline" ? status : null;
+-  const released = offline?.offlineReason === "tunnel_released";
+-  if (state.lastFailure !== null) return foundNobody(state.lastFailure, released);
+-  return released || offline?.endpointFailure === "tunnel_down";
+-}
+-
+-type Discovered = Discovery.RelayEnvironmentDiscoveryState["environments"];
+-
+-/**
+- * The account's computers as last read. A refresh empties the list and then checks each computer
+- * anew; until an answer is there, or if the list cannot be read, what was known still counts.
+- */
+-const knownComputersAtom = Atom.make((get): Discovered => {
+-  const { environments, refreshing, error } = get(relayEnvironmentDiscovery.stateValueAtom);
+-  const previous = Option.getOrNull(get.self<Discovered>());
+-  if (previous === null || (!refreshing && Option.isNone(error))) return environments;
+-  const known = new Map(previous);
+-  for (const [id, entry] of environments) {
+-    if (Option.isSome(entry.status) || !known.has(id)) known.set(id, entry);
+-  }
+-  return known;
+-}).pipe(Atom.withLabel("mobile:known-account-computers"));
+-
+-const awayIdsAtom = Atom.make((get): ReadonlySet<string> => {
+-  const { entries } = get(environmentCatalog.catalogValueAtom);
+-  const known = get(knownComputersAtom);
+-  const next = new Set(
+-    [...entries.keys(), ...known.keys()].filter((id) => {
+-      const environmentId = id as EnvironmentId;
+-      const entry = entries.get(environmentId);
+-      if (entry?.enabled === false) return false;
+-      const state =
+-        entry === undefined
+-          ? AVAILABLE_CONNECTION_STATE
+-          : AsyncResult.getOrElse(
+-              get(environmentCatalog.stateAtom(environmentId)),
+-              () => AVAILABLE_CONNECTION_STATE,
+-            );
+-      return isAway(state, Option.getOrNull(known.get(id)?.status ?? Option.none()));
+-    }),
+-  );
+-  const previous = Option.getOrNull(get.self<ReadonlySet<string>>());
+-  return previous !== null &&
+-    previous.size === next.size &&
+-    [...next].every((id) => previous.has(id))
+-    ? previous
+-    : next;
+-}).pipe(Atom.withLabel("mobile:away-environment-ids"));
+-
+-/** When each computer was linked, for those that share their name with another one. */
+-function linkedTexts(
+-  names: ReadonlyMap<string, string>,
+-  known: Discovered,
+-  locale: string,
+-  resolve: MessageResolver,
+-): ReadonlyMap<string, string> {
+-  const texts = new Map<string, string>();
+-  const linkedOn = (id: string) => new Date(known.get(id)?.environment.linkedAt ?? Number.NaN);
+-  for (const [id, name] of names) {
+-    const linked = linkedOn(id);
+-    const namesakes = [...names.keys()].filter(
+-      (other) => other !== id && names.get(other) === name,
+-    );
+-    if (namesakes.length === 0 || Number.isNaN(linked.getTime())) continue;
+-    const sameDay = namesakes.some(
+-      (other) => linkedOn(other).toDateString() === linked.toDateString(),
+-    );
+-    const format = new Intl.DateTimeFormat(
+-      locale,
+-      sameDay ? { dateStyle: "short", timeStyle: "short" } : { dateStyle: "medium" },
+-    );
+-    texts.set(id, resolve(msg`Linked ${{ date: format.format(linked) }}`));
+-  }
+-  return texts;
+-}
++const { knownComputersAtom, awayIdsAtom } = createAwayComputersAtoms({
++  catalogValueAtom: environmentCatalog.catalogValueAtom,
++  stateAtom: environmentCatalog.stateAtom,
++  discoveryValueAtom: relayEnvironmentDiscovery.stateValueAtom,
++});
+ 
+@@ -149,3 +45,3 @@ export function useEnvironmentRowMarks(
+   ]);
+-  const linked = linkedTexts(names, known, locale, m);
++  const linked = linkedDates(names, (id) => known.get(id)?.environment.linkedAt, locale);
+   const awayText = m(msg({ context: "connection status" })`Offline`);
+@@ -153,6 +49,6 @@ export function useEnvironmentRowMarks(
+     markOf: (environmentId: EnvironmentId): EnvironmentRowMark => {
+-      const linkedText = linked.get(environmentId);
++      const date = linked.get(environmentId);
+       return {
+         ...(away.has(environmentId) ? { awayText } : {}),
+-        ...(linkedText === undefined ? {} : { linkedText }),
++        ...(date === undefined ? {} : { linkedText: m(msg`Linked ${{ date }}`) }),
+       };
+diff --git a/apps/web/src/components/cloud/CloudEnvironmentConnectList.tsx b/apps/web/src/components/cloud/CloudEnvironmentConnectList.tsx
+index ce6ca72fedfb664fce337728ad9918fe034b6548..bcf18bd475ea3c4cb11ec02d8ef894f89dbf904e 100644
+--- a/apps/web/src/components/cloud/CloudEnvironmentConnectList.tsx
++++ b/apps/web/src/components/cloud/CloudEnvironmentConnectList.tsx
+@@ -47,2 +47,3 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+ import { presentSavedCloudEnvironmentConnection } from "./cloudEnvironmentConnectionPresentation";
++import { OFFLINE_CONNECTION, useConnectRowMarks } from "./connectRowMarks";
+ 
+@@ -107,3 +108,7 @@ export function CloudEnvironmentConnectRows({
+   // A single row is a machine the user picked: it stays through a refresh, as it does on the map.
+-  const discovered = only === undefined ? environmentsState.environments : retainedEnvironments;
++  // So do the rows of a list that holds its order, or each refresh would take them from the pointer.
++  const discovered =
++    only === undefined && !showSavedEnvironments
++      ? environmentsState.environments
++      : retainedEnvironments;
+   const registerEnvironment = useAtomCommand(environmentCatalog.register, {
+@@ -221,2 +226,3 @@ export function CloudEnvironmentConnectRows({
+   );
++  const marks = useConnectRowMarks(visibleEnvironments);
+   // Discovery clears its list on refresh, so poll only until a machine appears.
+@@ -300,3 +306,4 @@ export function CloudEnvironmentConnectRows({
+ 
+-  return visibleEnvironments.map(({ environment, availability, error, status }) => {
++  const shownEnvironments = showSavedEnvironments ? marks.awayLast : visibleEnvironments;
++  const rows = shownEnvironments.map(({ environment, availability, error, status }) => {
+     const savedEnvironment = savedById.get(environment.environmentId);
+@@ -318,3 +325,8 @@ export function CloudEnvironmentConnectRows({
+       : savedEnvironment
+-        ? presentSavedCloudEnvironmentConnection(savedEnvironment.connection, m)
++        ? presentSavedCloudEnvironmentConnection(
++            marks.isAway(environment.environmentId)
++              ? OFFLINE_CONNECTION
++              : savedEnvironment.connection,
++            m,
++          )
+         : null;
+@@ -458,2 +470,3 @@ export function CloudEnvironmentConnectRows({
+               </p>
++              {marks.linkedText(environment.environmentId)}
+             </div>
+@@ -504,2 +517,3 @@ export function CloudEnvironmentConnectRows({
+   });
++  return showSavedEnvironments ? <div {...marks.holdOrder}>{rows}</div> : rows;
+ }
+diff --git a/apps/web/src/components/cloud/connectRowMarks.browser.test.tsx b/apps/web/src/components/cloud/connectRowMarks.browser.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..993f17a316e6cf23fb813ba3ea8f672789c78098
+--- /dev/null
++++ b/apps/web/src/components/cloud/connectRowMarks.browser.test.tsx
+@@ -0,0 +1,232 @@
++import {
++  ConnectionBlockedError,
++  ConnectionTransientError,
++  type ConnectionAttemptError,
++  type ConnectionCatalogEntry,
++} from "@t3tools/client-runtime/connection";
++import { ManagedRelay, setManagedRelaySession } from "@t3tools/client-runtime/relay";
++import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
++import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
++import type * as Context from "effect/Context";
++import * as Effect from "effect/Effect";
++import { expect, it, vi } from "vite-plus/test";
++import { commands, userEvent } from "vite-plus/test/browser";
++
++import "~/index.css";
++import { runtime } from "~/lib/runtime";
++import { AppAtomRegistryProvider, appAtomRegistry } from "~/rpc/atomRegistry";
++import { useEnvironments } from "~/state/environments";
++import { relayEnvironmentDiscovery } from "~/state/relay";
++import { installFakeEnvironment, type FakeDriver } from "../../../test/fakeEnvironment";
++import { render } from "../../../test/render";
++import { CloudEnvironmentConnectRows } from "./CloudEnvironmentConnectList";
++
++const harness = vi.hoisted(() => ({
++  /** How an attempt to reach a computer ends; one that is not here connects. */
++  attempts: new Map<string, Promise<unknown>>(),
++}));
++
++// Only the relay's answers and the connections are made up: the list, the account's computers
++// that join by themselves and the retries are the app's own.
++// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- the fake environment is reached only so.
++vi.mock(
++  "../../../../../packages/client-runtime/src/connection/driver.ts",
++  async (importOriginal) => {
++    const [actual, { fakeDriver }, Layer, { flatMap, fail, promise }] = await Promise.all([
++      importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
++      import("../../../test/fakeEnvironment"),
++      import("effect/Layer"),
++      import("effect/Effect"),
++    ]);
++    const connect = (entry: ConnectionCatalogEntry) => {
++      const attempt = harness.attempts.get(entry.target.environmentId);
++      return attempt === undefined
++        ? fakeDriver.connect(entry)
++        : flatMap(
++            promise(() => attempt),
++            (failure) => fail(failure as ConnectionAttemptError),
++          );
++    };
++    return {
++      ...actual,
++      layer: Layer.succeed(actual.ConnectionDriver, { ...fakeDriver, connect }),
++    };
++  },
++);
++
++const switchedOff = new ConnectionTransientError({
++  reason: "endpoint-unavailable",
++  detail: "The tunnel is down.",
++  hop: "tunnel",
++  via: "relay",
++  failureCause: "tunnel_down",
++});
++const expired = new ConnectionBlockedError({
++  reason: "authentication",
++  detail: "The session expired.",
++  hop: "server",
++  via: "relay",
++  failureCause: "session_expired",
++});
++
++const computer = (id: string, label: string, linkedAt: string) => ({
++  environmentId: EnvironmentId.make(id),
++  label,
++  endpoint: {
++    httpBaseUrl: `https://${id}.example.test`,
++    wsBaseUrl: `wss://${id}.example.test`,
++    providerKind: "cloudflare_tunnel" as const,
++  },
++  linkedAt,
++});
++
++function Devices() {
++  const { environments } = useEnvironments();
++  return (
++    <section aria-label="Devices">
++      <CloudEnvironmentConnectRows
++        primaryEnvironmentId={null}
++        savedEnvironments={environments.filter(
++          ({ entry }) => entry.target._tag !== "PrimaryConnectionTarget",
++        )}
++        showSavedEnvironments
++      />
++    </section>
++  );
++}
++
++/**
++ * "Connect devices" for an account with these computers, in the order the relay lists them. The
++ * app keeps a computer's state from one test to the next, so each test names its own.
++ */
++async function openDevices(
++  accountId: string,
++  computers: ReadonlyArray<ReturnType<typeof computer>>,
++  attempts: Readonly<Record<string, Promise<unknown>>>,
++) {
++  await using stack = new AsyncDisposableStack();
++  stack.defer(() => harness.attempts.clear());
++  for (const [id, attempt] of Object.entries(attempts)) harness.attempts.set(id, attempt);
++  stack.use(installFakeEnvironment([]));
++  const client = await runtime.runPromise(ManagedRelay.ManagedRelayClient);
++  stack
++    .use(vi.spyOn(client, "listEnvironments"))
++    .mockImplementation(() => Effect.succeed(computers));
++  stack.use(vi.spyOn(client, "getEnvironmentStatus")).mockImplementation(({ environmentId }) =>
++    Effect.succeed({
++      environmentId: EnvironmentId.make(environmentId),
++      endpoint: computers.find((one) => one.environmentId === environmentId)!.endpoint,
++      status: "online",
++      checkedAt: "2027-01-01T12:00:00.000Z",
++    }),
++  );
++  const encode = (part: object) => btoa(JSON.stringify(part)).replaceAll("=", "");
++  const token = `${encode({ alg: "EdDSA" })}.${encode({ sub: accountId })}.AAAA`;
++  stack.defer(() => setManagedRelaySession(appAtomRegistry, null));
++  setManagedRelaySession(appAtomRegistry, {
++    accountId,
++    readClerkToken: () => Promise.resolve(token),
++  });
++  const screen = stack.use(
++    await render(
++      <AppAtomRegistryProvider>
++        <Devices />
++      </AppAtomRegistryProvider>,
++    ),
++  );
++  const lifetime = stack.move();
++  const list = screen.getByRole("region", { name: "Devices" });
++  return { list, [Symbol.asyncDispose]: () => lifetime.disposeAsync() };
++}
++
++const readListAgain = () =>
++  runAtomCommand(appAtomRegistry, relayEnvironmentDiscovery.refresh, undefined);
++
++const isRed = (element: Element) => element.classList.contains("text-destructive");
++
++it("shows a computer that is off as offline, last and dated, and a real fault in red", async () => {
++  await using devices = await openDevices(
++    "account-marks",
++    [
++      computer("studio-old", "studio", "2026-11-03T12:00:00.000Z"),
++      computer("desk", "desk", "2026-12-02T12:00:00.000Z"),
++      computer("studio-new", "studio", "2026-12-29T12:00:00.000Z"),
++    ],
++    { "studio-old": Promise.resolve(switchedOff), desk: Promise.resolve(expired) },
++  );
++  const { list } = devices;
++  await expect
++    .element(list)
++    .toMatchTextContent(
++      /^desk ?Connection failed\. Reason: The session expired\. ?Connection failed ?studio ?Linked Dec 29, 2026 ?Connected ?Connected ?studio ?Linked Nov 3, 2026 ?Offline ?Offline$/,
++    );
++  expect(isRed(list.getByText("Connection failed. Reason: The session expired.").element())).toBe(
++    true,
++  );
++  expect(list.getByText("Offline").elements().some(isRed)).toBe(false);
++});
++
++it("moves no row while the pointer is over the list", async () => {
++  const attempt = Promise.withResolvers<unknown>();
++  await using devices = await openDevices(
++    "account-order",
++    [
++      computer("attic", "attic", "2026-11-03T12:00:00.000Z"),
++      computer("cellar", "cellar", "2026-12-29T12:00:00.000Z"),
++    ],
++    { attic: attempt.promise },
++  );
++  const { list } = devices;
++  await expect.element(list).toMatchTextContent(/^attic.*Connecting.*cellar.*Connected$/);
++  await userEvent.hover(list.getByText("cellar"));
++  attempt.resolve(switchedOff);
++  await expect.element(list).toMatchTextContent(/^attic.*Offline.*cellar.*Connected$/);
++  await commands.resetPointer();
++  await expect.element(list).toMatchTextContent(/^cellar.*Connected.*attic.*Offline$/);
++});
++
++it("puts a computer that joins while the pointer is over the list at its end", async () => {
++  const computers = [
++    computer("joins-attic", "attic", "2026-11-03T12:00:00.000Z"),
++    computer("joins-cellar", "cellar", "2026-12-29T12:00:00.000Z"),
++  ];
++  const attempt = Promise.withResolvers<unknown>();
++  await using devices = await openDevices("account-joins", computers, {
++    "joins-attic": attempt.promise,
++  });
++  const { list } = devices;
++  await expect.element(list).toMatchTextContent(/^attic.*Connecting.*cellar.*Connected$/);
++  await userEvent.hover(list.getByText("cellar"));
++  attempt.resolve(switchedOff);
++  await expect.element(list).toMatchTextContent(/^attic.*Offline.*cellar.*Connected$/);
++  computers.unshift(computer("joins-barn", "barn", "2026-12-30T12:00:00.000Z"));
++  await readListAgain();
++  await expect
++    .element(list)
++    .toMatchTextContent(/^attic.*Offline.*cellar.*Connected.*barn.*Connected$/);
++  await commands.resetPointer();
++  await expect
++    .element(list)
++    .toMatchTextContent(/^barn.*Connected.*cellar.*Connected.*attic.*Offline$/);
++});
++
++it("lets go of the order when the list empties under the pointer", async () => {
++  const attic = computer("empties-attic", "attic", "2026-11-03T12:00:00.000Z");
++  const cellar = computer("empties-cellar", "cellar", "2026-12-29T12:00:00.000Z");
++  const computers = [attic, cellar];
++  const attempt = Promise.withResolvers<unknown>();
++  await using devices = await openDevices("account-empties", computers, {
++    "empties-attic": attempt.promise,
++  });
++  const { list } = devices;
++  await expect.element(list).toMatchTextContent(/^attic.*Connecting.*cellar.*Connected$/);
++  await userEvent.hover(list.getByText("cellar"));
++  computers.length = 0;
++  await readListAgain();
++  await expect.element(list).toMatchTextContent(/^$/);
++  await commands.resetPointer();
++  attempt.resolve(switchedOff);
++  computers.push(attic, cellar);
++  await readListAgain();
++  await expect.element(list).toMatchTextContent(/^cellar.*Connected.*attic.*Offline$/);
++});
+diff --git a/apps/web/src/components/cloud/connectRowMarks.tsx b/apps/web/src/components/cloud/connectRowMarks.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..403bf658b8fb3f34fe5c2d697f043d92f27ab54b
+--- /dev/null
++++ b/apps/web/src/components/cloud/connectRowMarks.tsx
+@@ -0,0 +1,75 @@
++import { useAtomValue } from "@effect/atom-react";
++import type { EnvironmentConnectionPresentation } from "@t3tools/client-runtime/connection";
++import type { Discovery } from "@t3tools/client-runtime/relay";
++import {
++  createAwayComputersAtoms,
++  linkedDates,
++} from "@t3tools/client-runtime/state/away-computers";
++import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
++import { msg, useMessages } from "gt-react";
++import { useState } from "react";
++
++import { environmentCatalog } from "~/connection/catalog";
++import { useFormattingLocale } from "~/i18n/I18nProvider";
++import { relayEnvironmentDiscovery } from "~/state/relay";
++
++const { awayIdsAtom } = createAwayComputersAtoms({
++  catalogValueAtom: environmentCatalog.catalogValueAtom,
++  stateAtom: environmentCatalog.stateAtom,
++  discoveryValueAtom: relayEnvironmentDiscovery.stateValueAtom,
++});
++
++/** What a row says of a computer that is off or asleep, in place of an error. */
++export const OFFLINE_CONNECTION: EnvironmentConnectionPresentation = {
++  phase: "offline",
++  error: null,
++  traceId: null,
++};
++
++/** What "Connect devices" adds to its rows, and their order: computers that are away go last. */
++export function useConnectRowMarks(rows: ReadonlyArray<Discovery.RelayDiscoveredEnvironment>) {
++  const m = useMessages();
++  const locale = useFormattingLocale();
++  const away = useAtomValue(awayIdsAtom);
++  // No row moves while the pointer is over the list, or a click could land on another computer.
++  const [held, setHeld] = useState<ReadonlyArray<string> | null>(null);
++  const ids = rows
++    .toSorted(
++      (a, b) =>
++        Number(away.has(a.environment.environmentId)) -
++        Number(away.has(b.environment.environmentId)),
++    )
++    .map(({ environment }): string => environment.environmentId);
++  const order =
++    held === null
++      ? ids
++      : [...held.filter((id) => ids.includes(id)), ...ids.filter((id) => !held.includes(id))];
++  if (held !== null) {
++    // An empty list has no box that the pointer could leave; a newcomer keeps the place it got.
++    if (order.length === 0) setHeld(null);
++    else if (order.some((id, index) => id !== held[index])) setHeld(order);
++  }
++  const byId = new Map(rows.map(({ environment }) => [environment.environmentId, environment]));
++  const dates = linkedDates(
++    new Map([...byId].map(([id, { label }]) => [id, label])),
++    (id) => byId.get(id as EnvironmentId)?.linkedAt,
++    locale,
++  );
++  return {
++    isAway: (environmentId: EnvironmentId) => away.has(environmentId),
++    awayLast: rows.toSorted(
++      (a, b) =>
++        order.indexOf(a.environment.environmentId) - order.indexOf(b.environment.environmentId),
++    ),
++    linkedText: (environmentId: EnvironmentId) => {
++      const date = dates.get(environmentId);
++      return date === undefined ? null : (
++        <span className="shrink-0 text-xs text-muted-foreground">{m(msg`Linked ${{ date }}`)}</span>
++      );
++    },
++    holdOrder: {
++      onPointerEnter: () => setHeld(order),
++      onPointerLeave: () => setHeld(null),
++    },
++  };
++}
+diff --git a/packages/client-runtime/package.json b/packages/client-runtime/package.json
+index a28c6acb03ee3313e52807a0cb3b49300add8195..41689912b232ff24846c4e27d97bf4eb8276433b 100644
+--- a/packages/client-runtime/package.json
++++ b/packages/client-runtime/package.json
+@@ -230,2 +230,3 @@
+     "./state/relay": "./src/state/relayDiscovery.ts",
++    "./state/away-computers": "./src/state/awayComputers.ts",
+     "./state/review": "./src/state/review.ts",
+diff --git a/packages/client-runtime/src/state/awayComputers.ts b/packages/client-runtime/src/state/awayComputers.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..f89dde014600f3a183be24afe84dea5365e66d2a
+--- /dev/null
++++ b/packages/client-runtime/src/state/awayComputers.ts
+@@ -0,0 +1,133 @@
++import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
++import type { RelayEnvironmentStatusResponse } from "@t3tools/contracts/relay";
++import * as DateTime from "effect/DateTime";
++import * as Option from "effect/Option";
++import * as AsyncResult from "effect/reactivity/AsyncResult";
++import * as Atom from "effect/reactivity/Atom";
++
++import {
++  AVAILABLE_CONNECTION_STATE,
++  type ConnectionAttemptError,
++  type SupervisorConnectionState,
++} from "../connection/model.ts";
++import type { RelayEnvironmentDiscoveryState } from "../relay/discovery.ts";
++import type { EnvironmentCatalogState } from "./connections.ts";
++
++/**
++ * Whether the attempt itself found nobody there. A tunnel the relay removed after a long absence
++ * leaves an address that no longer resolves, which the relay then reports. A timeout, a tunnel
++ * that is off or still being set up, or this device's own network stay faults.
++ */
++function foundNobody(failure: ConnectionAttemptError, released: boolean): boolean {
++  if (failure.failureCause === "tunnel_down") return true;
++  return (
++    released &&
++    failure.failureCause === "dns" &&
++    failure.via === "relay" &&
++    failure.reason === "endpoint-unavailable"
++  );
++}
++
++/**
++ * Whether a computer is simply not there. Only its tunnel being down says that; a computer that
++ * answers and refuses, or a relay or sign-in that fails, stays a fault a person can act on.
++ */
++export function isAway(
++  state: Pick<SupervisorConnectionState, "phase" | "network" | "lastFailure">,
++  status: Pick<
++    RelayEnvironmentStatusResponse,
++    "status" | "endpointFailure" | "offlineReason"
++  > | null,
++): boolean {
++  if (state.phase === "connected" || state.phase === "offline" || state.network === "offline") {
++    return false;
++  }
++  const offline = status?.status === "offline" ? status : null;
++  const released = offline?.offlineReason === "tunnel_released";
++  if (state.lastFailure !== null) return foundNobody(state.lastFailure, released);
++  return released || offline?.endpointFailure === "tunnel_down";
++}
++
++type Discovered = RelayEnvironmentDiscoveryState["environments"];
++
++export function createAwayComputersAtoms<E>(input: {
++  readonly catalogValueAtom: Atom.Atom<EnvironmentCatalogState>;
++  readonly stateAtom: (
++    environmentId: EnvironmentId,
++  ) => Atom.Atom<AsyncResult.AsyncResult<SupervisorConnectionState, E>>;
++  readonly discoveryValueAtom: Atom.Atom<RelayEnvironmentDiscoveryState>;
++}) {
++  /**
++   * The account's computers as last read. A refresh empties the list and then checks each computer
++   * anew; until an answer is there, or if the list cannot be read, what was known still counts.
++   */
++  const knownComputersAtom = Atom.make((get): Discovered => {
++    const { environments, refreshing, error } = get(input.discoveryValueAtom);
++    const previous = Option.getOrNull(get.self<Discovered>());
++    if (previous === null || (!refreshing && Option.isNone(error))) return environments;
++    const known = new Map(previous);
++    for (const [id, entry] of environments) {
++      if (Option.isSome(entry.status) || !known.has(id)) known.set(id, entry);
++    }
++    return known;
++  }).pipe(Atom.withLabel("known-account-computers"));
++
++  const awayIdsAtom = Atom.make((get): ReadonlySet<string> => {
++    const { entries } = get(input.catalogValueAtom);
++    const known = get(knownComputersAtom);
++    const next = new Set(
++      [...entries.keys(), ...known.keys()].filter((id) => {
++        const environmentId = id as EnvironmentId;
++        const entry = entries.get(environmentId);
++        if (entry?.enabled === false) return false;
++        const state =
++          entry === undefined
++            ? AVAILABLE_CONNECTION_STATE
++            : AsyncResult.getOrElse(
++                get(input.stateAtom(environmentId)),
++                () => AVAILABLE_CONNECTION_STATE,
++              );
++        return isAway(state, Option.getOrNull(known.get(id)?.status ?? Option.none()));
++      }),
++    );
++    const previous = Option.getOrNull(get.self<ReadonlySet<string>>());
++    return previous !== null &&
++      previous.size === next.size &&
++      [...next].every((id) => previous.has(id))
++      ? previous
++      : next;
++  }).pipe(Atom.withLabel("away-environment-ids"));
++
++  return { knownComputersAtom, awayIdsAtom };
++}
++
++/** When each computer was linked, for those that share their name with another one. */
++export function linkedDates(
++  names: ReadonlyMap<string, string>,
++  linkedAt: (id: string) => string | undefined,
++  locale: string | undefined,
++): ReadonlyMap<string, string> {
++  const day = new Intl.DateTimeFormat(locale, { dateStyle: "medium" });
++  const minute = new Intl.DateTimeFormat(locale, { dateStyle: "short", timeStyle: "short" });
++  const linked = new Map(
++    [...names.keys()].flatMap((id) =>
++      Option.match(DateTime.make(linkedAt(id) ?? ""), {
++        onNone: () => [],
++        onSome: (at) => [[id, DateTime.toEpochMillis(at)] as const],
++      }),
++    ),
++  );
++  const dates = new Map<string, string>();
++  for (const [id, at] of linked) {
++    const namesakes = [...names.keys()].filter(
++      (other) => other !== id && names.get(other) === names.get(id),
++    );
++    if (namesakes.length === 0) continue;
++    const sameDay = namesakes.some((other) => {
++      const otherAt = linked.get(other);
++      return otherAt !== undefined && day.format(otherAt) === day.format(at);
++    });
++    dates.set(id, (sameDay ? minute : day).format(at));
++  }
++  return dates;
++}

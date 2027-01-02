@@ -1,0 +1,139 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shadeydev <233503709+shadeydev@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 14:45:44 +0000
+Subject: [PATCH] web: a setting of a computer that is away shows no value
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Intent: without a connection the settings pages showed the built-in values as if they were the person's own: "Full access" where Supervised was saved. The controls were locked, but the reason stood only in a tip on hover. The saved values were never touched: a change without a connection is refused, and a save sends only what was changed. Such a row now reads "Unavailable", or "Loading…" while the connection is made, in place of its control. What stands below a row, the sentences that can follow its value, and its source are not shown meanwhile; they keep their place, so the page does not jump.
+
+Not covered: controls that stand outside a settings row, and the phone apps.
+
+Kind: temporary. Goes when upstream shows no built-in value for a computer it has not heard from.
+
+Upstream: none known.
+
+Check: apps/web/src/components/settings/awaySettings.browser.test.tsx, in the whole app.
+
+Fork-Patch: away-settings-show-no-value.patch
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/apps/web/src/components/settings/awaySettings.browser.test.tsx b/apps/web/src/components/settings/awaySettings.browser.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..05a92dfadbf6cd6cba8d8d4da52e3f7a5957b58b
+--- /dev/null
++++ b/apps/web/src/components/settings/awaySettings.browser.test.tsx
+@@ -0,0 +1,65 @@
++import { ConnectionTransientError } from "@t3tools/client-runtime/connection";
++import type * as Context from "effect/Context";
++import * as Deferred from "effect/Deferred";
++import * as Effect from "effect/Effect";
++import { expect, it, vi } from "vite-plus/test";
++import { page } from "vite-plus/test/browser";
++
++// Loads the lazy settings page before the test's own time starts.
++import "~/components/settings/SettingsPanels";
++import "~/index.css";
++import { installFakeEnvironment, type FakeDriver } from "../../../test/fakeEnvironment";
++import { openApp } from "../../../test/openApp";
++
++const line = vi.hoisted(() => ({ down: false, cut: () => {} }));
++
++// The socket is the only fake layer, as in upstream's own tests of the whole app.
++// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- the fake environment is reached only so.
++vi.mock("../../../../../packages/client-runtime/src/connection/driver.ts", async (original) => {
++  const [actual, { fakeDriver }, Layer] = await Promise.all([
++    original<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
++    import("../../../test/fakeEnvironment"),
++    import("effect/Layer"),
++  ]);
++  const gone = () => new ConnectionTransientError({ reason: "network", detail: "No answer." });
++  const connect: FakeDriver["connect"] = (entry) =>
++    Effect.gen(function* () {
++      if (line.down) return yield* gone();
++      const lease = yield* fakeDriver.connect(entry);
++      const closed = Deferred.makeUnsafe<never, ConnectionTransientError>();
++      line.cut = () => {
++        line.down = true;
++        Deferred.doneUnsafe(closed, Effect.fail(gone()));
++      };
++      return { ...lease, session: { ...lease.session, closed: Deferred.await(closed) } };
++    });
++  return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, { ...fakeDriver, connect }) };
++});
++
++it("shows no value for a setting while its computer is away", async () => {
++  using _environment = installFakeEnvironment([], {
++    settings: { defaultRuntimeMode: "approval-required" },
++  });
++  await using _app = await openApp("/settings/threads");
++  const title = page.getByRole("heading", { name: "Permissions", exact: true });
++  await expect.element(title).toBeVisible();
++  const row = title.element().closest("[data-slot=settings-row]");
++  await vi.waitFor(() => expect(row?.textContent).toContain("Supervised"));
++  // A row whose value stands below it.
++  const snooze = page.getByRole("heading", { name: "Snooze options", exact: true });
++  const snoozeRow = snooze.element().closest("[data-slot=settings-row]");
++  const choice = page.getByRole("group", { name: "Snooze option 1", exact: true });
++  await expect.element(choice).toBeVisible();
++  const sentence = page.getByText(/^Default permissions for new threads\./);
++  await expect.element(sentence).toBeVisible();
++
++  line.cut();
++  await vi.waitFor(() => expect(row?.textContent).toContain("Unavailable"));
++  expect(row?.textContent).not.toContain("Full access");
++  expect(snoozeRow?.textContent).toContain("Unavailable");
++  await expect.element(choice).not.toBeInTheDocument();
++  await expect.element(sentence).not.toBeVisible();
++
++  line.down = false;
++  await vi.waitFor(() => expect(row?.textContent).toContain("Supervised"), { timeout: 10_000 });
++});
+diff --git a/apps/web/src/components/settings/settingsLayout.tsx b/apps/web/src/components/settings/settingsLayout.tsx
+index 385ee8d7e5e52de9820d7ef497126515349d7ea6..d63c49f3581eb90e7ce88665cdd1dc28a644dd47 100644
+--- a/apps/web/src/components/settings/settingsLayout.tsx
++++ b/apps/web/src/components/settings/settingsLayout.tsx
+@@ -387,2 +387,5 @@ export function SettingsRow({
+   });
++  // Without a connection the settings read here are the built-in ones, not the person's. What
++  // follows them keeps its place, so that the page does not jump.
++  const away = unavailable && context?.connectedEnvironments.length === 0;
+   const clearOverrides = useClearScopedSettings();
+@@ -447,3 +450,3 @@ export function SettingsRow({
+   const renderedControl =
+-    inertReason !== undefined && control ? (
++    inertReason !== undefined && (control || (away && children)) ? (
+       <SettingsInertControl
+@@ -453,3 +456,3 @@ export function SettingsRow({
+       >
+-        {control}
++        {away ? (context.configPending ? gt`Loading…` : gt`Unavailable`) : control}
+       </SettingsInertControl>
+@@ -487,3 +490,3 @@ export function SettingsRow({
+   const renderedInheritance =
+-    context && serverScoped && settingKeys.length > 0 ? (
++    context && serverScoped && settingKeys.length > 0 && !away ? (
+       <SettingInheritance
+@@ -546,3 +549,8 @@ export function SettingsRow({
+           {description ? (
+-            <p className="max-w-2xl text-pretty text-xs leading-normal text-muted-foreground">
++            <p
++              className={cn(
++                "max-w-2xl text-pretty text-xs leading-normal text-muted-foreground",
++                away && "invisible",
++              )}
++            >
+               {description}
+@@ -551,3 +559,5 @@ export function SettingsRow({
+           {renderedStatus ? (
+-            <div className="pt-0.5 text-xs text-muted-foreground">{renderedStatus}</div>
++            <div className={cn("pt-0.5 text-xs text-muted-foreground", away && "invisible")}>
++              {renderedStatus}
++            </div>
+           ) : null}
+@@ -561,3 +571,3 @@ export function SettingsRow({
+       {unavailable && children ? (
+-        <div inert className="opacity-50">
++        <div inert className={away ? "invisible" : "opacity-50"}>
+           {children}
