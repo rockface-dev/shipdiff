@@ -228,6 +228,7 @@
     "./state/project-grouping": "./src/state/projectGrouping.ts",
     "./state/scratch-project-title": "./src/state/scratchProjectTitle.ts",
     "./state/relay": "./src/state/relayDiscovery.ts",
+    "./state/away-computers": "./src/state/awayComputers.ts",
     "./state/review": "./src/state/review.ts",
     "./state/runtime": "./src/state/runtime.ts",
     "./state/usage": "./src/state/usage.ts",

@@ -45,6 +45,7 @@ import { toastManager } from "../ui/toast";
 import { Tooltip, TooltipTrigger, TooltipPopup } from "../ui/tooltip";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { presentSavedCloudEnvironmentConnection } from "./cloudEnvironmentConnectionPresentation";
+import { OFFLINE_CONNECTION, useConnectRowMarks } from "./connectRowMarks";
 
 const EMPTY_DISCOVERY_REFRESH_INTERVAL_MS = 5_000;
 
@@ -105,7 +106,11 @@ export function CloudEnvironmentConnectRows({
   const environmentsState = useRelayEnvironmentDiscovery();
   const retainedEnvironments = useRetainedRelayEnvironments();
   // A single row is a machine the user picked: it stays through a refresh, as it does on the map.
-  const discovered = only === undefined ? environmentsState.environments : retainedEnvironments;
+  // So do the rows of a list that holds its order, or each refresh would take them from the pointer.
+  const discovered =
+    only === undefined && !showSavedEnvironments
+      ? environmentsState.environments
+      : retainedEnvironments;
   const registerEnvironment = useAtomCommand(environmentCatalog.register, {
     reportFailure: false,
   });
@@ -219,6 +224,7 @@ export function CloudEnvironmentConnectRows({
   const visibleEnvironments = [...discovered.values()].filter(({ environment }) =>
     isVisibleEnvironment(environment.environmentId),
   );
+  const marks = useConnectRowMarks(visibleEnvironments);
   // Discovery clears its list on refresh, so poll only until a machine appears.
   const shouldRefreshWhileEmpty =
     refreshWhileEmpty && visibleEnvironments.length === 0 && !environmentsState.offline;
@@ -298,7 +304,8 @@ export function CloudEnvironmentConnectRows({
     return empty;
   }
 
-  return visibleEnvironments.map(({ environment, availability, error, status }) => {
+  const shownEnvironments = showSavedEnvironments ? marks.awayLast : visibleEnvironments;
+  const rows = shownEnvironments.map(({ environment, availability, error, status }) => {
     const savedEnvironment = savedById.get(environment.environmentId);
     const compatibilityError = discoveredCompatibilityError(status);
     const unsupported =
@@ -316,7 +323,12 @@ export function CloudEnvironmentConnectRows({
           m,
         )
       : savedEnvironment
-        ? presentSavedCloudEnvironmentConnection(savedEnvironment.connection, m)
+        ? presentSavedCloudEnvironmentConnection(
+            marks.isAway(environment.environmentId)
+              ? OFFLINE_CONNECTION
+              : savedEnvironment.connection,
+            m,
+          )
         : null;
     const relayStatus = status === undefined ? null : Option.getOrNull(status);
     const descriptor = relayStatus?.descriptor;
@@ -456,6 +468,7 @@ export function CloudEnvironmentConnectRows({
               <p className="truncate text-sm font-medium" dir={textDirection(environment.label)}>
                 {environment.label}
               </p>
+              {marks.linkedText(environment.environmentId)}
             </div>
             <p
               className={cn(
@@ -502,4 +515,5 @@ export function CloudEnvironmentConnectRows({
       </div>
     );
   });
+  return showSavedEnvironments ? <div {...marks.holdOrder}>{rows}</div> : rows;
 }
