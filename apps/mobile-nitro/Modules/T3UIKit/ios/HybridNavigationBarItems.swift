@@ -1108,20 +1108,30 @@ private final class BrandTitleView: UIView {
     addSubview(stack)
 
     let mark = UIImageView(image: UIImage(named: "T3Wordmark"))
-    mark.tintColor = .label
+    mark.tintColor = UIColor { $0.userInterfaceStyle == .dark ? UIColor(red: 1, green: 194 / 255, blue: 26 / 255, alpha: 1) : UIColor(red: 23 / 255, green: 20 / 255, blue: 13 / 255, alpha: 1) }
+    let square = UIView()
+    square.backgroundColor = UIColor { $0.userInterfaceStyle == .dark ? .clear : UIColor(red: 1, green: 194 / 255, blue: 26 / 255, alpha: 1) }
+    square.layer.cornerCurve = .continuous
+    square.layer.cornerRadius = 4.5
+    square.translatesAutoresizingMaskIntoConstraints = false
+    square.addSubview(mark)
     mark.contentMode = .scaleAspectFit
     mark.translatesAutoresizingMaskIntoConstraints = false
     NSLayoutConstraint.activate([
+      square.heightAnchor.constraint(equalToConstant: 20),
+      square.widthAnchor.constraint(equalToConstant: 20),
+      mark.centerXAnchor.constraint(equalTo: square.centerXAnchor),
+      mark.centerYAnchor.constraint(equalTo: square.centerYAnchor),
       mark.heightAnchor.constraint(equalToConstant: 15),
-      mark.widthAnchor.constraint(equalToConstant: 15 * 94.3941 / 56.96),
+      mark.widthAnchor.constraint(equalToConstant: 15 * 112 / 112),
     ])
 
     let suffix = UILabel()
     suffix.attributedText = NSAttributedString(
-      string: "Code",
+      string: "Ship Different",
       attributes: [
         .font: UIFont.systemFont(ofSize: 21, weight: .medium),
-        .foregroundColor: UIColor.secondaryLabel,
+        .foregroundColor: UIColor.label,
         .kern: -0.5,
       ])
     suffix.setContentHuggingPriority(.required, for: .horizontal)
@@ -1151,7 +1161,7 @@ private final class BrandTitleView: UIView {
       badge.bottomAnchor.constraint(equalTo: pill.bottomAnchor, constant: -2),
     ])
 
-    stack.addArrangedSubview(mark)
+    stack.addArrangedSubview(square)
     stack.addArrangedSubview(suffix)
     stack.addArrangedSubview(pill)
 

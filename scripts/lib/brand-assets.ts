@@ -118,6 +118,13 @@ export function resolveWebIconOverrides(
       sourceRelativePath: sourcePaths.icon512Png,
       targetRelativePath: `${targetDirectory}/${WEB_ICON_TARGET_FILENAMES.icon512Png}`,
     },
+    ...[192, 512].map((size) => ({
+      sourceRelativePath: sourcePaths.faviconIco.replace(
+        /^assets\/(\w+)\/.*$/,
+        `fork/brand/icons/files/$1/maskable-${size}.png`,
+      ),
+      targetRelativePath: `${targetDirectory}/icon-maskable-${size}x${size}.png`,
+    })),
   ];
 }
 

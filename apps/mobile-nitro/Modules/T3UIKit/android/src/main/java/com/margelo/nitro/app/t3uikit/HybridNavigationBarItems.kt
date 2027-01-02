@@ -315,16 +315,27 @@ private constructor(
     }
     val wordmarkId = context.resources.getIdentifier("ic_t3_wordmark", "drawable", context.packageName)
     if (wordmarkId != 0) {
+      // Yellow on dark; on light in ink, in a yellow square around it.
+      val yellow = Color.rgb(255, 194, 26)
+      val size = if (palette.dark) 16f else 20f
       val mark = ImageView(context).apply {
         setImageResource(wordmarkId)
-        setColorFilter(palette.headerFg)
+        setColorFilter(if (palette.dark) yellow else Color.rgb(23, 20, 13))
+        if (!palette.dark) {
+          val edge = dp(context, 3f)
+          setPadding(edge, edge, edge, edge)
+          background = GradientDrawable().apply {
+            cornerRadius = dp(context, 4.4f).toFloat()
+            setColor(yellow)
+          }
+        }
         scaleType = ImageView.ScaleType.FIT_CENTER
       }
-      row.addView(mark, LinearLayout.LayoutParams(dp(context, 25f), dp(context, 15f)))
+      row.addView(mark, LinearLayout.LayoutParams(dp(context, size), dp(context, size)))
     }
     val codeLabel = TextView(context).apply {
-      text = "Code"
-      setTextColor(palette.headerMuted)
+      text = "Ship Different"
+      setTextColor(palette.headerFg)
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 21f)
       typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
       letterSpacing = -0.024f

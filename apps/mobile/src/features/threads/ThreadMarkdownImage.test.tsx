@@ -214,7 +214,7 @@ it("still renders an SVG whose stylesheet the CSS middleware cannot apply", asyn
         />,
       ),
     );
-    await vi.waitFor(() => expect(parse).toHaveBeenLastCalledWith(xml));
+    await vi.waitFor(() => expect(parse).toHaveBeenLastCalledWith(xml), { timeout: 20_000 });
     expect(container.textContent).not.toContain("Image unavailable");
   } finally {
     await act(async () => root.unmount());

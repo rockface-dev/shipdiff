@@ -78,7 +78,7 @@ const releaseHttpClient = (
         return HttpClientResponse.fromWeb(
           request,
           new Response(
-            versions.map((version) => `${hex}  t3-${version}-linux-x64.tar.gz\n`).join(""),
+            versions.map((version) => `${hex}  shipdiff-${version}-linux-x64.tar.gz\n`).join(""),
           ),
         );
       }

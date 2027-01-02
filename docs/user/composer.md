@@ -21,9 +21,15 @@ Open a file chip to preview. **Unlock** uses the password on your device. Save a
 
 Choose **Settings → Chat → Follow-up behavior → Queue** for the next turn or **Steer** to change the current one where supported. For the opposite action, press `Cmd/Ctrl+Enter` (add Shift if that's your send shortcut) or long-press Send on mobile.
 
-Find queued messages below the conversation or above the mobile composer. **Edit** preserves your draft. **Remove** cancels. **Send now** steers immediately, except for slash commands that must wait. On web and desktop, `Option/Alt+Up` at the start of the draft edits the newest queued message.
+Find queued messages below the conversation or above the mobile composer. **Edit** preserves your draft. The message can still go out in its old wording while you edit it. **Remove** cancels. **Send now** steers immediately, except for slash commands that must wait. On web and desktop, `Option/Alt+Up` at the start of the draft edits the newest queued message.
 
 After a stop or restart, choose **Resume** in an empty composer to release paused messages. Mobile queues offline and resumes uploads on reconnect.
+
+## Send on a bad connection
+
+On web and desktop, a message can stand in the thread before the server has it. If you close the tab or the app then, your text is kept: open the thread again in the same browser or app (reload a tab that was already open), and the text is back in the composer, or in a notice that lets you copy it. It is not sent by itself. After a message to several models at once, choose the models again. Large pictures can be missing, and the model and the access mode can be different, so check them before you send again.
+
+If the connection drops and your text is back in the composer, look in the thread once you are connected again. The message may have arrived, and sending it a second time can start the work twice.
 
 ## Prompt stash
 
@@ -31,7 +37,7 @@ On web and desktop, `Cmd/Ctrl+S` stashes a draft after uploads finish. Press it 
 
 ## Edit an earlier prompt
 
-Choose **Edit from here** on web or desktop. **Revert and keep changes** rewinds the conversation and preserves files. **Revert files too** restores the checkpoint, **discarding your own later edits**. It requires an unshared worktree. Rewind needs provider support and can't undo external actions.
+Choose **Edit from here** on web or desktop. **Revert and keep changes** rewinds the conversation and preserves files. **Revert files too** restores the files as they were before that message, **discarding your own later edits**. Your edits from before it are kept; rarely, such as in a very large folder, one is lost in a file that the agent changed too. Files that Git ignores, such as `.env`, are not restored. A submodule that the agent added, moved or removed may stay as it is. It requires a worktree that no other thread shares (a side chat that only answered questions does not count), and in which no deleted thread has worked since. Rewind needs provider support and can't undo external actions.
 
 ## Commands and skills
 
@@ -52,13 +58,13 @@ With Codex, Claude, Grok Build, and OpenCode 2.2.5+, send `/goal <criteria>` (fo
 
 ## Custom models and defaults
 
-Choose a default in **Settings → Threads** on web or desktop. A project's available default takes priority over the environment's. Without either, T3 Code tries your last selection. Add unlisted models in the provider’s **Models** section under **Settings → Providers** except for Antigravity.
+Choose a default in **Settings → Threads** on web or desktop. A project's available default takes priority over the environment's. Without either, Ship Different tries your last selection. Add unlisted models in the provider’s **Models** section under **Settings → Providers** except for Antigravity.
 
 Use Tab or Right Arrow to accept a suggested prompt (space on mobile) or Escape to dismiss. Suggestions use your plan. Disable **Settings → Threads → Suggest next prompt** to stop requests.
 
 ## Switch providers
 
-When switching providers or resuming a fork without native history, repeat essential constraints and reattach files. The new session gets selected history, prioritizing the original request and recent turns. It can retrieve older messages. Attachments and reasoning traces don't transfer. Set `T3CODE_CONTEXT_HANDOFF_TOKEN_CAP` on the server to change the initial allowance (default 16,000 tokens, range 1,024–64,000).
+When switching providers or resuming a fork without native history, repeat essential constraints and reattach files. The new session gets selected history, prioritizing the original request and recent turns. It can retrieve older messages. Attachments and reasoning traces don't transfer. Set `SHIPDIFF_CONTEXT_HANDOFF_TOKEN_CAP` on the server to lower the initial allowance (default 16,000 tokens, at least 1,024). More adds nothing: it never gets over 64,000 bytes.
 
 ## Activity log
 

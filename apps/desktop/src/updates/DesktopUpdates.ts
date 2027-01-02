@@ -444,7 +444,7 @@ function getAutoUpdateDisabledReason(args: {
   if (args.platform === "linux" && !args.canInstallLinuxPackage) {
     return m(
       msg(
-        "If you extracted an AppImage, point your shortcut to the original AppImage or install the .deb on Ubuntu or Debian. If you used a package manager, update through it.",
+        "If you extracted an AppImage, point your shortcut to the original AppImage. If you used a package manager, update through it.",
       ),
     );
   }
@@ -556,7 +556,8 @@ export const make = Effect.gen(function* () {
 
   const officialFeed = Option.exists(
     appUpdateYmlConfig,
-    (feed) => feed.provider === "github" && feed.owner === "pingdotgg" && feed.repo === "t3code",
+    (feed) =>
+      feed.provider === "github" && feed.owner === "rockface-dev" && feed.repo === "shipdiff",
   );
   // AUR also unpacks AppImages. Leave system-owned copies to their package manager.
   const userId = yield* HostProcess.UserId;

@@ -293,6 +293,9 @@ const serviceInstallCommand = Command.make("install", serviceReconcileFlags).pip
           );
           const upCommand = yield* resolveHostCliHint("up", flags.baseDir);
           yield* Console.log(`Run \`${upCommand}\` to choose how your other devices reach it.`);
+          yield* Console.log(
+            "If you open the desktop app on this computer, let it turn off its own server: only one server can use this data.",
+          );
         }
       }),
     ),

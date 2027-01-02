@@ -1,88 +1,70 @@
-<p align="center">
-  <a href="https://t3.codes">
-    <img src="./assets/prod/t3-black-web-icon-192x192.png" width="80" height="80" alt="T3 Code logo" />
-  </a>
-</p>
+# Ship Different
 
-<h1 align="center">T3 Code</h1>
+**Give AI a folder and a job.**
 
-<p align="center">The open-source control plane for coding agents.</p>
+Use the AI you already have. Switch whenever you like. It runs on your own computer, and you can reach it from another one or from your phone.
 
-<p align="center">
-  <a href="https://t3.codes/download"><strong>Download</strong></a> ·
-  <a href="https://apps.apple.com/us/app/t3-code-remote-claude-more/id6787819824">iOS</a> ·
-  <a href="https://play.google.com/store/apps/details?id=com.t3tools.t3code">Android</a> ·
-  <a href="https://app.t3.codes">Web</a> ·
-  <a href="./docs/user/README.md">Docs</a> ·
-  <a href="https://discord.gg/jn4EGJjrvv">Discord</a>
-</p>
+> [!IMPORTANT]
+> **This is an unofficial fork** based on the T3 Code source code. It is not affiliated with, endorsed by, or maintained by T3 Tools, Inc. The official project is [pingdotgg/t3code](https://github.com/pingdotgg/t3code).
 
-<p align="center">
-  <a href="https://t3.codes">
-    <img src="./.github/readme/hero.webp" width="100%" alt="T3 Code on desktop with a finished Claude thread, next to the phone app asking to approve a command from Codex" />
-  </a>
-</p>
+[Download](https://github.com/rockface-dev/shipdiff/releases) · [Install](./docs/user/install.md) · [User guide](./docs/user/README.md) · [What is different](./fork/CHANGES.md) · [Report a problem](https://github.com/rockface-dev/shipdiff/issues)
 
-T3 Code runs the coding agents on your machine and gives them one fast interface. Start a thread at your desk, then approve the next step from your phone.
+Ship Different runs agents such as Claude Code and Codex on the computer that holds your code, and gives them one interface: several threads at once, each in its own branch if you like, what the agent changed as a diff, and questions you can answer from another room. You use the subscription or API key you already have. Ship Different is free and open source.
 
-Use your existing agent subscription or API key. T3 Code is free and open source.
+## Start
 
-## Install
-
-### Desktop app
-
-[Download T3 Code](https://t3.codes/download) for macOS, Windows, or Linux. See [package managers, WSL and AppImage](./docs/user/install.md#desktop-app).
-
-### Command line
-
-This installs the `t3` command. Run `t3` to start the server and open the web app.
+On Linux (x64) or a Mac with an Apple chip, with [Git](./docs/user/install.md) installed:
 
 ```bash
-curl -fsSL https://t3.codes/install.sh | sh
+curl -fsSL https://github.com/rockface-dev/shipdiff/releases/download/update-feed/install.sh | sh
 ```
 
-On Windows, in PowerShell:
+If the script ends with a line that adds a folder to your PATH, run that line. Then open a new terminal, go to your project and start it:
 
-```powershell
-irm https://t3.codes/install.ps1 | iex
+```bash
+cd "/path/to/your/project" && shipdiff
 ```
 
-To try it once without an install, run `npx t3@latest`.
+Your browser opens. You need no account with us: choose **Skip for now** when it offers Ship Different Connect. Then choose **Set up** beside an agent, sign in to it and choose **Start**. If you prefer a window of its own, there is a [desktop app](./docs/user/install.md#desktop-app).
 
-### Phone
+**New threads start in Full access: the agent runs commands without asking.** To be asked first, change **Settings → Threads → New threads → Permissions**.
 
-Get the app from the [App Store](https://apps.apple.com/us/app/t3-code-remote-claude-more/id6787819824) or [Google Play](https://play.google.com/store/apps/details?id=com.t3tools.t3code). Then follow [remote access](./docs/user/remote-access.md) to connect it to your computer.
+## What is different
 
-### Sign in to an agent
+Ship Different takes in T3 Code's newest code every day and puts its own changes on top:
 
-On the machine with your code, choose **Set up** on the Welcome page or open [Settings → Providers](./docs/user/install.md#providers). Sign in to one agent, open a folder and start a [new thread](./docs/user/thread-sidebar.md).
+- **Fewer lost words and files.** Many of our changes repair a case in which a message, a draft, a picture or a file could get lost: after a restart, in a second window, or when an agent's work is undone.
+- **Plainer questions.** Where something is about to be deleted, stopped or undone, the app says more exactly what it touches and what it leaves alone.
+- **Its own connection service.** Ship Different Connect lets you reach your computers from a browser elsewhere. Accounts are by invitation for now. Without one, connect over [your own network](./docs/user/remote-access.md#pair-over-a-lan-or-private-network).
+- **Its own name, folder and updates.** You can install it beside T3 Code: each keeps its own threads and settings.
 
-## Documentation
+[This page](./fork/CHANGES.md) lists the changes, with the reasons. When T3 Code makes the same repair itself, ours goes.
 
-[All user guides](./docs/user/README.md#documentation-index) · [Permissions](./docs/user/permission-modes.md) · [Source control](./docs/user/source-control.md) · [Outside agents](./docs/user/outside-agents.md) · [FAQ](./docs/user/faq.md) · [Contributor docs](./docs/README.md#working-on-t3-code)
+## What works today
 
-## Contributing
+|                                           |                                                                   |
+| ----------------------------------------- | ----------------------------------------------------------------- |
+| Linux (x64)                               | Command line and desktop app                                      |
+| Mac with an Apple chip                    | Command line and desktop app                                      |
+| Other computers, and phones               | In the browser, connected to one of the above that is switched on |
+| iPhone app                                | With invited testers only                                         |
+| Windows, Macs with an Intel chip, Android | No app of their own yet                                           |
 
-We have limited review capacity. Small, focused fixes are the most likely to be merged. Features need an approved discussion first.
+Every version so far is a nightly test build. Each one is tried before it goes out, the update from earlier versions too. Still, Ship Different is young: try it beside your usual tool first.
 
-- Read [CONTRIBUTING.md](./CONTRIBUTING.md) before you report a bug or open a pull request.
-- Put feature requests in [Ideas](https://github.com/pingdotgg/t3code/discussions/categories/ideas).
-- Build from source with the [development runbook](./docs/operations/00_development.md#first-checkout). The [architecture overview](./docs/internals/01_architecture.md) explains how it works.
-- Get help in [Discord](https://discord.gg/jn4EGJjrvv).
+## Security and privacy
+
+- **Found a security problem?** Report it privately: [SECURITY.md](./SECURITY.md) says how.
+- **Where does my code go?** From your computer to the agent's provider. When another device reaches it through Ship Different Connect's tunnel, what you see and type there passes through Cloudflare, which can read it. [The whole answer](./docs/user/faq.md#where-does-my-code-go).
+- **What does the app report?** [The privacy page](./docs/user/telemetry.md) lists it, and says what you can turn off.
+- **Is this download really yours?** GitHub signs each version we release, and nobody can change it afterwards, we cannot either. To check a file with GitHub's `gh` command: `gh release verify-asset <release tag> <file> -R rockface-dev/shipdiff`.
+
+## Take part
+
+[Open an issue](https://github.com/rockface-dev/shipdiff/issues) when something is wrong or missing, and read [CONTRIBUTING.md](./CONTRIBUTING.md) before you send a change. [fork/README.md](./fork/README.md) explains how this fork is built.
 
 ## License
 
-The source code in this repository is licensed under the [MIT License](./LICENSE).
+The source code is under the [MIT License](./LICENSE). The name T3 Code and its logos belong to T3 Tools, Inc., and the license does not cover them: see [TRADEMARK.md](./TRADEMARK.md).
 
-## Trademarks and forks
-
-The MIT license applies **only to the source code**. It does not grant any rights to T3 Tools, Inc.'s trademarks, branding, or trade dress, including the **T3 Code** name, wordmark, logos, and application icons.
-
-If you fork, redistribute, or build on T3 Code's source code:
-
-- **Use your own branding.** Replace the T3 Code name, wordmark, logos, and application icons in any public fork, redistributed build, website, package, or app store listing.
-- **Be explicitly clear that your project is unofficial.** Do not use the T3 Code name, wordmark, logo, or branding in your own projects without making it unmistakably clear that your project is unofficial and not affiliated with or endorsed by T3 Tools, Inc.
-
-Using our name, wordmark, logo, or branding in a way that suggests official status or affiliation is trademark infringement and unlawful. **Any project indicating or implying that it is an official version of T3 Code when it is not will be pursued to the full extent of the law.**
-
-See [TRADEMARK.md](./TRADEMARK.md) for the full trademark and branding policy.
+Ship Different is made by Rockface Tech Systems.

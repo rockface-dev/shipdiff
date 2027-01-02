@@ -48,7 +48,7 @@ export function splashLift(ms: number) {
 
 export function contentOpacity(ms: number) {
   "worklet";
-  return smooth(step(ms, 240, 440));
+  return smooth(step(ms, 480, 440));
 }
 
 export function motion(layer: Layer, ms: number) {
@@ -63,7 +63,7 @@ export function motion(layer: Layer, ms: number) {
   ) => ({ x: x - layer.width / 2, y: y - layer.height / 2, opacity, scaleX, scaleY, rotation });
   const rise = 32 * (1 - ease(step(ms, 0, 1120)));
   const dawn = smooth(step(ms, 0, 970));
-  if (layer.name === "horizon") return position(320, 190 + rise, 0.28 + 0.72 * dawn);
+  if (layer.name === "horizon") return position(320, 190 + rise, 1);
   if (layer.name === "orbits") {
     const t = ease(step(ms, 90, 1240));
     return position(320, 135 + rise, smooth(step(ms, 80, 860)), 0.78 + 0.22 * t, 0.6 + 0.4 * t);
